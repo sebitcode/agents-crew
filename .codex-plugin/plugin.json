@@ -1,0 +1,17 @@
+{
+  "name": "agents-crew",
+  "version": "0.1.0",
+  "description": "Makes the main agent a lead orchestrator that routes each subtask to the right crew role, model tier and reasoning effort.",
+  "author": {
+    "name": "Sebastian"
+  },
+  "license": "MIT",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Agents Crew",
+    "shortDescription": "Orchestrate a crew of models: right role, model and effort per task.",
+    "longDescription": "Agents Crew turns your main agent into a lead orchestrator. It triages each request, plans with an architect, and dispatches subtasks to nine crew roles (scout, researcher, architect, builder, tester, debugger, reviewer, security, docs), each on the cheapest model tier and effort that can do the job, with escalation rules when a cheaper attempt fails.",
+    "developerName": "Sebastian",
+    "category": "Coding"
+  }
+}

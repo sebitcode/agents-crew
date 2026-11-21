@@ -1,0 +1,14 @@
+{
+  "name": "agents-crew-marketplace",
+  "owner": {
+    "name": "Sebastian"
+  },
+  "plugins": [
+    {
+      "name": "agents-crew",
+      "source": "./",
+      "description": "Makes the main agent a lead orchestrator that routes each subtask to the right crew role, model tier and reasoning effort.",
+      "version": "0.1.0"
+    }
+  ]
+}

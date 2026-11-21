@@ -1,0 +1,18 @@
+{
+  "name": "agents-crew",
+  "version": "0.1.0",
+  "description": "Makes the main agent a lead orchestrator that routes each subtask to the right crew role, model tier and reasoning effort.",
+  "author": {
+    "name": "Sebastian"
+  },
+  "license": "MIT",
+  "keywords": [
+    "orchestration",
+    "subagents",
+    "model-routing",
+    "multi-agent",
+    "roles"
+  ],
+  "homepage": "https://github.com/sebitcode/agents-crew",
+  "repository": "https://github.com/sebitcode/agents-crew"
+}

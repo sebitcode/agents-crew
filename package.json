@@ -1,0 +1,24 @@
+{
+  "name": "agents-crew",
+  "version": "0.1.0",
+  "description": "Makes the main agent a lead orchestrator that routes each subtask to the right crew role, model tier and reasoning effort.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.4.1",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "opencode:install": "node scripts/install-opencode.mjs",
+    "opencode:uninstall": "node scripts/install-opencode.mjs --uninstall",
+    "hooks:session-start": "node scripts/hooks/session-start.mjs",
+    "validate": "node scripts/validate.mjs",
+    "hooks:user-prompt": "node scripts/hooks/user-prompt.mjs"
+  },
+  "homepage": "https://github.com/sebitcode/agents-crew",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sebitcode/agents-crew.git"
+  }
+}
