@@ -16,8 +16,7 @@ const tooShort = prompt.length < 12; // "ok", "yes", "continue"...
 if (crewMode() !== "off" && !optedOut && !tooShort && !prompt.startsWith("/")) {
   emit(
     "UserPromptSubmit",
-    "Agents Crew: triage this request. If it is more than a trivial edit or " +
-      "question, follow the `crew-orchestrator` skill: show the dispatch table " +
-      "(role, tier, effort) and delegate instead of doing the work yourself.",
+    "Agents Crew: triage. If not trivial, follow `crew-orchestrator`: " +
+      "set role, tier, effort per task. Delegate; do not do it yourself.",
   );
 }

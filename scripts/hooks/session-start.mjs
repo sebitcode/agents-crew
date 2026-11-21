@@ -12,13 +12,13 @@ if (crewMode() !== "off") {
   emit(
     "SessionStart",
     [
-      "Agents Crew is active. You are the LEAD orchestrator in this session.",
-      "For any multi-step task, load the `crew-orchestrator` skill and follow it:",
+      "Agents Crew active. You are LEAD orchestrator.",
+      "Multi-step task: load `crew-orchestrator` skill, follow it:",
       "triage -> scout -> plan -> route -> dispatch -> integrate -> verify.",
-      "Route each subtask to a crew role (crew-scout, crew-researcher, crew-architect,",
-      "crew-builder, crew-tester, crew-debugger, crew-reviewer, crew-security, crew-docs)",
-      "with the cheapest model tier and effort that can do it well.",
-      "Show a dispatch table before dispatching. Trivial requests: answer directly.",
+      "Route subtasks to roles: crew-scout, crew-researcher, crew-architect,",
+      "crew-builder, crew-tester, crew-debugger, crew-reviewer, crew-security, crew-docs.",
+      "Use cheapest tier+effort that works. Show dispatch table first.",
+      "Trivial request: answer directly.",
       `Session source: ${input.source ?? "unknown"}.`,
     ].join("\n"),
   );

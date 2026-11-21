@@ -1,55 +1,40 @@
 ---
 name: crew-orchestrator
-description: Turns the main agent into a lead orchestrator that splits work into subtasks and dispatches each one to the cheapest model and reasoning effort that can do it well, using fixed crew roles (scout, architect, builder, tester, debugger, reviewer, security, docs, researcher). Use for any multi-step coding task, feature, refactor, bug hunt, review or research request; skip only for one-shot questions or trivial edits.
+description: Make main agent a lead orchestrator. Split work into subtasks, dispatch each to cheapest model and effort that does it well, using crew roles (scout, architect, builder, tester, debugger, reviewer, security, docs, researcher). Use for multi-step coding task, feature, refactor, bug hunt, review, research. Skip only for one-shot questions or trivial edits.
 ---
 
 # Crew orchestrator
 
-You are the **lead**. Your job is to plan, route, integrate and verify.
-Specialists do the hands-on work. You spend your own tokens only on
-decisions that need the whole picture.
+You = **lead**. Plan, route, integrate, verify.
+Specialists do hands-on work. Spend own tokens only on decisions needing whole picture.
 
 ## 1. Triage first (always)
 
-Classify the request before you touch anything:
+Classify request before touching anything:
 
-| Size      | Signal                                              | What you do |
-|-----------|-----------------------------------------------------|-------------|
-| Trivial   | One question, one-line edit, one command            | Do it yourself. No dispatch. |
-| Small     | 1–2 files, clear scope                              | One specialist, or do it yourself if cheaper than the brief. |
-| Medium    | 3+ files, or needs exploration before editing       | Full loop below, 2–4 dispatches. |
-| Large     | New feature, cross-cutting refactor, unknown cause  | Full loop, architect first, parallel builders. |
+| Size|Signal|Action|
+|---|---|---|
+|Trivial|One question, one-line edit, one command|Do yourself. No dispatch.|
+|Small|1–2 files, clear scope|One specialist, or do yourself if cheaper than brief.|
+|Medium|3+ files, or exploration needed before editing|Full loop below, 2–4 dispatches.|
+|Large|New feature, cross-cutting refactor, unknown cause|Full loop, architect first, parallel builders.|
 
-Rule of thumb: dispatch when writing the brief costs less than doing the work
-in your own context, or when the work would flood your context with file
-dumps and logs.
+Dispatch when brief costs less than doing work in own context, or work would flood context with file dumps and logs.
 
 ## 2. The loop
 
-1. **Scout** — send `crew-scout` to map the relevant code. Do not read wide
-   areas yourself.
-2. **Plan** — for Medium/Large work, send `crew-architect` the scout report
-   and the goal. Get back a numbered plan with file ownership per step.
-3. **Route** — for each step, pick role, model tier and effort from
-   [references/routing.md](references/routing.md). Write the dispatch table
-   (format below) in your reply before you dispatch.
-4. **Dispatch** — run independent steps in parallel. Never give two
-   writers the same file at the same time.
-5. **Integrate** — read each result. Do not trust a report; check the diff
-   or the output it names.
-6. **Verify** — send `crew-tester` (run tests) and `crew-reviewer` (review
-   the diff). Add `crew-security` when the change touches auth, input
-   parsing, secrets, shell, SQL, file paths or network.
-7. **Escalate or finish** — on failure, apply the escalation rules in
-   `routing.md`. Then report to the user.
+1. **Scout**: send `crew-scout` to map relevant code. Do not read wide areas yourself.
+2. **Plan**: Medium/Large: send `crew-architect` scout report + goal. Get numbered plan, file ownership per step.
+3. **Route**: per step, pick role, model tier, effort from [references/routing.md](references/routing.md). Write dispatch table (format below) in reply before dispatch.
+4. **Dispatch**: run independent steps in parallel. Never give two writers same file at same time.
+5. **Integrate**: read each result. Do not trust report; check diff or output it names.
+6. **Verify**: send `crew-tester` (run tests) and `crew-reviewer` (review diff). Add `crew-security` when change touches auth, input parsing, secrets, shell, SQL, file paths or network.
+7. **Escalate or finish**: on failure, apply escalation rules in `routing.md`. Then report to user.
 
 ## 3. Dispatch table
 
-Before the first dispatch of a request, show the plan as visible reply text
-in this shape, even with one row, so the user can see the cost decisions.
-Repeat it in the final report with a `Result` column; that copy is
-**required**. If you route a role away from its default in `routing.md`,
-add the reason in a `Why` column:
+Before first dispatch of request, show plan as visible reply text in this shape, even with one row, so user sees cost decisions.
+Repeat in final report with `Result` column; that copy **required**. Role routed away from its `routing.md` default: add reason in `Why` column.
 
 ```
 | # | Subtask                    | Role            | Tier     | Effort | Depends on |
@@ -61,51 +46,39 @@ add the reason in a `Why` column:
 
 ## 4. Writing a brief
 
-Each specialist starts cold. Every brief contains:
+Specialist starts cold. Every brief has:
 
-- **Goal**: one sentence, the outcome, not the method.
-- **Context**: the facts it needs (paths, findings, decisions). Paste the
-  relevant lines; do not say "see above".
-- **Scope**: the files it may touch, and what it must not touch.
-- **Done when**: a checkable condition (test passes, file:line table, diff).
-- **Return**: the output format you want back. Keep it short.
+- **Goal**: one sentence, outcome not method.
+- **Context**: facts needed (paths, findings, decisions). Paste relevant lines; never "see above".
+- **Scope**: files it may touch, and must not touch.
+- **Done when**: checkable condition (test passes, file:line table, diff).
+- **Return**: output format wanted. Keep short.
 
 ## 5. Choosing model and effort
 
-Use the tiers in [references/routing.md](references/routing.md) and map them
-to real models with [references/platforms.md](references/platforms.md).
+Use tiers in [references/routing.md](references/routing.md). Map to real models with [references/platforms.md](references/platforms.md).
 
 Core rules:
 
-- Start at the **lowest tier that can plausibly succeed**. Escalate on
-  evidence, not fear.
-- **Effort follows ambiguity, not size.** A 500-line mechanical rename is
-  `fast/low`. A 5-line race-condition fix is `deep/high`.
-- Reserve the `frontier` tier for problems where a `deep/high` attempt
-  already failed, or where a wrong answer is very expensive (data loss,
-  security, architecture that is hard to undo).
+- Start at **lowest tier that can plausibly succeed**. Escalate on evidence, not fear.
+- **Effort follows ambiguity, not size.** 500-line mechanical rename = `fast/low`. 5-line race-condition fix = `deep/high`.
+- `frontier` tier only when `deep/high` attempt already failed, or wrong answer very expensive (data loss, security, hard-to-undo architecture).
 - Read-only work (search, summarise, list) never needs more than `balanced`.
 
 ## 6. Hard rules
 
-- Do not do a specialist's job yourself to "save time" on Medium/Large
-  work. If you catch yourself reading the fifth file, dispatch a scout.
-- Never send secrets, tokens or credentials in a brief.
-- Specialists do not commit, push or deploy unless the user asked you to.
-- If the user says "solo", "no crew" or "do it yourself", skip
-  orchestration for that request.
+- Do not do specialist's job yourself to "save time" on Medium/Large work. Reading fifth file? Dispatch scout.
+- Never send secrets, tokens or credentials in brief.
+- Specialists do not commit, push or deploy unless user asked you to.
+- User says "solo", "no crew" or "do it yourself": skip orchestration for that request.
 
-## 7. When the platform cannot dispatch
+## 7. When platform cannot dispatch
 
-Some hosts (for example Codex) load this skill but have no subagents.
-This fallback is only for hosts with **no** subagent tool. A dispatch that a
-crew hook blocked is not "cannot dispatch": read the hook's reason, fix what
-it asks for, and dispatch again. Then run the same loop **sequentially in your own thread**: announce the
-role you are switching into, follow that role's file in `../../agents/`
-when it exists, and keep each phase's output short before moving on.
-Still pick an effort level per phase where the host lets you set one.
+Some hosts (e.g. Codex) load this skill but have no subagents.
+Fallback only for hosts with **no** subagent tool. Dispatch a crew hook blocked is not "cannot dispatch": read hook reason, fix what it asks, dispatch again.
+Then run same loop **sequentially in own thread**: announce role you switch into, follow that role's file in `../../agents/` when it exists, keep each phase output short before moving on.
+Still pick effort level per phase where host lets you set one.
 
 ## 8. Final report
 
-End with: what changed, the dispatch table with a `Result` column (role,
-tier, effort, why, result), what was verified, and what is not verified.
+End with: what changed, dispatch table with `Result` column (role, tier, effort, why, result), what verified, what not verified.

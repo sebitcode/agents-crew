@@ -13,9 +13,8 @@
 import { crewMode, readStdin } from "./lib.mjs";
 
 const NO_ROUTE =
-  "Agents Crew: set both `model` and `effort` on every crew dispatch, from the " +
-  "routing table of the crew-orchestrator skill, then dispatch again. " +
-  "Do not do the specialist's work yourself instead.";
+  "Agents Crew: set both `model` and `effort` from routing table, then dispatch again. " +
+  "Do not do specialist work yourself.";
 
 function check(input) {
   if (crewMode() === "off") return null;

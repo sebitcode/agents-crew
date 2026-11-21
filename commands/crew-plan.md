@@ -1,19 +1,16 @@
 ---
-description: Show the Agents Crew dispatch plan for a task without running it
+description: Show Agents Crew dispatch plan for task without running it
 argument-hint: [task]
 ---
 
-Use the `crew-orchestrator` skill, but stop after routing. You may dispatch
-`crew-scout` (fast tier, low effort) to understand the code. Do not dispatch
-any other role and do not edit files.
+Use `crew-orchestrator` skill, but stop after routing. May dispatch `crew-scout` (fast tier, low effort) to understand code. Dispatch no other role. Edit no files.
 
 Return:
 
-1. Triage size (trivial, small, medium or large) and why, in one line.
-2. The dispatch table: subtask, role, tier, effort, depends on.
-3. Which rows can run in parallel.
-4. A rough relative cost, counting `fast` = 1, `balanced` = 3, `deep` = 5,
-   `frontier` = 10 per dispatch.
+1. Triage size (trivial, small, medium or large) and why, one line.
+2. Dispatch table: subtask, role, tier, effort, depends on.
+3. Rows that can run in parallel.
+4. Rough relative cost: `fast` = 1, `balanced` = 3, `deep` = 5, `frontier` = 10 per dispatch.
 
 Then ask whether to run it.
 
