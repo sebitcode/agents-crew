@@ -51,7 +51,8 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
   model mapping. Loaded on every platform.
 - `agents/crew-*.md` — the nine roles (Claude Code; converted for OpenCode).
 - `commands/` — `crew` (run a task with the crew), `crew-plan` (show the
-  dispatch plan only), `crew-roles` (list roles).
+  dispatch plan only), `crew-roles` (list roles), `crew-log` (what the crew did).
+- `scripts/crew-log.mjs` — summarises the activity log.
 - `hooks/hooks.json` — optional hooks that make the lead orchestrate by default
   (Claude Code, Codex).
 - `.claude-plugin/`, `.codex-plugin/`, `.agents/plugins/` — manifests and marketplaces.
@@ -81,6 +82,36 @@ skill still triggers from its description and from the commands.
 - Turn the hooks off: set the environment variable `AGENTS_CREW_MODE=off`.
 - Codex runs plugin hooks only after you trust the plugin.
 
+## Seeing what the crew did (Claude Code)
+
+Each crew dispatch shows a one-line notice in the chat:
+
+```
+crew → crew-builder · haiku/low · Fix coupon math in cart.js
+crew ✓ crew-builder · 38s · 64.5k tok
+crew ✗ crew-tester blocked: missing effort
+```
+
+The hooks also append every dispatch, launch, finish and block to a local log,
+`~/.agents-crew/log.jsonl`. It holds the session id, working folder, role,
+model, effort, duration, token count and a short task description. It never
+leaves your machine. Read it with:
+
+```
+/agents-crew:crew-log                 # last session
+/agents-crew:crew-log --sessions 5    # last 5 sessions
+/agents-crew:crew-log --all
+```
+
+or from a clone, `pnpm crew:log`. Each session prints a table (time, role,
+model, effort, status, duration, tokens, task), then totals per model and the
+number of blocked dispatches.
+
+- Stop logging: set `AGENTS_CREW_LOG=off`. Notices still show.
+- Log in another folder: set `AGENTS_CREW_LOG_DIR`.
+- The log rotates at 5 MB and keeps one old file (`log.1.jsonl`).
+- Codex and OpenCode have no crew subagents, so nothing is logged there.
+
 ## Requirements
 
 - Node.js 18+ on `PATH`. Hooks and the scripts in `scripts/` run with `node`.
@@ -108,7 +139,7 @@ Install from GitHub:
 ```
 
 Commands: `/agents-crew:crew <task>`, `/agents-crew:crew-plan <task>`,
-`/agents-crew:crew-roles`.
+`/agents-crew:crew-roles`, `/agents-crew:crew-log`.
 
 ## Codex
 
