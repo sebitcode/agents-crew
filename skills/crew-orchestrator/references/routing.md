@@ -21,6 +21,7 @@ Read when filling dispatch table.
 |---|---|---|---|---|
 |`crew-scout`|fast|low|balanced / medium|Huge or unfamiliar codebase, unclear naming|
 |`crew-researcher`|balanced|medium|deep / high|Conflicting sources, niche or very recent topic|
+|`crew-researcher`|fast|low|–|Single fact lookup, read one known URL|
 |`crew-architect`|deep|high|frontier / high|Irreversible decisions, many trade-offs|
 |`crew-builder`|balanced|medium|deep / high|Concurrency, perf-critical, subtle invariants|
 |`crew-builder`|fast|low|–|Mechanical: renames, codemods, boilerplate|
@@ -37,7 +38,9 @@ Read when filling dispatch table.
 |Subtask is…|Route to|
 |---|---|
 |"Where is X / what calls Y / map this folder"|scout · fast · low|
+|"Look up one fact / read this URL / latest version of X"|researcher · fast · low|
 |"How does library Z do W / compare options"|researcher · balanced · medium|
+|"Niche, very recent, or multi-source research; sources disagree"|researcher · deep · high|
 |"Design / plan / choose between approaches"|architect · deep · high|
 |"Implement this clear spec in these files"|builder · balanced · medium|
 |"Rename / move / reformat / add boilerplate"|builder · fast · low|
@@ -46,6 +49,18 @@ Read when filling dispatch table.
 |"Review this diff"|reviewer · balanced · high|
 |"Is this safe?"|security · deep · high|
 |"Write README / changelog / comments"|docs · fast · low|
+
+## Web search
+
+Internet work (search, read pages, docs, prices, versions, news) goes to `crew-researcher`. Lead does not search itself, except one quick lookup cheaper than a brief.
+
+- Tier by question, not by topic: one fact or one known URL → fast/low. Normal lookup or comparison → balanced/medium. Niche, very recent, conflicting or multi-step → deep/high.
+- Search depth: where host search tool has a mode (e.g. `standard` / `extended`), brief says which. `standard` by default. `extended` only when standard came back thin, off-target or possibly outdated, or from start for niche facts, very recent events, prices/availability, multi-step research.
+- Known URL: read it directly, no search.
+- Several independent questions: one researcher, searches sent in parallel. Unrelated topics, many sources each: split into parallel researchers.
+- Brief must say: question, how fresh the answer must be (date or version), search depth, max sources.
+- Never put secrets, private code or personal data in queries or URLs.
+- Codebase questions are not web search: route to `crew-scout`.
 
 ## Escalation rules
 
