@@ -70,6 +70,7 @@ Core rules:
 - Do not do specialist's job yourself to "save time" on Medium/Large work. Reading fifth file? Dispatch scout.
 - Never send secrets, tokens or credentials in brief.
 - Specialists do not commit, push or deploy unless user asked you to.
+- Specialists never start background or detached processes. Long-running work (dev server, watcher): lead starts it, and lead stops it before final report.
 - User says "solo", "no crew" or "do it yourself": skip orchestration for that request.
 
 ## 7. When platform cannot dispatch

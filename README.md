@@ -82,6 +82,26 @@ skill still triggers from its description and from the commands.
 - Turn the hooks off: set the environment variable `AGENTS_CREW_MODE=off`.
 - Codex runs plugin hooks only after you trust the plugin.
 
+## Background process guard (Claude Code)
+
+Crew roles must not leave processes running after they finish. The
+`bg-guard` hook enforces this in two steps:
+
+1. **Before a command runs**, it blocks a crew role from starting anything that
+   outlives the call: `run_in_background`, the Monitor tool, or a detached
+   command (`nohup`, `setsid`, `disown`, a trailing `&`, `Start-Process`,
+   `start /b`). The role is told to run in the foreground with a timeout, or to
+   ask the lead to start long-running work.
+2. **When a role finishes**, if a background task it started is still running,
+   the hook blocks the stop once and tells the role to stop it. If the role
+   stops again with the task still running, you see
+   `crew ⚠ <role> finished with background tasks still running: <ids>` and a
+   `leak` event goes to the log. Tasks the lead started, such as a dev server,
+   are never touched.
+
+- Cover every subagent, not only crew roles: `AGENTS_CREW_BG_GUARD=all`.
+- Turn the guard off: `AGENTS_CREW_BG_GUARD=off`.
+
 ## Seeing what the crew did (Claude Code)
 
 Each crew dispatch shows a one-line notice in the chat:
