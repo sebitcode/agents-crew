@@ -72,8 +72,13 @@ in one thread, switching role and reasoning effort per phase.
 
 ## Forcing orchestration (hooks)
 
-The hooks inject the protocol at session start and a short reminder on each
-prompt, so the lead keeps delegating after long sessions. In Claude Code a
+The hooks inject the protocol and the full role roster at the start of every
+chat, resume, `/clear` and compaction: each role with what it does, when to use
+it, its default tier and effort, and whether it edits files, plus the tier to
+model mapping (about 640 tokens). The roster is built at run time from
+`agents/*.md` and the skill's `routing.md` and `platforms.md`, so it always
+matches them. A short reminder is also added on each prompt, so the lead keeps
+delegating after long sessions. In Claude Code a
 `PreToolUse` gate blocks any crew dispatch that does not set both `model`
 and `effort`, so every specialist runs on a deliberate route. The hooks are optional: without them, the
 skill still triggers from its description and from the commands.

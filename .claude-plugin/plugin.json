@@ -1,6 +1,6 @@
 {
   "name": "agents-crew",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Makes the main agent a lead orchestrator that routes each subtask to the right crew role, model tier and reasoning effort.",
   "author": {
     "name": "Sebastian"
