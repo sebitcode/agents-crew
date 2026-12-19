@@ -31,6 +31,7 @@ Pick a style, then implement it with its recipe. Recipes are plain CSS starting 
 | Skeuomorphism revival | Real materials, tactile controls | Audio, games, hospitality, wellness | Data tools |
 | Retro / Y2K | Gloss, chrome, neon, pixel fonts | Music, fashion, games, events | Serious products |
 | Dark mode as style | Dark-first identity, elevation by tint | Dev tools, media, night use | Print-like reading (offer toggle) |
+| Observability console | Dense neutral console, monospace data, trace tree + timeline | LLM-ops, tracing, logs, analytics, admin | Consumer, marketing |
 
 ## Rules for every style
 

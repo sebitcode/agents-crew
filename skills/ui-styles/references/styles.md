@@ -18,6 +18,7 @@ Read only the section you need. Values marked [U] are common practice, not check
 12. Retro / Y2K
 13. Dark mode as style
 14. Other current trends
+15. Observability console (LLM-ops / tracing)
 
 Material 3 and Fluent 2: see [design-systems.md](design-systems.md).
 
@@ -290,3 +291,44 @@ These appear in 2026 trend lists. Popularity evidence is qualitative only (vendo
 - biophilic and organic (closest: minimal with natural palette and soft shapes)
 - aurora and gradient mesh backgrounds (closest: dark SaaS glow) [U]
 - spatial UI (closest: glass with depth layers)
+
+## 15. Observability console (LLM-ops / tracing)
+
+A calm, data-dense developer console for inspecting runs, traces, costs and evaluations. It is a layout pattern on top of the shadcn neutral tokens (section 10), not a brand: choose your own accent, logo and naming.
+
+- Identity: the data is the decoration. A neutral surface, one muted accent, and monospace wherever the value is an id, a number or code.
+- Traits:
+  - Colours: neutral greys, light and dark both first-class. One accent is used only for the primary action, selection and links. Status colours (ok, warn, error, running) are always paired with text or a glyph.
+  - Type: sans for UI at 13–14px base. Monospace (`ui-monospace, "JetBrains Mono", "Geist Mono", monospace`) for ids, latencies, token counts, costs, JSON and code. Use `font-variant-numeric: tabular-nums` on every number column.
+  - Surfaces: 1px borders, not shadows. Radius 6–8px. Panels are separated by dividers. Density is compact: table rows 32–36px, padding 8–12px.
+  - Motion: almost none, under 150ms, and only for disclosure and hover.
+- Core patterns:
+  - **App shell:** a narrow left sidebar (project switcher, sections), a top bar with breadcrumbs and a time-range picker, and the content area.
+  - **List, then detail:** a dense table (sortable headers, column chooser, sticky header) opens a right-side detail panel or a full page. The list keeps its scroll and filters.
+  - **Filter bar:** search plus filter chips (`field op value`, removable). The time range and environment are always visible.
+  - **Trace view:** a segmented control for Tree / Timeline. The tree shows nested steps with type icon, name, duration and cost. The timeline is a waterfall of horizontal bars on a shared time axis. Selecting a step shows its input, output and metadata as pretty-printed JSON with a copy button.
+  - **Metrics:** KPI tiles (total, delta), small time-series charts, and percentile summaries (p50/p90/p99). Cost and tokens are shown next to latency.
+  - **Pills and badges:** small rounded labels for version, environment, tags and scores, using text plus a subtle tint.
+  - **Bulk actions:** table checkboxes reveal an action bar.
+  - **Empty states:** one sentence plus the next command or setup snippet in a code block.
+- Best for: AI or LLM observability, logs, tracing, eval and prompt management, analytics and admin consoles.
+- Avoid for: consumer apps and marketing-only pages.
+- Pitfalls:
+  - Low-contrast muted text on dense tables. Compute ratios and keep the muted colour at 4.5:1 or more.
+  - Status shown by colour alone.
+  - Huge JSON blowing up the layout: collapse it by default, and wrap or scroll inside its block.
+  - A timeline that is unreadable at 360px: fall back to the tree list.
+  - Horizontal page scroll from wide tables: scroll inside the table region only.
+- Examples (category, not to copy): Langfuse, LangSmith, Helicone, Datadog APM trace views. [U]
+
+```css
+:root{--bg:#fafafa;--panel:#fff;--line:#e4e4e7;--fg:#18181b;--muted:#52525b;--accent:#2563eb;--r:8px;
+ --mono:ui-monospace,"JetBrains Mono","Geist Mono",SFMono-Regular,Menlo,monospace}
+@media (prefers-color-scheme:dark){:root{--bg:#09090b;--panel:#111113;--line:#27272a;--fg:#fafafa;--muted:#a1a1aa;--accent:#60a5fa}}
+body{font:14px/1.5 Inter,"Geist",system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r)}
+.num,.id,code{font-family:var(--mono);font-variant-numeric:tabular-nums}
+table.dense td,table.dense th{padding:6px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+.pill{display:inline-flex;gap:4px;padding:1px 8px;border-radius:999px;border:1px solid var(--line);font-size:12px}
+.waterfall .bar{height:8px;border-radius:2px;background:var(--accent);min-width:2px}
+```
