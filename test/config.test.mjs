@@ -125,3 +125,43 @@ test("dashboard status.mjs prints not started in an empty dir", () => {
   const off = spawnSync(process.execPath, [join(HOOKS, "..", "dashboard", "status.mjs")], { env: crewEnv(logDir), encoding: "utf8" });
   assert.match(off.stdout, /off/);
 });
+
+test("budget: valid values load, warn_at defaults to 0.8 once a budget is set", () => {
+  const { logDir, repoDir } = setup({ user: { budget: { session_usd: 5, daily_usd: 20 } } });
+  const cfg = withLogDir(logDir, () => loadConfig(repoDir));
+  assert.deepEqual(cfg.budget, { session_usd: 5, daily_usd: 20, warn_at: 0.8 });
+  assert.deepEqual(cfg.warnings, []);
+});
+
+test("budget: none configured gives an empty object", () => {
+  const { logDir, repoDir } = setup({ user: {} });
+  assert.deepEqual(withLogDir(logDir, () => loadConfig(repoDir)).budget, {});
+});
+
+test("budget: repo file wins per field over the user file", () => {
+  const { logDir, repoDir } = setup({ user: { budget: { session_usd: 5, daily_usd: 20 } }, repo: { budget: { session_usd: 2, warn_at: 0.5 } } });
+  const cfg = withLogDir(logDir, () => loadConfig(repoDir));
+  assert.deepEqual(cfg.budget, { session_usd: 2, daily_usd: 20, warn_at: 0.5 });
+});
+
+test("budget: invalid values warn and are skipped", () => {
+  const bad = { session_usd: "5", daily_usd: -3, warn_at: 1.5, extra: 1 };
+  const { logDir, repoDir } = setup({ user: { budget: bad } });
+  const cfg = withLogDir(logDir, () => loadConfig(repoDir));
+  assert.deepEqual(cfg.budget, {});
+  assert.equal(cfg.warnings.length, 4);
+  for (const k of ["session_usd", "daily_usd", "warn_at", "extra"]) assert.ok(cfg.warnings.some((w) => w.includes("budget." + k)), k);
+  for (const v of [0, NaN, Infinity, true, null]) {
+    const { logDir: l, repoDir: r } = setup({ user: { budget: { session_usd: v } } });
+    const c = withLogDir(l, () => loadConfig(r));
+    assert.equal(c.budget.session_usd, undefined, String(v));
+    assert.equal(c.warnings.length, 1, String(v));
+  }
+});
+
+test("budget: non-object is ignored with a warning", () => {
+  const { logDir, repoDir } = setup({ user: { budget: 5 } });
+  const cfg = withLogDir(logDir, () => loadConfig(repoDir));
+  assert.deepEqual(cfg.budget, {});
+  assert.match(cfg.warnings[0], /budget must be an object/);
+});

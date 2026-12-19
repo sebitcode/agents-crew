@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import http from "node:http";
-import { writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { repoUrl, rmTemp, sqliteAvailable, tempDir } from "./helpers.mjs";
@@ -19,11 +19,18 @@ test("dashboard server", async (t) => {
   const { openDb } = await import(repoUrl("scripts/lib/crew-db.mjs"));
 
   const ts = new Date(Date.now() - 600_000).toISOString();
+  const ts2 = new Date(Date.now() - 598_000).toISOString();
   writeFileSync(
     join(dir, "log.jsonl"),
     [
       { ts, event: "dispatch", session_id: "D1", cwd: "/r/d", tool_use_id: "d1", role: "crew-scout", model: "haiku", effort: "low", task: "x" },
       { ts, event: "done", session_id: "D1", tool_use_id: "d1", resolved_model: "m", duration_ms: 1000, tokens: 42 },
+      // Escalated retry of d1 (haiku -> sonnet, 2 s later) with a priced breakdown: 1M input tokens = $2.00.
+      { ts: ts2, event: "dispatch", session_id: "D1", cwd: "/r/d", tool_use_id: "d2", role: "crew-scout", model: "sonnet", effort: "medium", task: "y" },
+      {
+        ts: ts2, event: "done", session_id: "D1", tool_use_id: "d2", resolved_model: "claude-sonnet-5-5", duration_ms: 1000, tokens: 1000,
+        input_tokens: 1_000_000, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cache_write_5m_tokens: 0, cache_write_1h_tokens: 0,
+      },
     ].map((e) => JSON.stringify(e)).join("\n") + "\n",
   );
 
@@ -115,7 +122,7 @@ test("dashboard server", async (t) => {
   });
 
   await t.test("every endpoint answers with the right JSON shape", async () => {
-    const shapes = { summary: "object", roles: "array", models: "array", sessions: "array", dispatches: "array", repos: "array", daily: "array" };
+    const shapes = { summary: "object", roles: "array", models: "array", sessions: "array", dispatches: "array", repos: "array", daily: "array", chains: "array" };
     for (const [name, kind] of Object.entries(shapes)) {
       const r = await fetch(`${base}/api/${name}`);
       assert.equal(r.status, 200, name);
@@ -128,10 +135,10 @@ test("dashboard server", async (t) => {
 
   await t.test("data from the log reaches the API", async () => {
     const s = await (await fetch(base + "/api/summary")).json();
-    assert.deepEqual({ sessions: s.sessions, dispatches: s.dispatches, done: s.done, tokens: s.tokens }, { sessions: 1, dispatches: 1, done: 1, tokens: 42 });
+    assert.deepEqual({ sessions: s.sessions, dispatches: s.dispatches, done: s.done, tokens: s.tokens }, { sessions: 1, dispatches: 2, done: 2, tokens: 1042 });
     const d = await (await fetch(base + "/api/dispatches?role=crew-scout&session=D1&limit=5")).json();
-    assert.equal(d.length, 1);
-    assert.equal(d[0].id, "d1");
+    assert.equal(d.length, 2);
+    assert.ok(d.some((x) => x.id === "d1"));
   });
 
   await t.test("since accepts an offset", async () => {
@@ -141,11 +148,65 @@ test("dashboard server", async (t) => {
 
   await t.test("daily takes since and repo", async () => {
     const day = async (q) => (await (await fetch(base + "/api/daily" + q)).json()).reduce((n, r) => n + r.dispatches, 0);
-    assert.equal(await day(""), 1);
-    assert.equal(await day("?since=" + encodeURIComponent(new Date(Date.now() - 3600_000).toISOString())), 1);
+    assert.equal(await day(""), 2);
+    assert.equal(await day("?since=" + encodeURIComponent(new Date(Date.now() - 3600_000).toISOString())), 2);
     assert.equal(await day("?since=" + encodeURIComponent(new Date(Date.now() - 60_000).toISOString())), 0);
     assert.equal(await day("?repo=" + encodeURIComponent("/r/other")), 0);
     assert.equal((await fetch(base + "/api/daily?since=nope")).status, 400);
+  });
+
+  await t.test("summary has cost, savings, retries and no budget when none is configured", async () => {
+    const s = await (await fetch(base + "/api/summary")).json();
+    assert.equal(s.cost_usd, 2);
+    assert.equal(s.opus_equiv_usd, 4);
+    assert.equal(s.savings_usd, 2);
+    assert.equal(s.cost_known_runs, 1);
+    assert.equal(s.cost_unknown_runs, 1);
+    assert.equal(s.retries, 1);
+    assert.equal(s.escalations, 1);
+    assert.equal(s.budget, undefined);
+  });
+
+  await t.test("cost reaches roles, models, sessions and dispatches", async () => {
+    const [roles, models, sessions, ds] = await Promise.all(
+      ["roles", "models", "sessions", "dispatches"].map(async (n) => (await fetch(base + "/api/" + n)).json()),
+    );
+    assert.equal(roles[0].cost_usd, 2);
+    assert.equal(models.find((m) => m.model === "sonnet").cost_usd, 2);
+    assert.equal(sessions[0].cost_usd, 2);
+    const d2 = ds.find((d) => d.id === "d2");
+    assert.equal(d2.cost_usd, 2);
+    assert.equal(d2.retry_of, "d1");
+    assert.equal(ds.find((d) => d.id === "d1").cost_usd, null);
+  });
+
+  await t.test("/api/chains lists retry chains and validates params", async () => {
+    const c = await (await fetch(base + "/api/chains?limit=10")).json();
+    assert.equal(c.length, 1);
+    assert.equal(c[0].role, "crew-scout");
+    assert.deepEqual(c[0].steps.map((x) => x.id), ["d1", "d2"]);
+    assert.equal(c[0].steps[1].cost_usd, 2);
+    assert.equal((await (await fetch(base + "/api/chains?role=crew-builder")).json()).length, 0);
+    for (const q of ["limit=0", "limit=1001", "limit=abc", "since=nope", "role=" + "a".repeat(501)]) {
+      assert.equal((await fetch(base + "/api/chains?" + q)).status, 400, q);
+    }
+  });
+
+  await t.test("budget is exposed when configured, without paths or warnings", async () => {
+    writeFileSync(join(dir, "config.json"), JSON.stringify({ budget: { daily_usd: 10, session_usd: 4, warn_at: 0.5, bogus: 1 } }));
+    try {
+      const s = await (await fetch(base + "/api/summary")).json();
+      assert.ok(s.budget);
+      assert.equal(s.budget.daily_usd, 10);
+      assert.equal(s.budget.session_usd, 4);
+      assert.equal(s.budget.warn_at, 0.5);
+      assert.equal(s.budget.session_spent_usd, 2);
+      assert.equal(typeof s.budget.today_usd, "number");
+      assert.ok(!JSON.stringify(s).includes(dir), "path leaked");
+      assert.ok(!("warnings" in s) && !("warnings" in s.budget));
+    } finally {
+      rmSync(join(dir, "config.json"));
+    }
   });
 
   await t.test("sessions carry first_task", async () => {

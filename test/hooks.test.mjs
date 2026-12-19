@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { REPO, crewEnv, rmTemp, runHook, tempDir } from "./helpers.mjs";
@@ -230,4 +230,89 @@ describe("user-prompt", () => {
     assert.equal(r.stdout, "");
   });
   test("no dashboard dir with UI off", () => assert.ok(!existsSync(join(logDir, "dashboard"))));
+});
+
+describe("dispatch-gate budget", () => {
+  // Sonnet is $2 per 1M input tokens, so `mtok` million input tokens cost $2 x mtok.
+  const done = (session_id, mtok, ts = new Date().toISOString()) => ({
+    ts, event: "done", session_id, tool_use_id: "t-" + session_id + mtok, resolved_model: "claude-sonnet-5-5", duration_ms: 1, tokens: mtok,
+    input_tokens: mtok * 1_000_000, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cache_write_5m_tokens: 0, cache_write_1h_tokens: 0,
+  });
+  // Own temp log dir (config.json + log.jsonl), own cwd without a repo config. Never the real ~/.agents-crew.
+  function fixture(budget, events) {
+    const dir = tempDir("crew-budget-");
+    const cwd = join(dir, "repo");
+    mkdirSync(cwd);
+    if (budget) writeFileSync(join(dir, "config.json"), JSON.stringify({ budget }));
+    writeFileSync(join(dir, "log.jsonl"), events.map((e) => JSON.stringify(e)).join("\n") + "\n");
+    const gate = () =>
+      runHook("dispatch-gate.mjs", {
+        tool_name: "Agent", session_id: "S", cwd,
+        tool_input: { subagent_type: "agents-crew:crew-scout", model: "haiku", effort: "low", description: "find x" },
+      }, crewEnv(dir, { HOME: dir, USERPROFILE: dir, AGENTS_CREW_LOG: "off" }));
+    return { dir, gate };
+  }
+
+  test("no budget configured: plain notice only", () => {
+    const f = fixture(null, [done("S", 5)]);
+    try {
+      const r = f.gate();
+      assert.equal(r.status, 0);
+      assert.match(r.json.systemMessage, /crew → crew-scout/);
+      assert.doesNotMatch(r.json.systemMessage, /Budget/);
+      assert.equal(r.json.hookSpecificOutput, undefined);
+    } finally { rmTemp(f.dir); }
+  });
+  test("under warn_at: no budget warning", () => {
+    const f = fixture({ session_usd: 10 }, [done("S", 3)]); // $6 = 60%
+    try {
+      const r = f.gate();
+      assert.doesNotMatch(r.json.systemMessage, /Budget/);
+      assert.equal(r.json.hookSpecificOutput, undefined);
+    } finally { rmTemp(f.dir); }
+  });
+  test("at 80% of the session budget: systemMessage, no model context", () => {
+    const f = fixture({ session_usd: 10 }, [done("S", 4), done("other", 9)]); // S: $8 = 80%; other session ignored for session budget
+    try {
+      const r = f.gate();
+      assert.match(r.json.systemMessage, /crew → crew-scout/); // existing notice kept
+      assert.match(r.json.systemMessage, /Budget: \$8\.00 of \$10\.00 session \(80%\)/);
+      assert.equal(r.json.hookSpecificOutput, undefined);
+    } finally { rmTemp(f.dir); }
+  });
+  test("over 100%: additionalContext for the model, still allowed", () => {
+    const f = fixture({ session_usd: 10 }, [done("S", 6)]); // $12 = 120%
+    try {
+      const r = f.gate();
+      assert.match(r.json.systemMessage, /Budget: \$12\.00 of \$10\.00 session \(120%\)/);
+      assert.equal(r.json.hookSpecificOutput.hookEventName, "PreToolUse");
+      assert.equal(r.json.hookSpecificOutput.additionalContext, "Over budget: prefer cheaper tier or ask user.");
+      assert.equal(r.json.hookSpecificOutput.permissionDecision, undefined);
+    } finally { rmTemp(f.dir); }
+  });
+  test("daily budget counts today's events from every session, not yesterday's", () => {
+    const yesterday = new Date(Date.now() - 36 * 3600_000).toISOString();
+    const f = fixture({ daily_usd: 10, warn_at: 0.5 }, [done("A", 2), done("B", 1), done("C", 50, yesterday)]); // today $6 = 60%
+    try {
+      const r = f.gate();
+      assert.match(r.json.systemMessage, /Budget: \$6\.00 of \$10\.00 daily \(60%\)/);
+    } finally { rmTemp(f.dir); }
+  });
+  test("an invalid budget is ignored: gate still allows", () => {
+    const f = fixture({ session_usd: -1, warn_at: 7 }, [done("S", 6)]);
+    try {
+      const r = f.gate();
+      assert.equal(r.status, 0);
+      assert.doesNotMatch(r.json.systemMessage, /Budget/);
+    } finally { rmTemp(f.dir); }
+  });
+  test("5 MB log: budget scan stays fast", () => {
+    const filler = Array.from({ length: 30000 }, (_, i) => ({ ...done("X" + (i % 50), 1), tool_use_id: "f" + i }));
+    const f = fixture({ session_usd: 10 }, [...filler, done("S", 6)]);
+    try {
+      const r = f.gate();
+      assert.match(r.json.systemMessage, /Budget: \$12\.00 of \$10\.00 session/);
+      assert.ok(r.ms < 1500, "took " + r.ms + " ms"); // loose bound; real timing is checked by hand
+    } finally { rmTemp(f.dir); }
+  });
 });

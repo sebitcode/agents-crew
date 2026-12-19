@@ -7,9 +7,10 @@ import { mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as crewDb from "../lib/crew-db.mjs";
+import { loadConfig } from "../hooks/lib.mjs";
 import { dashboardDir, liveLeaseCount, portBusyPath, serverInfoPath } from "./lifecycle.mjs";
 
-const { byModel, byRole, daily, dispatches, ingest, openDb, repos, sessions, summary } = crewDb;
+const { byModel, byRole, chains, daily, dispatches, ingest, openDb, repos, sessions, summary } = crewDb;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // Fixed allow-list: only these two files are ever served.
@@ -31,8 +32,29 @@ function sessionsWithTask(db, opts) {
   return rows.map((r) => ({ ...r, first_task: q.get(r.id)?.task ?? null }));
 }
 
+// summary() plus the configured budget (numbers only, never file paths or warnings).
+// today_usd: cost since local midnight. session_spent_usd: cost of the newest session.
+function summaryWithBudget(db, opts) {
+  const out = summary(db, opts);
+  const b = loadConfig(process.cwd()).budget;
+  if (b && (b.session_usd !== undefined || b.daily_usd !== undefined)) {
+    const midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    const base = { pricing: opts.pricing };
+    out.budget = {
+      session_usd: b.session_usd ?? null,
+      daily_usd: b.daily_usd ?? null,
+      warn_at: b.warn_at,
+      today_usd: summary(db, { ...base, since: midnight.toISOString() }).cost_usd,
+      session_spent_usd: sessions(db, { ...base, limit: 1 })[0]?.cost_usd ?? null,
+    };
+  }
+  return out;
+}
+
 const ROUTES = {
-  "/api/summary": summary,
+  "/api/summary": summaryWithBudget,
+  "/api/chains": chains,
   "/api/roles": byRole,
   "/api/models": byModel,
   "/api/sessions": sessionsWithTask,
@@ -160,7 +182,8 @@ export function createDashboardServer({ db }) {
     }
     const extra = lastIngestFailed ? { "X-Ingest-Error": "1" } : undefined;
     try {
-      return sendJson(res, 200, fn(currentDb, parsed.opts), extra);
+      const pricing = loadConfig(process.cwd()).pricing;
+      return sendJson(res, 200, fn(currentDb, { ...parsed.opts, pricing }), extra);
     } catch (e) {
       console.error("query failed: " + (e?.message ?? String(e)));
       return fail(res, 500, "query failed", extra);

@@ -32,6 +32,16 @@
     if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "k";
     return String(n);
   }
+  // USD like the CLI: $0.0042 under one cent, $1.23, $1,234 from 1000. null -> en dash.
+  function fmtUsd(n) {
+    if (n === null || n === undefined || !isFinite(n)) return "–";
+    var a = Math.abs(n), sign = n < 0 ? "-" : "";
+    if (a === 0) return "$0.00";
+    if (a < 0.01) return sign + "$" + a.toFixed(4);
+    if (a < 1000) return sign + "$" + a.toFixed(2);
+    return sign + "$" + Math.round(a).toLocaleString("en-US");
+  }
+  function shortId(id) { id = String(id || ""); return id.length > 6 ? id.slice(-6) : id; }
   function fmtDur(ms) {
     if (ms === null || ms === undefined) return "–";
     var s = Math.round(Number(ms) / 1000);
@@ -122,15 +132,42 @@
       el("span", { class: "pct", text: Math.round(pct) + "%" })));
   }
 
+  // Budget bar: text always states spent, limit and percent; the glyph repeats the state.
+  function budgetBar(label, spent, limit, warnAt) {
+    var ratio = limit > 0 ? spent / limit : 0, pct = Math.round(ratio * 100);
+    var state = ratio > 1 ? "over" : ratio >= warnAt ? "warn" : "ok";
+    var glyph = { over: "▲ over budget", warn: "⚠ near limit", ok: "✓ within budget" }[state];
+    var fill = el("span", { class: "fill " + state });
+    fill.style.width = Math.min(100, pct) + "%";
+    return el("dd", { class: "kpi-note budget" },
+      el("span", { text: label + ": " + fmtUsd(spent) + " of " + fmtUsd(limit) + " (" + pct + "%) " + glyph }),
+      el("span", { class: "track", "aria-hidden": "true" }, fill));
+  }
+
   function renderKpis(s) {
+    var known = s.cost_known_runs || 0, unknown = s.cost_unknown_runs || 0;
+    var hasCost = known > 0;
     var items = [
       ["Sessions", fmtNum(s.sessions)], ["Dispatches", fmtNum(s.dispatches)], ["Done", fmtNum(s.done)],
       ["Blocked", fmtNum(s.blocked)], ["Running", fmtNum(s.running)], ["Stale", fmtNum(s.stale)], ["Tokens", fmtTokens(s.tokens)],
-      ["Total time", fmtDur(s.duration_ms)]
+      ["Total time", fmtDur(s.duration_ms)],
+      ["Cost", hasCost ? fmtUsd(s.cost_usd) : "–", function (box) {
+        if (unknown > 0) box.appendChild(el("dd", { class: "kpi-note", text: "cost known for " + known + " of " + (known + unknown) + " runs" }));
+        var b = s.budget;
+        if (b) {
+          var w = b.warn_at || 0.8;
+          if (b.daily_usd) box.appendChild(budgetBar("Today", b.today_usd || 0, b.daily_usd, w));
+          if (b.session_usd) box.appendChild(budgetBar("Latest session", b.session_spent_usd || 0, b.session_usd, w));
+        }
+      }],
+      ["Savings vs all-opus", hasCost ? fmtUsd(s.savings_usd) : "–"],
+      ["Retries", fmtNum(s.retries)], ["Escalations", fmtNum(s.escalations)]
     ];
     var dl = $("kpis"); clear(dl);
     items.forEach(function (i) {
-      dl.appendChild(el("div", { class: "kpi" }, el("dt", { text: i[0] }), el("dd", { text: i[1] })));
+      var box = el("div", { class: i[2] ? "kpi wide" : "kpi" }, el("dt", { text: i[0] }), el("dd", { text: i[1] }));
+      if (i[2]) i[2](box);
+      dl.appendChild(box);
     });
   }
 
@@ -175,25 +212,25 @@
 
   function renderRoles(rows) {
     var t = $("role-table"); clear(t);
-    head(t, [["Role"], ["Runs", "num"], ["Done", "num"], ["Blocked", "num"], ["Tokens", "num"], ["Avg", "num"], ["Share"]]);
+    head(t, [["Role"], ["Runs", "num"], ["Done", "num"], ["Blocked", "num"], ["Tokens", "num"], ["Cost", "num"], ["Avg", "num"], ["Share"]]);
     var total = rows.reduce(function (a, r) { return a + (r.runs || 0); }, 0) || 1;
     var tb = el("tbody");
     rows.forEach(function (r) {
       tb.appendChild(el("tr", null, cell(r.role || "(none)"), cell(fmtNum(r.runs), "num"), cell(fmtNum(r.done), "num"),
-        cell(fmtNum(r.blocked), "num"), cell(fmtTokens(r.tokens), "num"), cell(fmtDur(r.avg_ms), "num"), share(100 * r.runs / total)));
+        cell(fmtNum(r.blocked), "num"), cell(fmtTokens(r.tokens), "num"), cell(fmtUsd(r.cost_usd), "num"), cell(fmtDur(r.avg_ms), "num"), share(100 * r.runs / total)));
     });
     t.appendChild(tb);
   }
   function renderModels(rows) {
     var t = $("model-table"); clear(t);
-    head(t, [["Model"], ["Runs", "num"], ["Tokens", "num"], ["Avg", "num"], ["Share"]]);
+    head(t, [["Model"], ["Runs", "num"], ["Tokens", "num"], ["Cost", "num"], ["Avg", "num"], ["Share"]]);
     var total = rows.reduce(function (a, r) { return a + (r.runs || 0); }, 0) || 1;
     var tb = el("tbody");
     rows.forEach(function (r) {
       var names = Array.isArray(r.resolved) ? r.resolved.filter(Boolean).join(", ") : "";
       var mc = el("td", null, el("span", { text: r.model }));
       if (names) mc.appendChild(el("span", { class: "sub", text: names }));
-      tb.appendChild(el("tr", null, mc, cell(fmtNum(r.runs), "num"), cell(fmtTokens(r.tokens), "num"),
+      tb.appendChild(el("tr", null, mc, cell(fmtNum(r.runs), "num"), cell(fmtTokens(r.tokens), "num"), cell(fmtUsd(r.cost_usd), "num"),
         cell(fmtDur(r.avg_ms), "num"), share(100 * r.runs / total)));
     });
     t.appendChild(tb);
@@ -203,7 +240,7 @@
     var t = $("session-table"); clear(t);
     updateMore(rows.length);
     if (!rows.length) { t.appendChild(el("caption", { text: "No sessions in this range." })); return; }
-    head(t, [["Session"], ["Repo"], ["Dispatches", "num"], ["Tokens", "num"]]);
+    head(t, [["Session"], ["Repo"], ["Dispatches", "num"], ["Tokens", "num"], ["Cost", "num"]]);
     var names = baseCounts(rows.map(function (r) { return r.repo; }));
     var tb = el("tbody");
     rows.forEach(function (r) {
@@ -218,7 +255,7 @@
       var first = el("td", null, btn);
       if (r.first_task) first.appendChild(el("span", { class: "sub", title: r.first_task, text: trunc(r.first_task, 80) }));
       var tr = el("tr", r.id === state.session ? { class: "sel", "data-id": r.id } : { "data-id": r.id }, first,
-        cell(repoName(r.repo, names)), cell(fmtNum(r.dispatches), "num"), cell(fmtTokens(r.tokens), "num"));
+        cell(repoName(r.repo, names)), cell(fmtNum(r.dispatches), "num"), cell(fmtTokens(r.tokens), "num"), cell(fmtUsd(r.cost_usd), "num"));
       tr.cells[1].title = r.repo || "";
       tb.appendChild(tr);
     });
@@ -250,17 +287,42 @@
       body.appendChild(el("p", { class: "muted mono", text: "Session " + sid }));
       if (!rows.length) { body.appendChild(el("p", { class: "state", text: "No dispatches recorded for this session." })); return; }
       var t = el("table");
-      head(t, [["Time"], ["Role"], ["Model"], ["Effort"], ["Status"], ["Duration", "num"], ["Tokens", "num"], ["Task"]]);
+      head(t, [["Time"], ["Role"], ["Model"], ["Effort"], ["Status"], ["Duration", "num"], ["Tokens", "num"], ["Cost", "num"], ["Task"]]);
       var tb = el("tbody");
       rows.forEach(function (r) {
         var task = el("td", { class: "task", text: r.task || "–" });
         if (r.status === "blocked" && r.reason) task.appendChild(el("span", { class: "reason", text: "Reason: " + r.reason }));
-        tb.appendChild(el("tr", null, cell(fmtTime(r.ts)), cell(r.role || "–"), cell(r.resolved_model || r.model || "inherit"),
-          cell(r.effort || "–"), el("td", null, badge(r.status)), cell(fmtDur(r.duration_ms), "num"), cell(fmtTokens(r.tokens), "num"), task));
+        var time = cell(fmtTime(r.ts));
+        if (r.id) time.appendChild(el("span", { class: "sub mono", title: r.id, text: "#" + shortId(r.id) }));
+        var st = el("td", null, badge(r.status));
+        if (r.retry_of) st.appendChild(el("span", { class: "sub", title: r.retry_of, text: "↻ retry of #" + shortId(r.retry_of) }));
+        if (r.escalated) st.appendChild(el("span", { class: "sub", text: "▲ escalated" }));
+        tb.appendChild(el("tr", null, time, cell(r.role || "–"), cell(r.resolved_model || r.model || "inherit"),
+          cell(r.effort || "–"), st, cell(fmtDur(r.duration_ms), "num"), cell(fmtTokens(r.tokens), "num"), cell(fmtUsd(r.cost_usd), "num"), task));
       });
       t.appendChild(tb);
       body.appendChild(el("div", { class: "scroll", tabindex: "0", role: "region", "aria-label": "Session dispatches table" }, t));
     });
+  }
+
+  function stepLabel(st) {
+    var n = el("span", { class: "step" }, el("span", { text: (st.model || "inherit") + "/" + (st.effort || "–") }), badge(st.status));
+    if (st.cost_usd !== null && st.cost_usd !== undefined) n.appendChild(el("span", { class: "muted", text: fmtUsd(st.cost_usd) }));
+    return n;
+  }
+  function renderChains(rows) {
+    var box = $("chains"); clear(box);
+    if (!rows.length) { box.appendChild(el("p", { class: "state", text: "No retry chains in this range." })); return; }
+    var ol = el("ol", { class: "chains", "aria-label": "Latest retry chains" });
+    rows.forEach(function (c) {
+      var li = el("li", null, el("strong", { text: (c.role || "(none)") + ": " }));
+      c.steps.forEach(function (st, i) {
+        if (i) li.appendChild(el("span", { class: "arrow", text: " → ", "aria-label": "then" }));
+        li.appendChild(stepLabel(st));
+      });
+      ol.appendChild(li);
+    });
+    box.appendChild(ol);
   }
 
   function showError(msg) {
@@ -298,14 +360,14 @@
     state.ingestError = false;
     return loadRepos(sn).then(function () {
       return Promise.all([get("/api/summary", null, sn), get("/api/daily", { since: dailySince(sn) }, sn), get("/api/roles", null, sn),
-        get("/api/models", null, sn), get("/api/sessions", { limit: state.limit }, sn)]);
+        get("/api/models", null, sn), get("/api/sessions", { limit: state.limit }, sn), get("/api/chains", { limit: 10 }, sn)]);
     }).then(function (r) {
       if (seq !== state.seq) return;
       showError("");
       var empty = !r[0].dispatches && !r[4].length;
       $("empty").hidden = !empty;
       $("content").hidden = empty;
-      renderKpis(r[0]); renderDaily(r[1]); renderRoles(r[2]); renderModels(r[3]); renderSessions(r[4]);
+      renderKpis(r[0]); renderDaily(r[1]); renderRoles(r[2]); renderModels(r[3]); renderSessions(r[4]); renderChains(r[5]);
       showStale();
       $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
       return loadDetail(sn);

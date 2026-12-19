@@ -104,9 +104,11 @@ function findUpFile(start, name) {
 // .agents-crew.json (nearest to cwd). Repo wins. Invalid entries are skipped with a warning.
 // Returns { routes: Map role -> {tier?, effort?, source: {tier?, effort?}}, models: Map tier -> model,
 //           modelSources: Map tier -> "user"|"repo", sources: [paths], warnings: [], count,
-//           pricing: { "<model id or alias, lowercase>": { in?, out?, cw5m?, cw1h?, cr? } } (USD per MTok) }.
+//           pricing: { "<model id or alias, lowercase>": { in?, out?, cw5m?, cw1h?, cr? } } (USD per MTok),
+//           budget: { session_usd?, daily_usd?, warn_at? } (USD; warn_at is a fraction in (0,1], default 0.8
+//           once a budget is set; repo file wins per field) }.
 export function loadConfig(cwd) {
-  const cfg = { routes: new Map(), models: new Map(), modelSources: new Map(), sources: [], warnings: [], count: 0, pricing: {} };
+  const cfg = { routes: new Map(), models: new Map(), modelSources: new Map(), sources: [], warnings: [], count: 0, pricing: {}, budget: {} };
   try {
     const files = [["user", join(logDir(), "config.json")]];
     const repo = findUpFile(String(cwd || process.cwd()), ".agents-crew.json");
@@ -199,7 +201,20 @@ export function loadConfig(cwd) {
           cfg.pricing[key] = { ...cfg.pricing[key], ...clean };
         }
       }
+      if (data.budget !== undefined && !isObj(data.budget)) warn("budget must be an object, ignored");
+      else {
+        for (const [k, v] of Object.entries(data.budget ?? {})) {
+          if (k === "session_usd" || k === "daily_usd") {
+            if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) warn(`budget.${k} ${JSON.stringify(v)} must be a number > 0, skipped`);
+            else cfg.budget[k] = v;
+          } else if (k === "warn_at") {
+            if (typeof v !== "number" || !Number.isFinite(v) || v <= 0 || v > 1) warn(`budget.warn_at ${JSON.stringify(v)} must be a number > 0 and <= 1, skipped`);
+            else cfg.budget.warn_at = v;
+          } else warn(`budget.${k} unknown key, skipped`);
+        }
+      }
     }
+    if ((cfg.budget.session_usd !== undefined || cfg.budget.daily_usd !== undefined) && cfg.budget.warn_at === undefined) cfg.budget.warn_at = 0.8;
   } catch {
     // Fail soft: defaults only.
   }

@@ -207,6 +207,21 @@ Precedence: `routing.md` defaults, then the user file, then the repo file.
   `deep`). The start-up status shows a `Config:` line with the file path whenever an
   override file is in use. Check it before you trust a repo.
 
+Budget (optional, advisory): warn when a chat or a day gets expensive. Never blocks a dispatch.
+
+```json
+{ "budget": { "session_usd": 5, "daily_usd": 20, "warn_at": 0.8 } }
+```
+
+- `session_usd`, `daily_usd`: numbers > 0 (USD). `warn_at`: fraction in (0, 1], default 0.8.
+  A repo file wins over the user file per field. Invalid values are skipped with a warning.
+- At `warn_at` of a budget, the dispatch notice adds `Budget: $X of $Y session (Z%)`.
+  Above 100% the model also gets "Over budget: prefer cheaper tier or ask user." The dispatch is still allowed.
+- Spend is summed from the last 512 KB of `~/.agents-crew/log.jsonl` (no database, works on Node 18),
+  so only runs with a token breakdown count and very old runs may fall outside the window.
+  "Session" is the current chat; "daily" is the local calendar day across all chats.
+- The dashboard shows budget bars on the Cost card.
+
 Commands (from a clone, `pnpm crew:config`, `pnpm crew:stats`, `pnpm crew:dashboard-status`):
 
 - `/agents-crew:crew-stats [--since ISO] [--repo PATH]` - stats per role and model.
@@ -266,8 +281,11 @@ pnpm crew:ui                 # http://127.0.0.1:4319/
 pnpm crew:ui --port 4320     # another port
 ```
 
-Press Ctrl+C to stop it. The dashboard shows sessions, dispatches, tokens and
-time. It has a daily chart (local time, last 30 days) and tables by role and by
+Press Ctrl+C to stop it. The dashboard shows sessions, dispatches, tokens, time,
+cost in USD (cards for cost, savings versus all-opus, retries and escalations; a cost
+column in every table), and the latest retry chains. A dispatch that retries an earlier
+one shows "↻ retry of #id", and "▲ escalated" when it moved to a higher tier or effort.
+When some finished runs have no token breakdown, a note says "cost known for N of M runs". It has a daily chart (local time, last 30 days) and tables by role and by
 model. Pick a session to see its dispatches. It refreshes every 15 seconds. You
 can filter by repo and time range.
 
