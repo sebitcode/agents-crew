@@ -86,6 +86,33 @@ describe("dispatch-gate", () => {
   });
 });
 
+describe("subagent-start", () => {
+  const dirs = [];
+  const run = (agentType) => {
+    const dir = tempDir("crew-start-");
+    dirs.push(dir);
+    const r = runHook("subagent-start.mjs", { session_id: "S", agent_id: "a1", agent_type: agentType, cwd: dir }, crewEnv(dir));
+    const file = join(dir, "log.jsonl");
+    return { r, events: existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [] };
+  };
+  after(() => dirs.forEach(rmTemp));
+  test("crew role logs a started event", () => {
+    const { r, events } = run("agents-crew:crew-scout");
+    assert.equal(r.status, 0);
+    const e = events.find((x) => x.event === "started");
+    assert.ok(e);
+    assert.equal(e.role, "crew-scout");
+    assert.equal(e.session_id, "S");
+    assert.equal(e.agent_id, "a1");
+    assert.ok(e.ts);
+  });
+  test("non-crew role logs nothing", () => {
+    const { r, events } = run("caveman:cavecrew-reviewer");
+    assert.equal(r.status, 0);
+    assert.equal(events.length, 0);
+  });
+});
+
 describe("bg-guard", () => {
   const BUILDER = "agents-crew:crew-builder";
   const run = (command, agent_type = BUILDER, extra = {}) =>

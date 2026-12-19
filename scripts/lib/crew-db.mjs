@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { logDir, logPath } from "../hooks/lib.mjs";
 import { baselineUsd, costUsd } from "./pricing.mjs";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const HEAD_BYTES = 256;
 
 const MIGRATIONS = [
@@ -37,6 +37,11 @@ const MIGRATIONS = [
       linkRetries(db, session_id);
     }
   },
+  // v3: when the subagent really started (SubagentStart). Null on older rows. Idempotent.
+  (db) => {
+    const have = new Set(db.prepare("PRAGMA table_info(dispatch)").all().map((c) => c.name));
+    if (!have.has("started_at")) db.exec("ALTER TABLE dispatch ADD COLUMN started_at TEXT");
+  },
 ];
 
 // Normalises a user-supplied time to UTC ISO (...Z). Empty -> undefined; bad -> RangeError("invalid since").
@@ -50,7 +55,27 @@ export function normalizeSince(value) {
 // A "running" row older than this is reported as "stale" (never rewritten in storage).
 const STALE_MS = 6 * 3600_000;
 const staleCut = () => new Date(Date.now() - STALE_MS).toISOString();
-const effStatus = () => `CASE WHEN status='running' AND ts < '${staleCut()}' THEN 'stale' ELSE status END`;
+// A "running" row is "not_started" when the subagent never started: no started_at, no launch, no
+// done, older than NOT_STARTED_MS, and tracking was active then (some "started" event is at or
+// after the dispatch). Rows from before tracking keep running/stale. Order: done > not_started > stale > running.
+const NOT_STARTED_MS = 2 * 60_000;
+const ISO_Z = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/;
+const lastStartedTs = (db) => {
+  const v = db.prepare("SELECT value FROM meta WHERE key='last_started_ts'").get()?.value;
+  return v && ISO_Z.test(v) ? v : null;
+};
+const notStartedRow = (r, lastStarted, cut) =>
+  r.status === "running" && !r.started_at && !r.resolved_model && !r.mapped &&
+  r.ts != null && r.ts < cut && lastStarted != null && r.ts <= lastStarted;
+const effStatus = (db) => {
+  const ls = lastStartedTs(db);
+  const ns = ls
+    ? `WHEN status='running' AND started_at IS NULL AND resolved_model IS NULL
+            AND id NOT IN (SELECT dispatch_id FROM agent_map)
+            AND ts < '${new Date(Date.now() - NOT_STARTED_MS).toISOString()}' AND ts <= '${ls}' THEN 'not_started'`
+    : "";
+  return `CASE WHEN status='done' THEN 'done' ${ns} WHEN status='running' AND ts < '${staleCut()}' THEN 'stale' ELSE status END`;
+};
 
 // opts.pricing: price overrides (loadConfig(cwd).pricing) used by the query functions that
 // take this db. A query's own opts.pricing wins.
@@ -128,7 +153,7 @@ const modelKey = (r) => String(r.model ?? r.resolved_model ?? "").toLowerCase() 
 // A dispatch B is retry_of the previous dispatch A when A has the same role, is the nearest
 // earlier one in the session, has ended, and B started 0..30 minutes after A's end
 // (A.ts + A.duration_ms, or A.ts when the duration is unknown), and either
-//   - A ended failed (outcome 'failed'), blocked, or stale (running for over 6 hours), or
+//   - A ended failed (outcome 'failed'), blocked, not_started (see effStatus), or stale (running for over 6 hours), or
 //   - B has a higher tier (model rank), a higher effort, or a different model than A.
 // escalated = 1 when B's tier or effort is higher than A's.
 // A still running (not stale) never has a retry. Parallel dispatches (B starts before A ends)
@@ -137,11 +162,13 @@ export function linkRetries(db, sessionId) {
   if (!sessionId) return;
   const rows = db
     .prepare(
-      `SELECT id, role, model, resolved_model, effort, status, outcome, ts, duration_ms
+      `SELECT *, EXISTS(SELECT 1 FROM agent_map m WHERE m.dispatch_id=dispatch.id) AS mapped
        FROM dispatch WHERE session_id=? ORDER BY ts, rowid`,
     )
     .all(sessionId);
   const cut = staleCut();
+  const nsCut = new Date(Date.now() - NOT_STARTED_MS).toISOString();
+  const lastStarted = lastStartedTs(db);
   const last = new Map(); // role -> previous row
   const set = db.prepare("UPDATE dispatch SET retry_of=?, escalated=? WHERE id=? AND (retry_of IS NOT ? OR escalated IS NOT ?)");
   for (const b of rows) {
@@ -152,12 +179,13 @@ export function linkRetries(db, sessionId) {
     const bStart = Date.parse(b.ts ?? "");
     if (a && !Number.isNaN(bStart)) {
       const stale = a.status === "running" && a.ts < cut;
-      const ended = a.status === "done" || a.status === "blocked" || stale;
+      const notStarted = notStartedRow(a, lastStarted, nsCut);
+      const ended = a.status === "done" || a.status === "blocked" || stale || notStarted;
       const aStart = Date.parse(a.ts ?? "");
       const aEnd = aStart + (a.status === "done" ? a.duration_ms ?? 0 : 0);
       const gap = bStart - aEnd;
       if (ended && !Number.isNaN(aStart) && gap >= 0 && gap <= RETRY_WINDOW_MS) {
-        const failed = a.outcome === "failed" || a.status === "blocked" || stale;
+        const failed = a.outcome === "failed" || a.status === "blocked" || stale || notStarted;
         const ra = modelRank(a);
         const rb = modelRank(b);
         const ea = effortRank(a);
@@ -239,6 +267,23 @@ function apply(db, st, e, counts) {
       }
       break;
     }
+    case "started": {
+      // SubagentStart has no tool_use_id: pair by agent_id when a launch mapped it, else the oldest
+      // unstarted dispatch of the same session and role.
+      const t = Date.parse(ts ?? "");
+      if (Number.isNaN(t)) break;
+      const at = new Date(t).toISOString();
+      const prev = getMeta(db, "last_started_ts");
+      if (!prev || at > prev) setMeta(db, "last_started_ts", at);
+      let id = e.agent_id ? st.lookup.get(String(e.agent_id))?.dispatch_id ?? null : null;
+      if (!id && sid && e.role) id = st.pairStart.get(sid, String(e.role), at)?.id ?? null;
+      if (id) {
+        st.start.run(at, id);
+        counts.updated++;
+      }
+      if (sid) st.touched.add(sid);
+      break;
+    }
     case "done": {
       let id = txt(e.tool_use_id);
       if (!id && e.agent_id) id = st.lookup.get(String(e.agent_id))?.dispatch_id ?? null;
@@ -314,6 +359,12 @@ function statements(db) {
          input_tokens=COALESCE(?,input_tokens), output_tokens=COALESCE(?,output_tokens),
          cache_read_tokens=COALESCE(?,cache_read_tokens), cache_write_5m_tokens=COALESCE(?,cache_write_5m_tokens),
          cache_write_1h_tokens=COALESCE(?,cache_write_1h_tokens), outcome=COALESCE(?,outcome) WHERE id=?`,
+    ),
+    start: db.prepare("UPDATE dispatch SET started_at=COALESCE(started_at,?) WHERE id=?"),
+    pairStart: db.prepare(
+      `SELECT id FROM dispatch WHERE session_id=? AND role=? AND status='running' AND started_at IS NULL
+         AND resolved_model IS NULL AND id NOT IN (SELECT dispatch_id FROM agent_map) AND ts <= ?
+       ORDER BY ts, rowid LIMIT 1`,
     ),
     lookupSession: db.prepare("SELECT session_id FROM dispatch WHERE id=?"),
     touched: new Set(),
@@ -456,17 +507,18 @@ export function summary(db, opts = {}) {
       `SELECT COUNT(*) AS dispatches,
          COALESCE(SUM(status='done'),0) AS done,
          COALESCE(SUM(status='blocked'),0) AS blocked,
-         COALESCE(SUM(status='running' AND (ts IS NULL OR ts >= '${staleCut()}')),0) AS running,
-         COALESCE(SUM(status='running' AND ts < '${staleCut()}'),0) AS stale,
+         COALESCE(SUM(es='running'),0) AS running,
+         COALESCE(SUM(es='stale'),0) AS stale,
+         COALESCE(SUM(es='not_started'),0) AS not_started,
          COALESCE(SUM(tokens),0) AS tokens,
          COALESCE(SUM(duration_ms),0) AS duration_ms,
          COUNT(DISTINCT session_id) AS sessions,
          COALESCE(SUM(retry_of IS NOT NULL),0) AS retries,
          COALESCE(SUM(escalated=1),0) AS escalations
-       FROM dispatch ${w.sql}`,
+       FROM (SELECT *, ${effStatus(db)} AS es FROM dispatch) ${w.sql}`,
     )
     .get(...w.params);
-  const { sessions, dispatches, done, blocked, running, stale, tokens, duration_ms, retries, escalations } = row;
+  const { sessions, dispatches, done, blocked, running, stale, not_started, tokens, duration_ms, retries, escalations } = row;
   // Cost covers finished runs: those with a breakdown and a priced model are "known", the other
   // finished runs (older rows, unknown model) are "unknown". Running and blocked runs are neither.
   const priced = db
@@ -474,7 +526,7 @@ export function summary(db, opts = {}) {
     .all(...w.params);
   const { cost, opus, known } = addCosts(priced, pricingOf(db, opts));
   return {
-    sessions, dispatches, done, blocked, running, stale, tokens, duration_ms,
+    sessions, dispatches, done, blocked, running, stale, not_started, tokens, duration_ms,
     cost_usd: round6(cost),
     cost_known_runs: known,
     cost_unknown_runs: done - known,
@@ -544,7 +596,7 @@ export function dispatches(db, opts = {}) {
   return plain(
     db
       .prepare(
-        `SELECT id, session_id, repo, role, model, effort, resolved_model, ${effStatus()} AS status,
+        `SELECT id, session_id, repo, role, model, effort, resolved_model, ${effStatus(db)} AS status,
            reason, task, ts, duration_ms, tokens, outcome, retry_of, escalated, ${BREAKDOWN_COLS}
          FROM dispatch ${w.sql} ORDER BY ts DESC LIMIT ?`,
       )
@@ -567,7 +619,7 @@ export function chains(db, opts = {}) {
   const rows = plain(
     db
       .prepare(
-        `SELECT id, session_id, role, model, resolved_model, effort, ${effStatus()} AS status, outcome, ts, retry_of,
+        `SELECT id, session_id, role, model, resolved_model, effort, ${effStatus(db)} AS status, outcome, ts, retry_of,
            ${BREAKDOWN_COLS}
          FROM dispatch ${w.sql ? w.sql + " AND" : "WHERE"}
            (retry_of IS NOT NULL OR id IN (SELECT retry_of FROM dispatch WHERE retry_of IS NOT NULL))

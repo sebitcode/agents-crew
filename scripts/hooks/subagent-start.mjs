@@ -6,14 +6,20 @@
 // Optional: the crew works without it.
 // Set AGENTS_CREW_MODE=off to disable.
 
-import { crewMode, emit, readStdin, roleOf, toolkit, toolkitLines } from "./lib.mjs";
+import { crewMode, emit, logEvent, readStdin, roleOf, toolkit, toolkitLines } from "./lib.mjs";
 import { touchLease } from "../dashboard/lifecycle.mjs";
 
 try {
   const input = await readStdin();
   // Heartbeat during long turns. Touch only; touchLease checks AGENTS_CREW_UI. No ensureServer: keep it cheap.
   if (crewMode() !== "off") touchLease(input.session_id);
-  if (roleOf(input.agent_type) && crewMode() !== "off") {
+  const role = roleOf(input.agent_type);
+  // Proof the subagent really started: a dispatch that never gets one (e.g. "Agent type not found") is "not_started".
+  // SubagentStart carries no tool_use_id; the DB pairs by session and role (or agent_id).
+  if (role && crewMode() !== "off") {
+    logEvent({ event: "started", session_id: input.session_id, agent_id: input.agent_id ?? null, role });
+  }
+  if (role && crewMode() !== "off") {
     const lines = toolkitLines(toolkit(input.cwd ?? process.cwd()), "crew");
     if (lines.length) emit("SubagentStart", ["Toolkit:", ...lines].join("\n"));
   }

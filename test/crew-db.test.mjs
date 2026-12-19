@@ -121,7 +121,7 @@ test("crew-db", async (t) => {
 
   await t.test("summary", () => {
     assert.deepEqual(db.summary(fx.d), {
-      sessions: 2, dispatches: 5, done: 2, blocked: 1, running: 1, stale: 1, tokens: 6000, duration_ms: 25000,
+      sessions: 2, dispatches: 5, done: 2, blocked: 1, running: 1, stale: 1, not_started: 0, tokens: 6000, duration_ms: 25000,
       // no token breakdown in the fixture: cost unknown
       cost_usd: 0, cost_known_runs: 0, cost_unknown_runs: 2, opus_equiv_usd: 0, savings_usd: 0, retries: 0, escalations: 0,
     });
@@ -283,8 +283,9 @@ test("crew-db", async (t) => {
     copyFileSync(v1, copy);
     const d = await db.openDb(copy);
     open.push(d);
-    assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 2);
+    assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 3);
     const cols = d.prepare("PRAGMA table_info(dispatch)").all().map((c) => c.name);
+    assert.ok(cols.includes("started_at"), "started_at");
     for (const c of ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_5m_tokens", "cache_write_1h_tokens", "escalated"]) assert.ok(cols.includes(c), c);
     const rows = db.dispatches(d, { since: "2020-01-01" });
     assert.equal(rows.length, 2);
@@ -297,14 +298,14 @@ test("crew-db", async (t) => {
     d.close();
     const again = await db.openDb(copy); // second open: no migration, no error
     open.push(again);
-    assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 2);
+    assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 3);
     assert.equal(db.summary(again).retries, 1);
     // Re-running the migration body on a v2 schema must not fail either.
     again.exec("PRAGMA user_version=1");
     again.close();
     const third = await db.openDb(copy);
     open.push(third);
-    assert.equal(Number(third.prepare("PRAGMA user_version").get().user_version), 2);
+    assert.equal(Number(third.prepare("PRAGMA user_version").get().user_version), 3);
   });
 
   // Dispatch + done events for the cost and retry tests.
@@ -494,9 +495,104 @@ test("crew-db", async (t) => {
     assert.equal(row.cost_usd, null); // no model on the row: unknown, not guessed
   });
 
+  // ---- not_started ----
+  const ns = async (events) => {
+    const x = await mk();
+    writeFileSync(x.log, events.map(line).join(""));
+    db.ingest(x.d, x.log);
+    return x;
+  };
+  const disp = (id, mins, extra = {}) => ({ ts: ago(mins * MIN), event: "dispatch", session_id: "N", cwd: "/r/n", tool_use_id: id, role: "crew-ui", model: "sonnet", effort: "medium", task: "ui", ...extra });
+  const started = (mins, extra = {}) => ({ ts: ago(mins * MIN), event: "started", session_id: "N", agent_id: "ag", role: "crew-ui", ...extra });
+  const statusOf = (x, id) => db.dispatches(x.d).find((r) => r.id === id).status;
+
+  await t.test("dispatch then started then nothing is running, not not_started", async () => {
+    const x = await ns([disp("n1", 10), started(9)]);
+    assert.equal(statusOf(x, "n1"), "running");
+    assert.ok(x.d.prepare("SELECT started_at FROM dispatch WHERE id='n1'").get().started_at);
+    const s = db.summary(x.d);
+    assert.equal(s.running, 1);
+    assert.equal(s.not_started, 0);
+  });
+
+  await t.test("dispatch without started, older than 2 min, tracking active: not_started", async () => {
+    // n2 never started; the later started event (for another role's dispatch) proves tracking was on.
+    const x = await ns([disp("n2", 10), disp("n3", 8, { role: "crew-scout" }), started(7, { role: "crew-scout" })]);
+    assert.equal(statusOf(x, "n2"), "not_started");
+    assert.equal(statusOf(x, "n3"), "running");
+    const s = db.summary(x.d);
+    assert.equal(s.not_started, 1);
+    assert.equal(s.running, 1);
+    assert.equal(s.cost_unknown_runs, 0);
+    assert.equal(x.d.prepare("SELECT status FROM dispatch WHERE id='n2'").get().status, "running"); // not rewritten
+  });
+
+  await t.test("younger than 2 min stays running", async () => {
+    const x = await ns([disp("n4", 1), started(0.5, { role: "crew-scout" })]);
+    assert.equal(statusOf(x, "n4"), "running");
+  });
+
+  await t.test("before tracking: running or stale as before", async () => {
+    const x = await ns([disp("n5", 10), disp("n6", 8 * 60), started(9 * 60, { role: "crew-scout" })]);
+    // The only started event is older than both dispatches: tracking was not active at their time.
+    assert.equal(statusOf(x, "n5"), "running");
+    assert.equal(statusOf(x, "n6"), "stale");
+    assert.equal(db.summary(x.d).not_started, 0);
+  });
+
+  await t.test("re-dispatch after not_started links as a retry", async () => {
+    const x = await ns([
+      disp("r1", 12), disp("c1", 11, { role: "crew-scout" }), started(10, { role: "crew-scout", agent_id: "ag2" }),
+      disp("r2", 6),
+    ]);
+    assert.equal(statusOf(x, "r1"), "not_started");
+    const row = db.dispatches(x.d).find((r) => r.id === "r2");
+    assert.equal(row.retry_of, "r1");
+    assert.equal(db.chains(x.d).length, 1);
+  });
+
+  await t.test("started pairs the oldest unstarted dispatch of the same session and role", async () => {
+    const x = await ns([disp("p1", 20), disp("p2", 19), started(18)]);
+    const at = (id) => x.d.prepare("SELECT started_at FROM dispatch WHERE id=?").get(id).started_at;
+    assert.ok(at("p1"));
+    assert.equal(at("p2"), null);
+  });
+
+  await t.test("migration v2 -> v3 adds started_at, idempotent", async () => {
+    const dir = tempDir("crew-db-v2-");
+    dirs.push(dir);
+    const file = join(dir, "v2.db");
+    const { DatabaseSync } = await import("node:sqlite");
+    const raw = new DatabaseSync(file);
+    raw.exec(`
+      CREATE TABLE session (id TEXT PRIMARY KEY, repo TEXT, started TEXT, ended TEXT);
+      CREATE TABLE dispatch (
+        id TEXT PRIMARY KEY, session_id TEXT, repo TEXT, role TEXT, model TEXT, effort TEXT,
+        resolved_model TEXT, status TEXT, reason TEXT, task TEXT, ts TEXT,
+        duration_ms INTEGER, tokens INTEGER, outcome TEXT, retry_of TEXT,
+        input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
+        cache_write_5m_tokens INTEGER, cache_write_1h_tokens INTEGER, escalated INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+      CREATE TABLE agent_map (agent_id TEXT PRIMARY KEY, dispatch_id TEXT);
+      INSERT INTO dispatch(id,session_id,role,status,ts) VALUES ('o1','V','crew-ui','running','2026-12-01T15:30:00.000Z');
+      PRAGMA user_version=2;
+    `);
+    raw.close();
+    const d = await db.openDb(file);
+    open.push(d);
+    assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 3);
+    assert.ok(d.prepare("PRAGMA table_info(dispatch)").all().some((c) => c.name === "started_at"));
+    assert.equal(db.dispatches(d, { since: "2020-01-01" })[0].status, "stale"); // old row keeps stale logic
+    d.close();
+    const again = await db.openDb(file);
+    open.push(again);
+    assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 3);
+  });
+
   await t.test("startup creates the db file and sets user_version", async () => {
     const { file, d } = await mk();
     assert.ok(existsSync(file));
-    assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 2);
+    assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 3);
   });
 });

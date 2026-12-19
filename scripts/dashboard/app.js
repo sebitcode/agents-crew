@@ -111,9 +111,9 @@
 
   function badge(status) {
     var s = status || "unknown";
-    var cls = s === "done" || s === "blocked" || s === "running" || s === "stale" ? s : "other";
-    var icon = { done: "✓", blocked: "✕", running: "●", stale: "◌" }[cls] || "?";
-    return el("span", { class: "badge " + cls }, el("span", { "aria-hidden": "true", text: icon }), el("span", { text: s }));
+    var cls = s === "done" || s === "blocked" || s === "running" || s === "stale" || s === "not_started" ? s : "other";
+    var icon = { done: "✓", blocked: "✕", running: "●", stale: "◌", not_started: "⊘" }[cls] || "?";
+    return el("span", { class: "badge " + cls }, el("span", { "aria-hidden": "true", text: icon }), el("span", { text: s === "not_started" ? "not started" : s }));
   }
 
   function head(table, cols) {
@@ -149,7 +149,7 @@
     var hasCost = known > 0;
     var items = [
       ["Sessions", fmtNum(s.sessions)], ["Dispatches", fmtNum(s.dispatches)], ["Done", fmtNum(s.done)],
-      ["Blocked", fmtNum(s.blocked)], ["Running", fmtNum(s.running)], ["Stale", fmtNum(s.stale)], ["Tokens", fmtTokens(s.tokens)],
+      ["Blocked", fmtNum(s.blocked)], ["Running", fmtNum(s.running)], ["Stale", fmtNum(s.stale)], ["Not started", fmtNum(s.not_started)], ["Tokens", fmtTokens(s.tokens)],
       ["Total time", fmtDur(s.duration_ms)],
       ["Cost", hasCost ? fmtUsd(s.cost_usd) : "–", function (box) {
         if (unknown > 0) box.appendChild(el("dd", { class: "kpi-note", text: "cost known for " + known + " of " + (known + unknown) + " runs" }));

@@ -303,6 +303,7 @@ the short task description. This is the same data as the log. Prompts, code
 and agent output are not stored.
 
 A dispatch that still shows "running" after 6 hours is shown as "stale".
+A dispatch whose subagent never started (for example "Agent type not found") is shown as "not started" once it is 2 minutes old. This needs a SubagentStart event after it in the log, so older rows keep running or stale.
 
 Security:
 
