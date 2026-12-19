@@ -136,14 +136,30 @@ export async function openDb(file = join(logDir(), "crew.db"), opts = {}) {
         // Best effort.
       }
     }
-    db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;");
-    const current = Number(db.prepare("PRAGMA user_version").get().user_version);
-    for (let v = current; v < SCHEMA_VERSION; v++) {
-      db.exec("BEGIN");
+    // Busy timeout first (the constructor `timeout` option needs 22.15+, so use the pragma), so
+    // every later statement waits for a concurrent opener instead of failing at once.
+    db.exec("PRAGMA busy_timeout=5000");
+    // WAL is persistent once any process set it; retry on SQLITE_BUSY, then carry on.
+    for (let i = 0; i < 10; i++) {
       try {
-        if (typeof MIGRATIONS[v] === "function") MIGRATIONS[v](db);
-        else db.exec(MIGRATIONS[v]);
-        db.exec(`PRAGMA user_version=${v + 1}`);
+        db.exec("PRAGMA journal_mode=WAL");
+        break;
+      } catch (e) {
+        if (i === 9 || !/locked|busy/i.test(String(e?.message))) break;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 + Math.floor(Math.random() * 150));
+      }
+    }
+    db.exec("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;");
+    const userVersion = () => Number(db.prepare("PRAGMA user_version").get().user_version);
+    if (userVersion() < SCHEMA_VERSION) {
+      // IMMEDIATE takes the write lock (waits via busy_timeout); re-check inside so only one process migrates.
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        for (let v = userVersion(); v < SCHEMA_VERSION; v++) {
+          if (typeof MIGRATIONS[v] === "function") MIGRATIONS[v](db);
+          else db.exec(MIGRATIONS[v]);
+          db.exec(`PRAGMA user_version=${v + 1}`);
+        }
         db.exec("COMMIT");
       } catch (e) {
         try {

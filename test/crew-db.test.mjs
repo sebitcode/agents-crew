@@ -218,40 +218,47 @@ test("crew-db", async (t) => {
     assert.equal(total(db.daily(dd.d, { since: ago(7 * DAY), repo: "/r/none" })), 0);
   });
 
-  await t.test("two processes ingest at once without 'database is locked'", async () => {
-    const dir = tempDir("crew-db-conc-");
-    dirs.push(dir);
-    const file = join(dir, "crew.db");
-    const log = join(dir, "log.jsonl");
-    const N = 4000;
+  await t.test("four processes open and ingest at once on a fresh db without 'database is locked'", async () => {
+    const N = 2000;
     let body = "";
     for (let i = 0; i < N; i++) {
       body += line({ ts: ago((N - i) * 1000), event: "dispatch", session_id: "C" + (i % 7), cwd: "/r/c", tool_use_id: "c" + i, role: "crew-scout", model: "haiku", effort: "low", task: "t" + i });
     }
-    writeFileSync(log, body);
-    const setup = await db.openDb(file); // migrate once; the race under test is ingest
-    setup.close();
+    // Reference user_version from a single-process migration.
+    const refDir = tempDir("crew-db-ref-");
+    dirs.push(refDir);
+    const ref = await db.openDb(join(refDir, "crew.db"));
+    const wantVersion = Number(ref.prepare("PRAGMA user_version").get().user_version);
+    ref.close();
+    assert.ok(wantVersion > 0);
 
     const script = `
       const { openDb, ingest } = await import(process.env.DB_URL);
-      const d = await openDb(process.env.DB_FILE);
       const wait = Number(process.env.GO_AT) - Date.now();
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-      try { const r = ingest(d, process.env.LOG_FILE); d.close(); console.log(JSON.stringify(r)); }
+      try { const d = await openDb(process.env.DB_FILE); const r = ingest(d, process.env.LOG_FILE); d.close(); console.log(JSON.stringify(r)); }
       catch (e) { console.error("ERR " + e.message); process.exit(1); }
     `;
-    const env = { ...process.env, DB_URL: repoUrl("scripts/lib/crew-db.mjs"), DB_FILE: file, LOG_FILE: log, GO_AT: String(Date.now() + 1500) };
-    const runs = await Promise.all([1, 2].map(() => runNode(["--input-type=module", "-e", script], { env })));
-    for (const r of runs) {
-      assert.equal(r.code, 0, r.stderr);
-      assert.doesNotMatch(r.stderr, /locked/);
+    for (let round = 0; round < 3; round++) {
+      const dir = tempDir("crew-db-conc-");
+      dirs.push(dir);
+      const file = join(dir, "crew.db"); // fresh: every process races to migrate
+      const log = join(dir, "log.jsonl");
+      writeFileSync(log, body);
+      const env = { ...process.env, DB_URL: repoUrl("scripts/lib/crew-db.mjs"), DB_FILE: file, LOG_FILE: log, GO_AT: String(Date.now() + 1500) };
+      const runs = await Promise.all([1, 2, 3, 4].map(() => runNode(["--input-type=module", "-e", script], { env })));
+      for (const r of runs) {
+        assert.equal(r.code, 0, r.stderr);
+        assert.doesNotMatch(r.stderr, /locked/);
+      }
+      const added = runs.map((r) => JSON.parse(r.stdout.trim().split("\n").pop()).added);
+      assert.equal(added.reduce((a, b) => a + b, 0), N, "each event ingested exactly once across processes: " + added);
+      const check = await db.openDb(file);
+      open.push(check);
+      assert.equal(Number(check.prepare("PRAGMA user_version").get().user_version), wantVersion);
+      assert.equal(db.summary(check).dispatches, N);
+      check.close();
     }
-    const added = runs.map((r) => JSON.parse(r.stdout.trim().split("\n").pop()).added);
-    assert.equal(added[0] + added[1], N, "each event ingested exactly once across both processes: " + added);
-    const check = await db.openDb(file);
-    open.push(check);
-    assert.equal(db.summary(check).dispatches, N);
-    check.close();
   });
 
   await t.test("migration v1 -> v2 on a copy of a v1 fixture, idempotent", async () => {
