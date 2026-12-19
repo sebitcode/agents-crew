@@ -253,4 +253,91 @@ test("dashboard server", async (t) => {
     assert.equal((await fetch(`${base}/api/dispatches?limit=1000`)).status, 200);
     assert.equal((await fetch(`${base}/api/dispatches?limit=1`)).status, 200);
   });
+
+  // ---- Data tab: raw table browser ----
+  const counts = () => Object.fromEntries(["session", "dispatch", "meta", "agent_map"].map((n) => [n, db.prepare(`SELECT COUNT(*) AS n FROM ${n}`).get().n]));
+  const before = counts();
+
+  await t.test("/api/tables lists only allow-listed tables", async () => {
+    const r = await fetch(base + "/api/tables");
+    assert.equal(r.status, 200);
+    const j = await r.json();
+    const names = j.map((x) => x.name).sort();
+    assert.deepEqual(names, ["agent_map", "dispatch", "meta", "session"]);
+    const d = j.find((x) => x.name === "dispatch");
+    assert.equal(d.rows, before.dispatch);
+    assert.ok(d.columns.some((c) => c.name === "ts" && typeof c.type === "string"));
+  });
+
+  await t.test("/api/table paging and sort", async () => {
+    const r = await fetch(base + "/api/table?name=dispatch&limit=1&offset=1&sort=ts&dir=desc");
+    assert.equal(r.status, 200);
+    const j = await r.json();
+    assert.equal(j.limit, 1);
+    assert.equal(j.offset, 1);
+    assert.equal(j.total, 2);
+    assert.equal(j.rows.length, 1);
+    assert.equal(j.rows[0].length, j.columns.length);
+    const asc = await (await fetch(base + "/api/table?name=dispatch&sort=ts&dir=asc")).json();
+    const desc = await (await fetch(base + "/api/table?name=dispatch&sort=ts&dir=desc")).json();
+    assert.deepEqual(asc.rows.map((x) => x[0]), desc.rows.map((x) => x[0]).reverse());
+  });
+
+  await t.test("/api/table rejects bad params with 400", async () => {
+    for (const q of [
+      "name=sqlite_master", "name=", "", "name=dispatch;drop", "name=dispatch&sort=bogus", "name=dispatch&sort=ts;drop",
+      "name=dispatch&dir=sideways", "name=dispatch&limit=501", "name=dispatch&limit=0", "name=dispatch&limit=abc",
+      "name=dispatch&offset=-1", "name=dispatch&q=" + "a".repeat(201),
+    ]) {
+      const r = await fetch(base + "/api/table?" + q);
+      assert.equal(r.status, 400, q);
+      assert.ok((await r.json()).error, q);
+    }
+    assert.equal((await fetch(base + "/api/table.csv?name=dispatch&limit=5001")).status, 400);
+    assert.equal((await fetch(base + "/api/table.csv?name=dispatch&limit=5000")).status, 200);
+  });
+
+  await t.test("/api/table q escapes % and _ and is case-insensitive", async () => {
+    const q = async (v) => (await (await fetch(base + "/api/table?name=dispatch&q=" + encodeURIComponent(v))).json()).total;
+    assert.equal(await q("%"), 0);
+    assert.equal(await q("_"), 0);
+    assert.equal(await q("\\"), 0);
+    assert.equal(await q("CREW-SCOUT"), 2);
+    assert.equal(await q("zzz-no-match"), 0);
+  });
+
+  await t.test("data routes keep Host and Sec-Fetch-Site checks", async () => {
+    assert.equal((await raw("/api/tables", { host: "evil.example" })).status, 403);
+    assert.equal((await raw("/api/table?name=dispatch", { headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403);
+    assert.equal((await raw("/api/table.csv?name=dispatch", { headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403);
+  });
+
+  await t.test("/api/table.csv header, quoting, formula neutralising, disposition", async () => {
+    db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run("csv-1", 'a,b "c"');
+    db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run("csv-2", "=1+1");
+    db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run("csv-3", "@cmd");
+    db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run("csv-4", "-5");
+    db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run("csv-5", "\tx");
+    db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run("csv-6", null);
+    try {
+      const r = await fetch(base + "/api/table.csv?name=meta&q=csv-&sort=key");
+      assert.equal(r.status, 200);
+      assert.match(r.headers.get("content-type"), /^text\/csv; charset=utf-8/);
+      assert.equal(r.headers.get("content-disposition"), 'attachment; filename="meta.csv"');
+      const lines = (await r.text()).split("\r\n");
+      assert.equal(lines[0], "key,value");
+      assert.equal(lines[1], 'csv-1,"a,b ""c"""');
+      assert.equal(lines[2], "csv-2,'=1+1");
+      assert.equal(lines[3], "csv-3,'@cmd");
+      assert.equal(lines[4], "csv-4,'-5");
+      assert.equal(lines[5], "csv-5,'\tx");
+      assert.equal(lines[6], "csv-6,");
+    } finally {
+      db.prepare("DELETE FROM meta WHERE key LIKE 'csv-%'").run();
+    }
+  });
+
+  await t.test("data routes left the database unchanged", () => {
+    assert.deepEqual(counts(), before);
+  });
 });

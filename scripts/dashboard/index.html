@@ -97,6 +97,22 @@ summary{cursor:pointer;color:var(--accent);min-height:24px}
 .banner.note{border-color:var(--running)}.banner.note strong{color:var(--running)}
 .sub{display:block;color:var(--muted);font-size:11px;overflow-wrap:anywhere}
 code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px 5px;border-radius:4px}
+.tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--line);margin:0 0 16px}
+.tabs [role=tab]{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--muted);padding:4px 14px;margin-bottom:-1px;font-weight:500}
+.tabs [role=tab]:hover{border-color:var(--line-control);color:var(--fg)}
+.tabs [role=tab][aria-selected=true]{color:var(--fg);border-bottom-color:var(--accent)}
+.dbar{display:flex;flex-wrap:wrap;gap:12px 16px;align-items:center;margin-bottom:12px}
+.dbar input[type=search]{font:inherit;color:var(--fg);background:var(--raised);border:1px solid var(--line-control);border-radius:var(--r-sm);min-height:36px;padding:4px 10px;width:min(100%,260px)}
+@media (pointer:coarse){.dbar input[type=search]{min-height:44px}}
+.dbar a.btnlink{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.dpager{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-top:12px}
+#data-scroll{max-height:70vh;overflow:auto}
+#data-table th{position:sticky;top:0;background:var(--panel);padding:0}
+#data-table th button{display:flex;gap:6px;align-items:center;width:100%;min-height:32px;background:none;border:0;border-radius:0;padding:6px 10px;color:var(--muted);font-size:12px;font-weight:500;white-space:nowrap}
+#data-table th button:hover{color:var(--fg)}
+#data-table th[aria-sort=ascending] button,#data-table th[aria-sort=descending] button{color:var(--fg)}
+#data-table td{font-family:var(--mono);font-size:12px;max-width:32ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#data-table td.null{color:var(--muted);font-style:italic}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
 </style>
@@ -117,6 +133,12 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
   <div id="error" role="alert"></div>
   <div id="stale-note" role="status"></div>
 
+  <div class="tabs" role="tablist" aria-label="Dashboard views">
+    <button type="button" role="tab" id="tab-overview" aria-selected="true" aria-controls="view-overview" tabindex="0">Overview</button>
+    <button type="button" role="tab" id="tab-data" aria-selected="false" aria-controls="view-data" tabindex="-1">Data</button>
+  </div>
+
+  <div id="view-overview" role="tabpanel" aria-labelledby="tab-overview">
   <section class="panel" aria-label="Filters">
     <div class="filters">
       <label for="repo">Repo
@@ -181,6 +203,27 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
     <section class="panel" aria-labelledby="h-detail" id="detail" hidden>
       <h2 id="h-detail">Session dispatches</h2>
       <div id="detail-body" aria-live="polite"></div>
+    </section>
+  </div>
+  </div>
+
+  <div id="view-data" role="tabpanel" aria-labelledby="tab-data" hidden>
+    <section class="panel" aria-label="Raw database tables (read-only)">
+      <div class="dbar">
+        <label for="d-table">Table <select id="d-table"></select></label>
+        <label for="d-q">Search <input type="search" id="d-q" maxlength="200" placeholder="text columns" autocomplete="off"></label>
+        <label for="d-size">Rows per page
+          <select id="d-size"><option value="50">50</option><option value="100" selected>100</option><option value="200">200</option></select>
+        </label>
+        <a class="btnlink" id="d-csv" href="#" download>Download CSV</a>
+      </div>
+      <div id="d-status" class="muted" role="status" aria-live="polite"></div>
+      <div class="scroll" id="data-scroll" tabindex="0" role="region" aria-label="Table data"><table id="data-table"></table></div>
+      <div class="dpager">
+        <button type="button" id="d-prev">Previous</button>
+        <button type="button" id="d-next">Next</button>
+        <span id="d-range" class="muted" aria-live="polite"></span>
+      </div>
     </section>
   </div>
 </main>

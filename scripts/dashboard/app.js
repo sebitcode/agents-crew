@@ -1,7 +1,7 @@
 "use strict";
 (function () {
   var $ = function (id) { return document.getElementById(id); };
-  var state = { session: null, timer: null, running: false, pending: false, seq: 0, ingestError: false, limit: 50 };
+  var state = { tab: "overview", session: null, timer: null, running: false, pending: false, seq: 0, ingestError: false, limit: 50 };
   var STEP = 50, MAX_LIMIT = 1000;
   var RANGE = { "24h": "last 24h", "7d": "last 7 days", "30d": "last 30 days", all: "all time (max 1 year)" };
 
@@ -378,6 +378,7 @@
 
   // Never drops a request: a call while busy sets pending, re-run once afterwards.
   function refresh() {
+    if (state.tab === "data") return loadData();
     if (state.running) { state.pending = true; return Promise.resolve(); }
     state.running = true;
     $("refresh").disabled = true;
@@ -392,15 +393,143 @@
 
   function setAuto(on) {
     if (state.timer) { clearInterval(state.timer); state.timer = null; }
-    if (on) state.timer = setInterval(function () { if (!document.hidden) refresh(); }, 15000);
+    if (on) state.timer = setInterval(function () { if (!document.hidden && state.tab !== "data") refresh(); }, 15000);
   }
+
+  // ---- Data tab: read-only browser over the raw SQLite tables ----
+  var data = { tables: [], name: null, sort: "", dir: "asc", offset: 0, limit: 100, q: "", total: 0, seq: 0, timer: null };
+  var CELL_MAX = 120;
+
+  function dataParams(extra) {
+    var p = new URLSearchParams();
+    p.set("name", data.name);
+    if (data.sort) { p.set("sort", data.sort); p.set("dir", data.dir); }
+    if (data.q) p.set("q", data.q);
+    if (extra) for (var k in extra) p.set(k, extra[k]);
+    return p;
+  }
+
+  function fetchJson(path) {
+    return fetch(path, { headers: { Accept: "application/json" } }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        if (!res.ok) throw new Error(body && body.error ? body.error : "HTTP " + res.status);
+        return body;
+      });
+    });
+  }
+
+  function loadTables() {
+    return fetchJson("/api/tables").then(function (list) {
+      data.tables = list;
+      var sel = $("d-table"); clear(sel);
+      list.forEach(function (t) { sel.appendChild(el("option", { value: t.name, text: t.name + " (" + fmtNum(t.rows) + ")" })); });
+      if (!data.name || !list.some(function (t) { return t.name === data.name; })) data.name = list.length ? list[0].name : null;
+      if (data.name) sel.value = data.name;
+    });
+  }
+
+  function renderData(page) {
+    var t = $("data-table"); clear(t);
+    var head = el("tr");
+    page.columns.forEach(function (c) {
+      var th = el("th", { scope: "col", "aria-sort": data.sort === c.name ? (data.dir === "asc" ? "ascending" : "descending") : "none" });
+      var mark = data.sort === c.name ? (data.dir === "asc" ? "\u25B2" : "\u25BC") : "";
+      var b = el("button", { type: "button", title: "Sort by " + c.name + (c.type ? " (" + c.type + ")" : "") },
+        el("span", { text: c.name }), el("span", { "aria-hidden": "true", text: mark }));
+      b.addEventListener("click", function () {
+        if (data.sort === c.name) data.dir = data.dir === "asc" ? "desc" : "asc"; else { data.sort = c.name; data.dir = "asc"; }
+        data.offset = 0; loadData(c.name);
+      });
+      th.appendChild(b); head.appendChild(th);
+    });
+    t.appendChild(el("thead", null, head));
+    var body = el("tbody");
+    page.rows.forEach(function (r) {
+      var tr = el("tr");
+      r.forEach(function (v) {
+        if (v === null) { tr.appendChild(el("td", { class: "null", text: "NULL" })); return; }
+        var str = String(v);
+        var td = el("td", { text: str.length > CELL_MAX ? str.slice(0, CELL_MAX) + "\u2026" : str });
+        if (str.length > CELL_MAX || str.length > 32) td.setAttribute("title", str);
+        tr.appendChild(td);
+      });
+      body.appendChild(tr);
+    });
+    t.appendChild(body);
+    var from = page.total ? page.offset + 1 : 0, to = Math.min(page.total, page.offset + page.rows.length);
+    $("d-range").textContent = from + "\u2013" + to + " of " + fmtNum(page.total);
+    $("d-prev").disabled = page.offset <= 0;
+    $("d-next").disabled = page.offset + page.limit >= page.total;
+    $("d-csv").setAttribute("href", "/api/table.csv?" + dataParams({ limit: 5000, offset: page.offset }).toString());
+    $("d-status").textContent = page.total ? "" : "No rows" + (data.q ? " match this search." : ".");
+  }
+
+  // Reloads the current page, keeping table, sort, search and offset. focusCol re-focuses a sort button.
+  function loadData(focusCol) {
+    var sn = ++data.seq;
+    var chain = data.tables.length && data.name ? Promise.resolve() : loadTables();
+    return chain.then(function () {
+      if (!data.name) { $("d-status").textContent = "No tables yet."; clear($("data-table")); return; }
+      var p = dataParams({ limit: data.limit, offset: data.offset });
+      return fetchJson("/api/table?" + p.toString()).then(function (page) {
+        if (sn !== data.seq) return;
+        showError("");
+        renderData(page);
+        if (focusCol) {
+          var bs = $("data-table").querySelectorAll("th button");
+          for (var i = 0; i < bs.length; i++) if (bs[i].firstChild.textContent === focusCol) { bs[i].focus(); break; }
+        }
+        $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+      });
+    }).catch(function (e) {
+      if (sn === data.seq) showError(e && e.message ? e.message : "Unknown error");
+    });
+  }
+
+  $("d-table").addEventListener("change", function (e) {
+    data.name = e.target.value; data.sort = ""; data.dir = "asc"; data.offset = 0; data.q = ""; $("d-q").value = ""; loadData();
+  });
+  $("d-q").addEventListener("input", function (e) {
+    clearTimeout(data.timer);
+    var v = e.target.value;
+    data.timer = setTimeout(function () { data.q = v; data.offset = 0; loadData(); }, 300);
+  });
+  $("d-size").addEventListener("change", function (e) { data.limit = Number(e.target.value); data.offset = 0; loadData(); });
+  $("d-prev").addEventListener("click", function () { data.offset = Math.max(0, data.offset - data.limit); loadData(); });
+  $("d-next").addEventListener("click", function () { data.offset += data.limit; loadData(); });
+
+  // WAI-ARIA tabs: roving tabindex, arrow keys, Home/End. Activation follows focus.
+  var TABS = ["overview", "data"];
+  function selectTab(name, focus) {
+    state.tab = name;
+    TABS.forEach(function (n) {
+      var on = n === name, tab = $("tab-" + n);
+      tab.setAttribute("aria-selected", on ? "true" : "false");
+      tab.tabIndex = on ? 0 : -1;
+      $("view-" + n).hidden = !on;
+    });
+    if (focus) $("tab-" + name).focus();
+    if (name === "data") { data.tables = []; loadData(); } else refresh();
+  }
+  TABS.forEach(function (n, i) {
+    $("tab-" + n).addEventListener("click", function () { if (state.tab !== n) selectTab(n, false); });
+    $("tab-" + n).addEventListener("keydown", function (e) {
+      var j = null;
+      if (e.key === "ArrowRight") j = (i + 1) % TABS.length;
+      else if (e.key === "ArrowLeft") j = (i + TABS.length - 1) % TABS.length;
+      else if (e.key === "Home") j = 0;
+      else if (e.key === "End") j = TABS.length - 1;
+      if (j === null) return;
+      e.preventDefault(); selectTab(TABS[j], true);
+    });
+  });
 
   $("refresh").addEventListener("click", refresh);
   $("auto").addEventListener("change", function (e) { setAuto(e.target.checked); });
   $("repo").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
   $("since").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
   $("more").addEventListener("click", function () { state.limit = Math.min(MAX_LIMIT, state.limit + STEP); refresh(); });
-  document.addEventListener("visibilitychange", function () { if (!document.hidden && state.timer) refresh(); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && state.timer && state.tab !== "data") refresh(); });
   setAuto($("auto").checked);
   refresh();
 })();

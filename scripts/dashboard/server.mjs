@@ -10,7 +10,7 @@ import * as crewDb from "../lib/crew-db.mjs";
 import { loadConfig } from "../hooks/lib.mjs";
 import { dashboardDir, liveLeaseCount, portBusyPath, serverInfoPath } from "./lifecycle.mjs";
 
-const { byModel, byRole, chains, daily, dispatches, ingest, openDb, repos, sessions, summary } = crewDb;
+const { byModel, byRole, chains, daily, dispatches, ingest, listTables, openDb, repos, sessions, summary, tableCsv, tablePage } = crewDb;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // Fixed allow-list: only these two files are ever served.
@@ -62,6 +62,8 @@ const ROUTES = {
   "/api/repos": repos,
   "/api/daily": daily,
 };
+
+const DATA_ROUTES = new Set(["/api/tables", "/api/table", "/api/table.csv"]);
 
 const SECURITY_HEADERS = {
   "Content-Security-Policy":
@@ -134,6 +136,39 @@ export function createDashboardServer({ db }) {
     return host === `127.0.0.1:${port}` || host === `localhost:${port}`;
   }
 
+  // Raw table browser: /api/tables, /api/table, /api/table.csv. Read-only; validation lives in crew-db.
+  function handleData(res, url, extra) {
+    try {
+      if (url.pathname === "/api/tables") return sendJson(res, 200, listTables(currentDb), extra);
+      const csv = url.pathname === "/api/table.csv";
+      const p = url.searchParams;
+      const num = (key, def) => {
+        const v = p.get(key);
+        if (v === null || v === "") return def;
+        if (!/^\d{1,9}$/.test(v)) throw new RangeError(`${key} must be a non-negative integer`);
+        return Number(v);
+      };
+      const page = tablePage(currentDb, {
+        name: p.get("name") ?? undefined,
+        sort: p.get("sort") ?? undefined,
+        dir: p.get("dir") || "asc",
+        q: p.get("q") ?? undefined,
+        limit: num("limit", 100),
+        offset: num("offset", 0),
+        maxLimit: csv ? 5000 : 500,
+      });
+      if (!csv) return sendJson(res, 200, page, extra);
+      return send(res, 200, "text/csv; charset=utf-8", tableCsv(page), {
+        ...extra,
+        "Content-Disposition": `attachment; filename="${p.get("name")}.csv"`,
+      });
+    } catch (e) {
+      if (e instanceof RangeError) return fail(res, 400, e.message, extra);
+      console.error("query failed: " + (e?.message ?? String(e)));
+      return fail(res, 500, "query failed", extra);
+    }
+  }
+
   function handle(req, res) {
     if (!hostAllowed(req)) return fail(res, 403, "forbidden host");
     const site = req.headers["sec-fetch-site"];
@@ -161,11 +196,12 @@ export function createDashboardServer({ db }) {
     }
 
     const fn = Object.hasOwn(ROUTES, url.pathname) ? ROUTES[url.pathname] : null;
-    if (!fn) return fail(res, 404, "not found");
+    if (!fn && !DATA_ROUTES.has(url.pathname)) return fail(res, 404, "not found");
 
     if (!currentDb) return fail(res, 503, "starting", { "Retry-After": "1" });
 
-    const parsed = parseQuery(url.searchParams);
+    const isData = DATA_ROUTES.has(url.pathname);
+    const parsed = isData ? { opts: {} } : parseQuery(url.searchParams);
     if (parsed.error) return fail(res, 400, parsed.error);
 
     // Throttled: at most one ingest per INGEST_MIN_MS. On failure keep serving indexed data.
@@ -181,6 +217,7 @@ export function createDashboardServer({ db }) {
       }
     }
     const extra = lastIngestFailed ? { "X-Ingest-Error": "1" } : undefined;
+    if (isData) return handleData(res, url, extra);
     try {
       const pricing = loadConfig(process.cwd()).pricing;
       return sendJson(res, 200, fn(currentDb, { ...parsed.opts, pricing }), extra);

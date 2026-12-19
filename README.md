@@ -289,6 +289,12 @@ When some finished runs have no token breakdown, a note says "cost known for N o
 model. Pick a session to see its dispatches. It refreshes every 15 seconds. You
 can filter by repo and time range.
 
+The **Data** tab browses the raw SQLite tables (session, dispatch, meta, agent_map),
+read-only: pick a table, search its text columns, sort by a column, page through rows
+and download the current filter as CSV (up to 5000 rows; cells starting with `=`, `+`,
+`-` or `@` get a leading `'` so spreadsheets do not run them). Auto-refresh pauses
+while this tab is open; Refresh reloads the current page.
+
 How the database stays in sync:
 
 - Only one process writes at a time. The indexer uses a write lock.

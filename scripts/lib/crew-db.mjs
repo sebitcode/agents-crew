@@ -693,3 +693,70 @@ export function daily(db, opts = {}) {
       .all(...w.params),
   );
 }
+
+// ---- Raw table browser (read-only). Table names come only from this fixed allow-list. ----
+export const DATA_TABLES = ["session", "dispatch", "meta", "agent_map"];
+const qid = (name) => `"${String(name).replaceAll('"', '""')}"`;
+
+function existingTables(db) {
+  const have = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name));
+  return DATA_TABLES.filter((t) => have.has(t));
+}
+
+function tableColumns(db, table) {
+  return db.prepare(`PRAGMA table_info(${qid(table)})`).all().map((c) => ({ name: c.name, type: c.type }));
+}
+
+// [{ name, rows, columns: [{name, type}] }] for the allow-listed tables that exist.
+export function listTables(db) {
+  return existingTables(db).map((name) => ({
+    name,
+    rows: Number(db.prepare(`SELECT COUNT(*) AS n FROM ${qid(name)}`).get().n),
+    columns: tableColumns(db, name),
+  }));
+}
+
+// One page of a table. Throws RangeError on any invalid option (the server maps it to 400).
+// Identifiers are inserted only after the allow-list / table_info check; values are bound.
+export function tablePage(db, opts = {}) {
+  const { name, sort, dir = "asc", q, offset = 0, limit = 100, maxLimit = 500 } = opts;
+  if (typeof name !== "string" || !existingTables(db).includes(name)) throw new RangeError("unknown table");
+  const cols = tableColumns(db, name);
+  if (sort !== undefined && sort !== "" && !cols.some((c) => c.name === sort)) throw new RangeError("unknown sort column");
+  if (dir !== "asc" && dir !== "desc") throw new RangeError("dir must be asc or desc");
+  if (!Number.isInteger(limit) || limit < 1 || limit > maxLimit) throw new RangeError(`limit must be an integer from 1 to ${maxLimit}`);
+  if (!Number.isInteger(offset) || offset < 0) throw new RangeError("offset must be an integer >= 0");
+  if (q !== undefined && String(q).length > 200) throw new RangeError("q must be at most 200 characters");
+
+  const params = [];
+  let where = "";
+  if (q !== undefined && q !== "") {
+    const textCols = cols.filter((c) => /TEXT/i.test(c.type ?? ""));
+    const like = `%${String(q).replace(/[\\%_]/g, "\\$&")}%`;
+    if (textCols.length === 0) where = " WHERE 0";
+    else {
+      where = " WHERE " + textCols.map((c) => `${qid(c.name)} LIKE ? ESCAPE '\\'`).join(" OR ");
+      for (let i = 0; i < textCols.length; i++) params.push(like);
+    }
+  }
+  const order = sort ? ` ORDER BY ${qid(sort)} ${dir === "desc" ? "DESC" : "ASC"}, rowid ASC` : " ORDER BY rowid ASC";
+  const total = Number(db.prepare(`SELECT COUNT(*) AS n FROM ${qid(name)}${where}`).get(...params).n);
+  const rows = db
+    .prepare(`SELECT * FROM ${qid(name)}${where}${order} LIMIT ? OFFSET ?`)
+    .all(...params, limit, offset)
+    .map((r) => cols.map((c) => r[c.name] ?? null));
+  return { columns: cols, rows, total, limit, offset };
+}
+
+// RFC 4180 CSV. String cells that start with = + - @ tab or CR get a leading ' (formula injection).
+export function tableCsv(page) {
+  const cell = (v) => {
+    if (v === null || v === undefined) return "";
+    let s = String(v);
+    if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+  };
+  const lines = [page.columns.map((c) => cell(c.name)).join(",")];
+  for (const r of page.rows) lines.push(r.map(cell).join(","));
+  return lines.join("\r\n") + "\r\n";
+}
