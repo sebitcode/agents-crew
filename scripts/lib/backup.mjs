@@ -457,7 +457,8 @@ export function runBackup(opts = {}) {
     const stale = [...cands.values()]
       .filter((c) => {
         const prev = index.get(c.id);
-        if (prev && prev.source_mtime === c.mtimeMs) return false;
+        // Same mtime is not enough: a rewrite inside the same millisecond keeps it, so size must match too (as backupOne checks).
+        if (prev && prev.source_mtime === c.mtimeMs && prev.bytes_raw === c.size) return false;
         return t0 - c.mtimeMs <= keepMs; // older than the retention window would be pruned at once
       })
       .sort((a, b) => b.mtimeMs - a.mtimeMs)
