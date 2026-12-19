@@ -1,0 +1,71 @@
+#!/usr/bin/env node
+// crew: one command for logs, stats, notes, backups, dashboard, database, config, agents and updates.
+// Subcommands load lazily so `crew log` stays fast.
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { ROOT } from "./hooks/lib.mjs";
+
+const USAGE = `Usage: crew <command> [args]
+
+  log        show recent crew events
+  stats      show crew statistics
+  notes      read and write crew notes
+  backup     back up and restore transcripts
+  dashboard  print the dashboard URL or why it is off
+  server     start | stop | restart | status | open the dashboard server
+  db         info | reindex | backup | vacuum | reset the crew database
+  config     get | set | edit the crew configuration
+  agents     list | add | edit | rm crew agents
+  update     update the plugin on every platform
+  version    print the version
+  help       show this help
+
+Run \`crew <command> --help\` for details.`;
+
+const SCRIPTS = {
+  log: "crew-log.mjs",
+  stats: "crew-stats.mjs",
+  notes: "crew-notes.mjs",
+  backup: "crew-backup.mjs",
+  dashboard: join("dashboard", "status.mjs"),
+};
+const MODULES = {
+  db: "./cli/db.mjs",
+  config: "./cli/config.mjs",
+  agents: "./cli/agents.mjs",
+  server: "./cli/server.mjs",
+  update: "./cli/update.mjs",
+};
+
+function version() {
+  try {
+    return JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version ?? "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+async function main(argv) {
+  const [cmd, ...rest] = argv;
+  if (cmd === undefined || cmd === "help" || cmd === "--help" || cmd === "-h") {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
+  if (cmd === "version" || cmd === "--version" || cmd === "-v") {
+    process.stdout.write(`agents-crew ${version()}\n${ROOT}\n`);
+    return 0;
+  }
+  if (Object.hasOwn(SCRIPTS, cmd)) {
+    const res = spawnSync(process.execPath, [join(ROOT, "scripts", SCRIPTS[cmd]), ...rest], { stdio: "inherit" });
+    return res.status ?? 1;
+  }
+  if (Object.hasOwn(MODULES, cmd)) {
+    const mod = await import(MODULES[cmd]);
+    return (await mod.run(rest)) ?? 0;
+  }
+  process.stderr.write(`crew: unknown command "${cmd}"\n${USAGE}\n`);
+  return 2;
+}
+
+process.exitCode = await main(process.argv.slice(2));

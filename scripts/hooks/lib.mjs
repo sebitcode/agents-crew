@@ -3,7 +3,7 @@
 
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -37,17 +37,59 @@ export function emit(hookEventName, additionalContext) {
   }
 }
 
-// Role ids shipped in agents/*.md, read once per process.
-let roleSet;
-function knownRoles() {
-  if (!roleSet) {
-    try {
-      roleSet = new Set(readdirSync(join(ROOT, "agents")).filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3)));
-    } catch {
-      roleSet = new Set();
-    }
+// Agent ids: plugin agents (agents/*.md) and user agents (<logDir>/agents/*.md) share one namespace.
+export const AGENT_ID_RE = /^crew-[a-z0-9]+(-[a-z0-9]+)*$/;
+export const isAgentId = (id) => typeof id === "string" && id.length <= 64 && AGENT_ID_RE.test(id);
+export const userAgentsDir = () => join(logDir(), "agents");
+export const agentsStatePath = () => join(logDir(), "agents.json");
+
+// State file { disabled: [ids], base: { id: sha256hex } }. Missing or invalid = empty state; never throws.
+function readAgentsState() {
+  try {
+    const data = JSON.parse(readFileSync(agentsStatePath(), "utf8"));
+    if (!isObj(data)) return { disabled: [], base: {} };
+    return {
+      disabled: Array.isArray(data.disabled) ? data.disabled.filter((x) => typeof x === "string") : [],
+      base: isObj(data.base) ? data.base : {},
+    };
+  } catch {
+    return { disabled: [], base: {} };
   }
-  return roleSet;
+}
+
+function mdIds(dir, ok = () => true) {
+  const out = new Map();
+  try {
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith(".md")) continue;
+      const id = f.slice(0, -3);
+      if (ok(id)) out.set(id, join(dir, f));
+    }
+  } catch {
+    // Unreadable or absent: empty.
+  }
+  return out;
+}
+
+// Not cached: the dashboard is long-lived and the user can add or remove agents at any time.
+export function agentCatalog() {
+  const plugin = mdIds(join(ROOT, "agents"));
+  const user = mdIds(userAgentsDir(), isAgentId);
+  const roles = new Set([...plugin.keys(), ...user.keys()]);
+  const disabled = new Set(readAgentsState().disabled.filter((id) => roles.has(id)));
+  const active = new Set([...roles].filter((id) => !disabled.has(id)).sort());
+  const overridden = new Set([...user.keys()].filter((id) => plugin.has(id)));
+  return { plugin, user, disabled, roles, active, overridden };
+}
+
+// Task subagent_type for a role: user agents (override or new) are bare; plugin agents are namespaced.
+export function subagentType(role) {
+  return agentCatalog().user.has(role) ? role : `agents-crew:${role}`;
+}
+
+// Includes disabled roles so the dispatch gate can still recognise and deny them.
+function knownRoles() {
+  return agentCatalog().roles;
 }
 
 // Role id without the plugin namespace: "agents-crew:crew-scout" -> "crew-scout".
@@ -100,6 +142,126 @@ function findUpFile(start, name) {
   return "";
 }
 
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+// Validate one parsed config object. kind: "user" | "repo" (recorded as the source of each route/model).
+// Returns { cfg: { routes, models, modelSources, pricing, budget, backup, notes, count }, warnings: [msg] };
+// warning texts carry no file path. Invalid entries are skipped. Routes accept any role in the catalog.
+export function validateConfigData(data, kind) {
+  const cfg = { routes: new Map(), models: new Map(), modelSources: new Map(), count: 0, pricing: {}, budget: {}, backup: {}, notes: {} };
+  const warnings = [];
+  const warn = (msg) => warnings.push(msg);
+  const roles = agentCatalog().roles;
+  if (!isObj(data)) {
+    warn("top level must be an object, ignored");
+    return { cfg, warnings };
+  }
+  if (data.routes !== undefined && !isObj(data.routes)) warn("routes must be an object, ignored");
+  else {
+    for (const [role, entry] of Object.entries(data.routes ?? {})) {
+      if (!roles.has(role)) {
+        warn(`unknown role ${JSON.stringify(role)}, skipped`);
+        continue;
+      }
+      if (!isObj(entry)) {
+        warn(`routes.${role} must be an object, skipped`);
+        continue;
+      }
+      for (const [field, valid] of [["tier", VALID_TIERS], ["effort", VALID_EFFORTS]]) {
+        if (entry[field] === undefined) continue;
+        if (!valid.includes(entry[field])) {
+          warn(`routes.${role}.${field} ${JSON.stringify(entry[field])} invalid (use ${valid.join("|")}), skipped`);
+          continue;
+        }
+        const cur = cfg.routes.get(role) ?? { source: {} };
+        cur[field] = entry[field];
+        cur.source[field] = kind;
+        cfg.routes.set(role, cur);
+        cfg.count++;
+      }
+      for (const k of Object.keys(entry)) if (k !== "tier" && k !== "effort") warn(`routes.${role}.${k} unknown key, skipped`);
+    }
+  }
+  if (data.models !== undefined && !isObj(data.models)) warn("models must be an object, ignored");
+  else {
+    for (const [tier, model] of Object.entries(data.models ?? {})) {
+      if (!VALID_TIERS.includes(tier)) {
+        warn(`models.${tier} unknown tier, skipped`);
+        continue;
+      }
+      if (!VALID_MODELS.includes(model)) {
+        warn(`models.${tier} ${JSON.stringify(model)} invalid (use ${VALID_MODELS.join("|")}), skipped`);
+        continue;
+      }
+      cfg.models.set(tier, model);
+      cfg.modelSources.set(tier, kind);
+      cfg.count++;
+    }
+  }
+  if (data.pricing !== undefined && !isObj(data.pricing)) warn("pricing must be an object, ignored");
+  else {
+    for (const [model, entry] of Object.entries(data.pricing ?? {})) {
+      if (!isObj(entry)) {
+        warn(`pricing.${model} must be an object, skipped`);
+        continue;
+      }
+      const clean = {};
+      let bad = false;
+      for (const [k, v] of Object.entries(entry)) {
+        if (!["in", "out", "cw5m", "cw1h", "cr"].includes(k)) warn(`pricing.${model}.${k} unknown key, skipped`);
+        else if (typeof v !== "number" || !Number.isFinite(v) || v < 0) {
+          warn(`pricing.${model}.${k} ${JSON.stringify(v)} must be a number >= 0, entry skipped`);
+          bad = true;
+        } else clean[k] = v;
+      }
+      if (bad) continue;
+      if (!Object.keys(clean).length) {
+        warn(`pricing.${model} has no prices, skipped`);
+        continue;
+      }
+      const key = model.toLowerCase();
+      cfg.pricing[key] = { ...cfg.pricing[key], ...clean };
+    }
+  }
+  if (data.budget !== undefined && !isObj(data.budget)) warn("budget must be an object, ignored");
+  else {
+    for (const [k, v] of Object.entries(data.budget ?? {})) {
+      if (k === "session_usd" || k === "daily_usd") {
+        if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) warn(`budget.${k} ${JSON.stringify(v)} must be a number > 0, skipped`);
+        else cfg.budget[k] = v;
+      } else if (k === "warn_at") {
+        if (typeof v !== "number" || !Number.isFinite(v) || v <= 0 || v > 1) warn(`budget.warn_at ${JSON.stringify(v)} must be a number > 0 and <= 1, skipped`);
+        else cfg.budget.warn_at = v;
+      } else warn(`budget.${k} unknown key, skipped`);
+    }
+  }
+  if (data.backup !== undefined && !isObj(data.backup)) warn("backup must be an object, ignored");
+  else {
+    for (const [k, v] of Object.entries(data.backup ?? {})) {
+      if (k === "enabled") {
+        if (typeof v !== "boolean") warn(`backup.enabled ${JSON.stringify(v)} must be true or false, skipped`);
+        else cfg.backup.enabled = v;
+      } else if (k === "keep_days") {
+        if (!Number.isInteger(v) || v < 1) warn(`backup.keep_days ${JSON.stringify(v)} must be an integer >= 1, skipped`);
+        else cfg.backup.keep_days = v;
+      } else if (k === "max_mb") {
+        if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) warn(`backup.max_mb ${JSON.stringify(v)} must be a number > 0, skipped`);
+        else cfg.backup.max_mb = v;
+      } else warn(`backup.${k} unknown key, skipped`);
+    }
+  }
+  if (data.notes !== undefined && !isObj(data.notes)) warn("notes must be an object, ignored");
+  else {
+    for (const [k, v] of Object.entries(data.notes ?? {})) {
+      if (k === "compact_threshold_tokens" || k === "compact_step_tokens") {
+        if (!Number.isInteger(v) || v < 10000) warn(`notes.${k} ${JSON.stringify(v)} must be an integer >= 10000, skipped`);
+        else cfg.notes[k] = v;
+      } else warn(`notes.${k} unknown key, skipped`);
+    }
+  }
+  return { cfg, warnings };
+}
+
 // Optional route overrides: user file <logDir>/config.json, then repo file
 // .agents-crew.json (nearest to cwd). Repo wins. Invalid entries are skipped with a warning.
 // Returns { routes: Map role -> {tier?, effort?, source: {tier?, effort?}}, models: Map tier -> model,
@@ -133,114 +295,26 @@ export function loadConfig(cwd) {
         warn("invalid JSON, ignored");
         continue;
       }
-      const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-      if (!isObj(data)) {
-        warn("top level must be an object, ignored");
-        continue;
-      }
-      if (data.routes !== undefined && !isObj(data.routes)) warn("routes must be an object, ignored");
-      else {
-        for (const [role, entry] of Object.entries(data.routes ?? {})) {
-          if (!knownRoles().has(role)) {
-            warn(`unknown role ${JSON.stringify(role)}, skipped`);
-            continue;
-          }
-          if (!isObj(entry)) {
-            warn(`routes.${role} must be an object, skipped`);
-            continue;
-          }
-          for (const [field, valid] of [["tier", VALID_TIERS], ["effort", VALID_EFFORTS]]) {
-            if (entry[field] === undefined) continue;
-            if (!valid.includes(entry[field])) {
-              warn(`routes.${role}.${field} ${JSON.stringify(entry[field])} invalid (use ${valid.join("|")}), skipped`);
-              continue;
-            }
-            const cur = cfg.routes.get(role) ?? { source: {} };
-            cur[field] = entry[field];
-            cur.source[field] = kind;
-            cfg.routes.set(role, cur);
-            cfg.count++;
-          }
-          for (const k of Object.keys(entry)) if (k !== "tier" && k !== "effort") warn(`routes.${role}.${k} unknown key, skipped`);
+      const { cfg: part, warnings } = validateConfigData(data, kind);
+      for (const w of warnings) warn(w);
+      for (const [role, r] of part.routes) {
+        const cur = cfg.routes.get(role) ?? { source: {} };
+        for (const field of ["tier", "effort"]) {
+          if (r[field] === undefined) continue;
+          cur[field] = r[field];
+          cur.source[field] = r.source[field];
         }
+        cfg.routes.set(role, cur);
       }
-      if (data.models !== undefined && !isObj(data.models)) warn("models must be an object, ignored");
-      else {
-        for (const [tier, model] of Object.entries(data.models ?? {})) {
-          if (!VALID_TIERS.includes(tier)) {
-            warn(`models.${tier} unknown tier, skipped`);
-            continue;
-          }
-          if (!VALID_MODELS.includes(model)) {
-            warn(`models.${tier} ${JSON.stringify(model)} invalid (use ${VALID_MODELS.join("|")}), skipped`);
-            continue;
-          }
-          cfg.models.set(tier, model);
-          cfg.modelSources.set(tier, kind);
-          cfg.count++;
-        }
+      for (const [tier, model] of part.models) {
+        cfg.models.set(tier, model);
+        cfg.modelSources.set(tier, part.modelSources.get(tier));
       }
-      if (data.pricing !== undefined && !isObj(data.pricing)) warn("pricing must be an object, ignored");
-      else {
-        for (const [model, entry] of Object.entries(data.pricing ?? {})) {
-          if (!isObj(entry)) {
-            warn(`pricing.${model} must be an object, skipped`);
-            continue;
-          }
-          const clean = {};
-          let bad = false;
-          for (const [k, v] of Object.entries(entry)) {
-            if (!["in", "out", "cw5m", "cw1h", "cr"].includes(k)) warn(`pricing.${model}.${k} unknown key, skipped`);
-            else if (typeof v !== "number" || !Number.isFinite(v) || v < 0) {
-              warn(`pricing.${model}.${k} ${JSON.stringify(v)} must be a number >= 0, entry skipped`);
-              bad = true;
-            } else clean[k] = v;
-          }
-          if (bad) continue;
-          if (!Object.keys(clean).length) {
-            warn(`pricing.${model} has no prices, skipped`);
-            continue;
-          }
-          const key = model.toLowerCase();
-          cfg.pricing[key] = { ...cfg.pricing[key], ...clean };
-        }
-      }
-      if (data.budget !== undefined && !isObj(data.budget)) warn("budget must be an object, ignored");
-      else {
-        for (const [k, v] of Object.entries(data.budget ?? {})) {
-          if (k === "session_usd" || k === "daily_usd") {
-            if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) warn(`budget.${k} ${JSON.stringify(v)} must be a number > 0, skipped`);
-            else cfg.budget[k] = v;
-          } else if (k === "warn_at") {
-            if (typeof v !== "number" || !Number.isFinite(v) || v <= 0 || v > 1) warn(`budget.warn_at ${JSON.stringify(v)} must be a number > 0 and <= 1, skipped`);
-            else cfg.budget.warn_at = v;
-          } else warn(`budget.${k} unknown key, skipped`);
-        }
-      }
-      if (data.backup !== undefined && !isObj(data.backup)) warn("backup must be an object, ignored");
-      else {
-        for (const [k, v] of Object.entries(data.backup ?? {})) {
-          if (k === "enabled") {
-            if (typeof v !== "boolean") warn(`backup.enabled ${JSON.stringify(v)} must be true or false, skipped`);
-            else cfg.backup.enabled = v;
-          } else if (k === "keep_days") {
-            if (!Number.isInteger(v) || v < 1) warn(`backup.keep_days ${JSON.stringify(v)} must be an integer >= 1, skipped`);
-            else cfg.backup.keep_days = v;
-          } else if (k === "max_mb") {
-            if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) warn(`backup.max_mb ${JSON.stringify(v)} must be a number > 0, skipped`);
-            else cfg.backup.max_mb = v;
-          } else warn(`backup.${k} unknown key, skipped`);
-        }
-      }
-      if (data.notes !== undefined && !isObj(data.notes)) warn("notes must be an object, ignored");
-      else {
-        for (const [k, v] of Object.entries(data.notes ?? {})) {
-          if (k === "compact_threshold_tokens" || k === "compact_step_tokens") {
-            if (!Number.isInteger(v) || v < 10000) warn(`notes.${k} ${JSON.stringify(v)} must be an integer >= 10000, skipped`);
-            else cfg.notes[k] = v;
-          } else warn(`notes.${k} unknown key, skipped`);
-        }
-      }
+      for (const [key, v] of Object.entries(part.pricing)) cfg.pricing[key] = { ...cfg.pricing[key], ...v };
+      Object.assign(cfg.budget, part.budget);
+      Object.assign(cfg.backup, part.backup);
+      Object.assign(cfg.notes, part.notes);
+      cfg.count += part.count;
     }
     if ((cfg.budget.session_usd !== undefined || cfg.budget.daily_usd !== undefined) && cfg.budget.warn_at === undefined) cfg.budget.warn_at = 0.8;
   } catch {
@@ -297,6 +371,12 @@ function loggingOn() {
   return String(process.env.AGENTS_CREW_LOG ?? "on").toLowerCase() !== "off";
 }
 
+// Creates the log dir (or a folder under it) readable by the owner only. The mode is ignored on Windows.
+export function ensureLogDir(dir = logDir()) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
 // Appends one event to the local JSONL log. Rotates at 5 MB (keeps one old file).
 export function logEvent(event) {
   if (!loggingOn()) return;
@@ -347,26 +427,35 @@ export function shorten(text, max = 60) {
 }
 
 // Optional companion tools (CodeGraph, Caveman). Detection only: never installs or inits.
-function onPath(name) {
+// Full path of executable `name` found on PATH, or null.
+export function findOnPath(name) {
   const dirs = String(process.env.PATH ?? "").split(process.platform === "win32" ? ";" : ":").filter(Boolean);
+  // Windows runs only PATHEXT files; an extensionless file there is usually a bash shim (e.g. for Git Bash).
   const exts = process.platform === "win32"
-    ? ["", ...String(process.env.PATHEXT || ".exe;.cmd;.bat").split(";").filter(Boolean)]
+    ? String(process.env.PATHEXT || ".exe;.cmd;.bat").split(";").filter(Boolean)
     : [""];
   for (const dir of dirs) {
     for (const ext of exts) {
-      if (existsSync(join(dir, name + ext))) return true;
+      const p = join(dir, name + ext);
+      try {
+        if (statSync(p).isFile()) return p;
+      } catch {
+        // Not here.
+      }
     }
   }
-  return false;
+  return null;
 }
 
-// Nearest `name` directory at `start` or any ancestor, or false.
-function findUp(start, name) {
+const onPath = (name) => findOnPath(name) !== null;
+
+// Nearest `name` at `start` or any ancestor that passes `check` (default: is a directory), or false.
+export function findUp(start, name, check = (p) => statSync(p).isDirectory()) {
   let dir = start;
   for (let i = 0; i < 64; i++) {
     const candidate = join(dir, name);
     try {
-      if (statSync(candidate).isDirectory()) return candidate;
+      if (check(candidate)) return candidate;
     } catch {
       // Not here; keep walking up.
     }
@@ -377,24 +466,46 @@ function findUp(start, name) {
   return false;
 }
 
+// The crew CLI launcher lives in <logDir>/bin. Returns its full path when it exists but is not on PATH, else false.
+export const crewBinDir = () => join(logDir(), "bin");
+function crewBinFile() {
+  const file = join(crewBinDir(), process.platform === "win32" ? "crew.cmd" : "crew");
+  if (!existsSync(file)) return false;
+  const found = findOnPath("crew");
+  if (found === null) return file;
+  // Only our own launcher counts as "on PATH"; an unrelated `crew` elsewhere does not.
+  const norm = (p) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
+  return norm(dirname(found)) === norm(crewBinDir()) ? false : file;
+}
+
 export function toolkit(cwd) {
   try {
     const start = String(cwd || process.cwd());
     const home = join(homedir(), ".caveman", "bin");
+    const blocksOnPath = onPath("caveman-blocks");
+    // The Caveman installer puts binaries in ~/.caveman/bin but may not add it to PATH.
+    // Then the bare name fails in the user's shell, so give the full path instead.
+    const blocksOffPath =
+      !blocksOnPath && (existsSync(join(home, "caveman-blocks")) || existsSync(join(home, "caveman-blocks.exe")));
     return {
       codegraph: onPath("codegraph"),
-      codegraphIndex: findUp(start, ".codegraph"),
+      // A project index holds codegraph.db. ~/.codegraph is CodeGraph's own settings folder, not an index.
+      codegraphIndex: findUp(start, ".codegraph", (p) => statSync(join(p, "codegraph.db")).isFile()),
       caveman: onPath("caveman"),
-      blocks:
-        onPath("caveman-blocks") ||
-        existsSync(join(home, "caveman-blocks")) ||
-        existsSync(join(home, "caveman-blocks.exe")),
+      blocks: blocksOnPath || blocksOffPath,
+      blocksBin: blocksOffPath ? BLOCKS_HOME_BIN : null,
       blocksRepo: findUp(start, ".blocks"),
+      crewBin: crewBinFile(),
     };
   } catch {
-    return { codegraph: false, codegraphIndex: false, caveman: false, blocks: false, blocksRepo: false };
+    return { codegraph: false, codegraphIndex: false, caveman: false, blocks: false, blocksBin: null, blocksRepo: false, crewBin: false };
   }
 }
+
+// caveman-blocks binary when ~/.caveman/bin is not on PATH. `~` works in bash, zsh and PowerShell.
+const BLOCKS_HOME_BIN = "~/.caveman/bin/caveman-blocks";
+const blocksCmd = (t) => t.blocksBin || "caveman-blocks";
+const BLOCKS_PATH_HINT = "add ~/.caveman/bin to PATH, then restart the terminal";
 
 // Short instruction lines for the tools present. audience: "lead" | "crew".
 export function toolkitLines(t, audience) {
@@ -403,6 +514,10 @@ export function toolkitLines(t, audience) {
   if (t.codegraph && t.codegraphIndex) {
     lines.push(
       `CodeGraph index at ${t.codegraphIndex}. Locate code with \`codegraph explore "<symbols or question>"\` (or codegraph_explore MCP tool) before Grep/Glob. Grep/Glob for literal strings, non-code files (md, json, yaml) and misses.`,
+    );
+  } else if (t.codegraph && t.codegraphIndexing && lead) {
+    lines.push(
+      `CodeGraph is indexing ${t.codegraphIndexing} in the background (started at session start). Use Grep/Glob until \`codegraph status\` shows the index ready, then \`codegraph explore\`.`,
     );
   } else if (t.codegraph && lead) {
     lines.push("CodeGraph installed, repo not indexed. Suggest user run `codegraph init`; never run it yourself.");
@@ -414,11 +529,17 @@ export function toolkitLines(t, audience) {
   }
   if (t.blocks && t.blocksRepo) {
     lines.push(
-      `Caveman Blocks in ${t.blocksRepo}: check .blocks/INDEX.md before writing a throwaway script; run with \`caveman-blocks run <block> ...\`.`,
+      `Caveman Blocks in ${t.blocksRepo}: check .blocks/INDEX.md before writing a throwaway script; run with \`${blocksCmd(t)} run <block> ...\`.`,
     );
   } else if (t.blocks && lead) {
-    lines.push("Caveman Blocks installed, repo not initialised. User may run `caveman-blocks init`; never run it yourself.");
+    const offPath = t.blocksBin
+      ? ` ~/.caveman/bin is not on PATH, so the bare name fails in the user's shell: give the full path, and tell the user to ${BLOCKS_PATH_HINT}.`
+      : "";
+    lines.push(
+      `Caveman Blocks installed, repo not initialised. User may run \`${blocksCmd(t)} init\`; never run it yourself.${offPath}`,
+    );
   }
+  if (t.crewBin && lead) lines.push(`crew CLI not on PATH: run it as \`${t.crewBin}\`.`);
   return lines;
 }
 
@@ -445,13 +566,16 @@ export function statusSummary({ version, roles, mode, t, ui, config, notes, back
   const repo = [];
   const enable = [];
   if (t.codegraph) {
-    repo.push(`${mark(t.codegraphIndex)} CodeGraph index`);
-    if (!t.codegraphIndex) enable.push("`codegraph init` (index this repo)");
+    if (!t.codegraphIndex && t.codegraphIndexing) repo.push("[..] CodeGraph index (indexing in background)");
+    else repo.push(`${mark(t.codegraphIndex)} CodeGraph index`);
+    if (!t.codegraphIndex && !t.codegraphIndexing) enable.push("`codegraph init` (index this repo)");
   } else enable.push("install codegraph (see its docs)");
   if (t.blocks) {
     repo.push(`${mark(t.blocksRepo)} Caveman Blocks`);
-    if (!t.blocksRepo) enable.push("`caveman-blocks init` (repo blocks)");
+    if (!t.blocksRepo) enable.push(`\`${blocksCmd(t)} init\` (repo blocks)`);
+    if (t.blocksBin) enable.push(`${BLOCKS_PATH_HINT} (caveman-blocks)`);
   } else enable.push("install caveman-blocks (see caveman docs)");
+  if (t.crewBin) enable.push(`add ${crewBinDir()} to PATH, then restart the terminal (crew CLI)`);
   if (notes?.state === "on") repo.push(`[on] notes ${notes.count}`);
   else if (notes?.state === "unsupported") repo.push("[--] notes (Node 22.13+ needed)");
   if (!t.caveman) enable.push("install caveman (see its docs)");
@@ -470,6 +594,6 @@ export function statusSummary({ version, roles, mode, t, ui, config, notes, back
     }
   }
   if (enable.length) lines.push(`Enable:  ${enable.join(" · ")}`);
-  lines.push("Toggle:  AGENTS_CREW_MODE / AGENTS_CREW_LOG / AGENTS_CREW_BG_GUARD / AGENTS_CREW_UI / AGENTS_CREW_BACKUP = off · AGENTS_CREW_STATUS=off hides this");
+  lines.push("Toggle:  AGENTS_CREW_MODE / AGENTS_CREW_LOG / AGENTS_CREW_BG_GUARD / AGENTS_CREW_UI / AGENTS_CREW_BACKUP / AGENTS_CREW_CODEGRAPH_AUTO = off · AGENTS_CREW_STATUS=off hides this");
   return lines.join("\n");
 }

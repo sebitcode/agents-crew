@@ -58,7 +58,8 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
 - `commands/` — `crew` (run a task with the crew), `crew-plan` (show the
   dispatch plan only), `crew-roles` (list roles), `crew-log` (what the crew did), `crew-stats` (stats),
   `crew-dashboard` (dashboard URL), `crew-config` (effective routes),
-  `crew-note` (context notes).
+  `crew-note` (context notes), `crew-cli` (run the `crew` CLI).
+- `scripts/crew.mjs` — the `crew` CLI; subcommands live in `scripts/cli/`. See [crew CLI](#crew-cli).
 - `scripts/crew-log.mjs` — summarises the activity log.
 - `scripts/crew-config.mjs` — prints the effective routes and config files.
 - `scripts/crew-stats.mjs` — stats CLI (tables by role and model) over the SQLite index.
@@ -88,6 +89,10 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
 
 Codex plugins cannot ship subagents. In Codex the skill runs the same loop
 in one thread, switching role and reasoning effort per phase.
+
+The `crew` CLI runs wherever Node.js 18+ runs. The launcher that puts `crew` on
+PATH comes from the SessionStart hook, so it needs hooks. Without hooks, run
+`node <plugin-folder>/scripts/crew.mjs` instead.
 
 ## Forcing orchestration (hooks)
 
@@ -134,15 +139,30 @@ default:
 - **CodeGraph** (`codegraph` on `PATH` and a `.codegraph/` index in the
   repo): scout, debugger, reviewer and security locate code and callers with
   `codegraph explore` before Grep/Glob. Grep/Glob still cover literal strings,
-  non-code files and anything CodeGraph misses. If the repo is not indexed,
-  the lead suggests `codegraph init`; it never runs it.
+  non-code files and anything CodeGraph misses.
+
+  **Auto-index (on by default).** At the start of each chat, the
+  `SessionStart` hook keeps the index fresh in the background, so the chat
+  never waits:
+  - git repo with no index: it runs `codegraph init --yes --local-only`
+    (`.codegraph/` is kept out of git);
+  - repo already indexed: it runs `codegraph sync --quiet`.
+
+  It runs at most once per repo every 10 minutes, only inside a git repo, and
+  never when the repo root is your home folder or a filesystem root. Set
+  `AGENTS_CREW_CODEGRAPH_AUTO=off` to turn it off; the lead then suggests
+  `codegraph init` and never runs it. OpenCode has no hooks, so there you run
+  `codegraph init` yourself.
 - **Caveman** (`caveman` on `PATH`): noisy commands such as test suites run
   through `caveman shrink -- <cmd>`, and compacted output is recovered with the
   `caveman_retrieve` tool.
 - **Caveman Blocks** (`caveman-blocks`, on `PATH` or in `~/.caveman/bin/`):
   in a repo with `.blocks/`, agents check `.blocks/INDEX.md` before writing a
   throwaway script. If the repo has no `.blocks/`, the lead suggests
-  `caveman-blocks init`; it never runs it.
+  `caveman-blocks init`; it never runs it. If the binary is only in
+  `~/.caveman/bin/` and that folder is not on `PATH`, the lead and the
+  start-up summary give the full path (`~/.caveman/bin/caveman-blocks init`)
+  and tell you to add `~/.caveman/bin` to `PATH`.
 
 Detection happens in the `SessionStart` hook (for the lead) and the
 `SubagentStart` hook (for crew roles), in Claude Code and Codex. It only checks
@@ -293,6 +313,22 @@ When some finished runs have no token breakdown, a note says "cost known for N o
 model. Pick a session to see its dispatches. It refreshes every 15 seconds. You
 can filter by repo and time range.
 
+The **Agents** tab lists the plugin agents and your custom agents. You can edit
+an agent's description, tools and prompt, add an agent, disable or remove one,
+and reset an edited plugin agent. Changes apply in the next chat. The agent
+writes go through `POST`, `PUT` and `DELETE` endpoints that need a random token.
+The server makes the token for each run and stores it in
+`~/.agents-crew/dashboard/server.json`, or `server-manual.json` when you start the
+server yourself. The file is readable by you only (mode 0600 on macOS and Linux).
+The page never contains the token. `crew server open` opens the dashboard at
+`http://127.0.0.1:<port>/#t=<token>`; the page keeps the token in `sessionStorage` for
+that tab and removes it from the address bar. Without the token the Agents tab still
+lists agents, but the write buttons stay disabled and a notice says to use
+`crew server open`.
+Each write must pass the Origin and Sec-Fetch-Site checks, send JSON, and stay
+under 64 KB. The server listens on 127.0.0.1 only. `crew server stop` uses
+`POST /api/shutdown`.
+
 The **Data** tab browses the raw SQLite tables (session, dispatch, meta, agent_map),
 read-only: pick a table, search its text columns, sort by a column, page through rows
 and download the current filter as CSV (up to 5000 rows; cells starting with `=`, `+`,
@@ -320,8 +356,141 @@ A dispatch whose subagent never started (for example "Agent type not found") is 
 Security:
 
 - The dashboard listens on 127.0.0.1 only. It checks the Host header.
-- It refuses cross-site requests. It is read-only.
+- It refuses cross-site requests. Writes are limited to agent edits and need a
+  per-server token (see the Agents tab below).
 - It has no login. On a shared machine, other local users can read it.
+
+## crew CLI
+
+`crew` is one command for logs, stats, notes, backups, the dashboard server,
+the database, the configuration, custom agents and updates.
+
+### Put crew on PATH
+
+The `SessionStart` hook writes a launcher to `~/.agents-crew/bin`: `crew`, and
+`crew.cmd` on Windows. The launcher points at the current plugin version. The
+hook rewrites it after each update. If that folder is not on PATH, the
+start-up summary says `add <dir> to PATH, then restart the terminal (crew CLI)`.
+
+Windows (PowerShell), then restart the terminal:
+
+```powershell
+[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';' + "$env:USERPROFILE\.agents-crew\bin", 'User')
+```
+
+macOS and Linux: add this line to your shell profile (for example `~/.zshrc`
+or `~/.bashrc`), then open a new terminal:
+
+```bash
+export PATH="$HOME/.agents-crew/bin:$PATH"
+```
+
+Without hooks (OpenCode has none), there is no launcher. Run the script from
+your plugin folder instead:
+
+```bash
+node <plugin-folder>/scripts/crew.mjs help
+```
+
+### Commands
+
+| Command | What it does |
+|---------|--------------|
+| `crew log`, `crew stats`, `crew notes`, `crew backup`, `crew dashboard` | Same as the older `scripts/crew-*.mjs` scripts. Those paths still work. |
+| `crew config` | Show the effective routes and the config files in use |
+| `crew config get <key> [--repo]` | Read one value |
+| `crew config set <key> <value> [--repo]` | Write one value (keys are dot paths; use `pricing["claude-3.5-sonnet"].in` for ids with dots) |
+| `crew config unset <key> [--repo]` | Remove one value |
+| `crew config edit [--repo]` | Open the config file in your editor |
+| `crew config path [--repo]` | Print the config file path |
+| `crew db info [--json]` | Show the database status |
+| `crew db backup [dest]` | Back up the database |
+| `crew db vacuum` | Compact the database |
+| `crew db reindex` | Rebuild the index from the log |
+| `crew db reset [--include-notes] [--yes]` | Clear the index |
+| `crew server start [--port N]` | Start the dashboard server |
+| `crew server stop` | Stop the dashboard server |
+| `crew server restart` | Restart the dashboard server |
+| `crew server status [--json]` | Show whether the server runs |
+| `crew server open` | Open the dashboard URL |
+| `crew agents list [--json]` | List plugin and custom agents |
+| `crew agents show <id>` | Show one agent |
+| `crew agents add <id> --description <text> [--tools a,b] [--body-file f \| --body text]` | Add a custom agent |
+| `crew agents edit <id> [flags]` | Change an agent. With no flags, opens `$VISUAL` or `$EDITOR` |
+| `crew agents rm <id> [--force]` | Remove an agent |
+| `crew agents enable <id>` | Enable an agent |
+| `crew agents disable <id> [--force]` | Disable an agent |
+| `crew agents reset <id>` | Return an edited plugin agent to the plugin version |
+| `crew update [--dry-run]` | Update the plugin (see below) |
+| `crew version`, `crew help` | Print the version, or the help |
+
+Config values are checked with the same rules the hooks use when they load
+the file. Other keys in the file stay as they are. The user file is
+`~/.agents-crew/config.json`. The repo file is `.agents-crew.json`, and `--repo`
+selects it. Examples:
+
+```bash
+crew config set routes.crew-scout.effort medium
+crew config set budget.daily_usd 5
+```
+
+The database is `~/.agents-crew/crew.db`. It needs Node 22.13+. `reindex`
+rebuilds it from `log.jsonl` and `log.1.jsonl`. It keeps your notes and makes
+a backup first in `~/.agents-crew/db-backups/`. `reset` clears the index and
+skips the old log lines. It keeps notes unless you pass `--include-notes`. It
+always makes a backup first and prints its path. It never deletes log files.
+
+### Update
+
+`crew update` works in a different way on each platform:
+
+- **Claude Code**: runs `claude plugin marketplace update <marketplace>`, then
+  `claude plugin update agents-crew@<marketplace>`. Then it refreshes the
+  launcher and runs the OpenCode installer again for every install target in
+  `~/.agents-crew/opencode-installs.json`.
+- **Codex**: prints the manual step. Update the plugin in the Codex app.
+- **Git checkout**: says to run `git pull`.
+
+Use `crew update --dry-run` to see what it would do. Restart open chats after
+an update.
+
+## Custom agents
+
+You can add your own crew agents, change plugin agents and turn agents off.
+Use `crew agents` or the **Agents** tab of the dashboard.
+
+- Files: `~/.agents-crew/agents/<id>.md` holds each agent. `~/.agents-crew/agents.json`
+  holds the disabled list and the base version of each edited agent. Plugin
+  updates do not remove them.
+- Ids start with `crew-`, then lowercase letters, digits and hyphens. Max 64 characters.
+- Frontmatter keys: `name` (must equal the id), `description` (required, one
+  line) and `tools` (optional, Claude Code only).
+
+```bash
+crew agents add crew-release --description "Writes release notes from the git history" --body "Write release notes from the git log. Do not edit files."
+```
+
+Plugin agents:
+
+- Editing a plugin agent saves an **Edited** copy. It overrides the plugin
+  version. `crew agents reset <id>` returns to the plugin version.
+- A **Plugin updated** marker shows when the plugin's original changed after
+  you edited it.
+- Removing a plugin agent disables it. `crew-builder` can only be disabled with `--force`.
+
+Changes apply in the next chat.
+
+Where custom agents run:
+
+- **Claude Code**: user agents are copied to `~/.claude/agents/<id>.md`
+  (`CLAUDE_CONFIG_DIR` is respected). Call them by bare name, for example
+  `crew-release`, not `agents-crew:crew-release`. Edited plugin agents also use
+  bare names. The dispatch gate blocks the namespaced original of an edited
+  agent and any disabled role. The crew never overwrites a file in
+  `~/.claude/agents` that it did not write. It reports the file as a conflict.
+- **OpenCode**: the installer includes custom agents and skips disabled ones.
+  It records the install targets. Agent changes and `crew update` refresh them.
+- **Codex**: no agents. Codex plugins cannot ship agents.
 
 ## Context notes
 

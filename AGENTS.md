@@ -25,6 +25,8 @@ agents-crew/
 ├── servers/                        # code for local MCP servers
 ├── package.json                    # pnpm scripts: validate, opencode:install
 ├── scripts/validate.mjs            # checks the plugin for every target
+├── scripts/crew.mjs                # `crew` CLI entry point
+├── scripts/cli/                    # `crew` CLI subcommands
 ├── scripts/hooks/                  # Node scripts that hooks.json runs
 ├── scripts/install-opencode.mjs    # OpenCode installer
 ├── .claude-plugin/plugin.json      # Claude Code manifest
@@ -111,6 +113,10 @@ Rules:
 - Do not set `model`. Model names differ between platforms.
 - Codex plugins have no agents. If Codex users need the behaviour, put it in
   a skill.
+- User-defined agents live outside the plugin, in `~/.agents-crew/agents/<id>.md`
+  (made with `crew agents` or the dashboard Agents tab). `scripts/validate.mjs`
+  and the README roles table cover only the plugin's `agents/`. Do not add
+  user-defined agents to them.
 
 ## Commands (Claude Code, OpenCode)
 

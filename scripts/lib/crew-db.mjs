@@ -433,6 +433,22 @@ export function ingest(db, file = logPath()) {
   // IMMEDIATE: take the write lock first so the offset is read and advanced atomically.
   db.exec("BEGIN IMMEDIATE");
   try {
+    ingestLocked(db, st, file, counts);
+    db.exec("COMMIT");
+  } catch (e) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // Keep the original error.
+    }
+    throw e;
+  }
+  return counts;
+}
+
+// Body of ingest. The caller holds the write transaction and commits or rolls back.
+function ingestLocked(db, st, file, counts) {
+  {
     let offset = Number(getMeta(db, "log_offset") ?? 0);
     const storedLen = Number(getMeta(db, "log_head_len") ?? 0);
     const storedHash = getMeta(db, "log_head_hash") ?? "";
@@ -464,16 +480,7 @@ export function ingest(db, file = logPath()) {
     }
     setMeta(db, "log_offset", offset);
     for (const sid of st.touched) if (sid) linkRetries(db, sid);
-    db.exec("COMMIT");
-  } catch (e) {
-    try {
-      db.exec("ROLLBACK");
-    } catch {
-      // Keep the original error.
-    }
-    throw e;
   }
-  return counts;
 }
 
 // ---- queries ----
@@ -804,3 +811,135 @@ export function tableCsv(page) {
   for (const r of page.rows) lines.push(r.map(cell).join(","));
   return lines.join("\r\n") + "\r\n";
 }
+
+// ---- Admin: info, backup, vacuum, reindex, reset. Notes live only in the DB: only resetDb with
+// includeNotes deletes them. Log files are never touched. ----
+
+// Tables filled only by ingest (rebuilt from the log) and the meta keys that track the ingest position.
+const LOG_TABLES = ["session", "dispatch", "agent_map"];
+const INGEST_META = ["log_offset", "log_head_len", "log_head_hash", "last_started_ts"];
+
+const fileSize = (p) => {
+  try {
+    return statSync(p).size;
+  } catch {
+    return 0;
+  }
+};
+const dbPathOf = (db) => db.prepare("PRAGMA database_list").all().find((r) => r.name === "main")?.file ?? "";
+const countRows = (db, tables) => {
+  const out = {};
+  for (const t of tables) out[t] = Number(db.prepare(`SELECT COUNT(*) AS n FROM ${qid(t)}`).get().n);
+  return out;
+};
+
+export function dbInfo(db, { file = logPath() } = {}) {
+  const path = dbPathOf(db);
+  const tables = listTables(db).map(({ name, rows }) => ({ name, rows }));
+  const offset = Number(getMeta(db, "log_offset") ?? 0);
+  return {
+    path,
+    sizeBytes: fileSize(path),
+    walBytes: fileSize(`${path}-wal`),
+    schemaVersion: Number(db.prepare("PRAGMA user_version").get().user_version),
+    tables,
+    notes: tables.find((t) => t.name === "note")?.rows ?? 0,
+    unreadLogBytes: Math.max(0, fileSize(file) - offset),
+  };
+}
+
+const pad = (n) => String(n).padStart(2, "0");
+
+// Consistent copy via VACUUM INTO. Refuses to overwrite. Returns the destination path.
+export function backupDb(db, dest) {
+  if (!dest) {
+    const d = new Date();
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    const base = join(logDir(), "db-backups", `crew-${stamp}`);
+    // Two backups in the same second (e.g. reindex then reset) get -2, -3, ...
+    dest = `${base}.db`;
+    for (let n = 2; existsSync(dest); n++) dest = `${base}-${n}.db`;
+  }
+  if (existsSync(dest)) throw new Error(`backup target exists: ${dest}`);
+  mkdirSync(dirname(dest), { recursive: true, ...(process.platform === "win32" ? {} : { mode: 0o700 }) });
+  db.exec(`VACUUM INTO '${String(dest).replaceAll("'", "''")}'`);
+  return dest;
+}
+
+export function vacuumDb(db, { file } = {}) {
+  const path = file ?? dbPathOf(db);
+  const size = () => fileSize(path) + fileSize(`${path}-wal`);
+  const before = size();
+  db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  db.exec("VACUUM");
+  return { before, after: size() };
+}
+
+// Ingest a whole rotated log file without touching the main offset (used by reindex).
+// The caller holds the write transaction.
+function ingestWholeLocked(db, file) {
+  if (!existsSync(file)) return;
+  const st = statements(db);
+  const counts = { added: 0, updated: 0 };
+  const size = statSync(file).size;
+  if (size > 0) ingestBytes(db, st, readFrom(file, 0, size), counts);
+  for (const sid of st.touched) if (sid) linkRetries(db, sid);
+}
+
+// Rebuild session/dispatch/agent_map from log.1.jsonl + log.jsonl. Notes are untouched.
+export function reindex(db, { file = logPath() } = {}) {
+  const have = existingTables(db).filter((t) => LOG_TABLES.includes(t));
+  const before = countRows(db, have);
+  const backup = backupDb(db);
+  // One transaction: a concurrent ingest cannot interleave and a failure keeps the old rows.
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const t of have) db.exec(`DELETE FROM ${qid(t)}`);
+    db.prepare(`DELETE FROM meta WHERE key IN (${INGEST_META.map(() => "?").join(",")})`).run(...INGEST_META);
+    ingestWholeLocked(db, join(dirname(file), "log.1.jsonl"));
+    ingestLocked(db, statements(db), file, { added: 0, updated: 0 });
+    db.exec("COMMIT");
+  } catch (e) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // already rolled back
+    }
+    throw e;
+  }
+  return { backup, before, after: countRows(db, have) };
+}
+
+// Clear the log-derived tables and skip everything currently in the log. Notes stay unless includeNotes. Always backs up first.
+export function resetDb(db, { includeNotes = false, file = logPath() } = {}) {
+  const backup = backupDb(db);
+  const cleared = existingTables(db).filter((t) => LOG_TABLES.includes(t) || (includeNotes && t === "note"));
+  // Offset = end of the last complete line, as ingest computes it; a partial tail is read once finished.
+  let offset = 0;
+  if (existsSync(file)) {
+    const size = statSync(file).size;
+    if (size > 0) offset = ingestEnd(readFrom(file, 0, size));
+  }
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const t of cleared) db.exec(`DELETE FROM ${qid(t)}`);
+    db.prepare(`DELETE FROM meta WHERE key IN (${INGEST_META.map(() => "?").join(",")})`).run(...INGEST_META);
+    if (offset > 0) {
+      const len = Math.min(HEAD_BYTES, offset);
+      setMeta(db, "log_head_len", len);
+      setMeta(db, "log_head_hash", headHash(file, len));
+    }
+    setMeta(db, "log_offset", offset);
+    db.exec("COMMIT");
+  } catch (e) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // already rolled back
+    }
+    throw e;
+  }
+  return { backup, cleared };
+}
+
+const ingestEnd = (buf) => buf.lastIndexOf(0x0a) + 1;

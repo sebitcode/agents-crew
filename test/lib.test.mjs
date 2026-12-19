@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import { REPO, repoUrl } from "./helpers.mjs";
+import { REPO, repoUrl, rmTemp, tempDir } from "./helpers.mjs";
 
 const lib = await import(repoUrl("scripts/hooks/lib.mjs"));
 const { roleOf, routeInfo, statusSummary, toolkitLines, tableRows, shorten } = lib;
@@ -156,5 +156,143 @@ describe("toolkitLines", () => {
     const t = { ...none, blocks: true };
     assert.match(toolkitLines(t, "lead")[0], /caveman-blocks init/);
     assert.deepEqual(toolkitLines(t, "crew"), []);
+  });
+  test("blocks only in ~/.caveman/bin: full path and PATH hint", () => {
+    const t = { ...none, blocks: true, blocksBin: "~/.caveman/bin/caveman-blocks" };
+    const lead = toolkitLines(t, "lead")[0];
+    assert.match(lead, /`~\/\.caveman\/bin\/caveman-blocks init`/);
+    assert.match(lead, /add ~\/\.caveman\/bin to PATH/);
+    const crew = toolkitLines({ ...t, blocksRepo: "/r/.blocks" }, "crew")[0];
+    assert.match(crew, /`~\/\.caveman\/bin\/caveman-blocks run <block>/);
+    const s = statusSummary({ version: "1", roles: 1, mode: "strict", t });
+    assert.match(s, /^Enable:.*`~\/\.caveman\/bin\/caveman-blocks init`.*add ~\/\.caveman\/bin to PATH/m);
+  });
+});
+
+describe("agent catalog", () => {
+  let dir;
+  let prevLog;
+  before(() => {
+    prevLog = process.env.AGENTS_CREW_LOG_DIR;
+    dir = tempDir();
+    process.env.AGENTS_CREW_LOG_DIR = dir;
+  });
+  after(() => {
+    if (prevLog === undefined) delete process.env.AGENTS_CREW_LOG_DIR;
+    else process.env.AGENTS_CREW_LOG_DIR = prevLog;
+    rmTemp(dir);
+  });
+  const reset = () => {
+    rmSync(join(dir, "agents"), { recursive: true, force: true });
+    rmSync(join(dir, "agents.json"), { force: true });
+    rmSync(join(dir, "bin"), { recursive: true, force: true });
+  };
+  const addUser = (id) => {
+    mkdirSync(join(dir, "agents"), { recursive: true });
+    writeFileSync(join(dir, "agents", `${id}.md`), `---\nname: ${id}\ndescription: x\n---\nbody\n`);
+  };
+
+  test("no user agents: catalog equals plugin agents", () => {
+    reset();
+    const c = lib.agentCatalog();
+    assert.deepEqual([...c.plugin.keys()].sort(), [...agentIds].sort());
+    assert.equal(c.user.size, 0);
+    assert.equal(c.disabled.size, 0);
+    assert.equal(c.overridden.size, 0);
+    assert.deepEqual([...c.active], [...c.roles].sort());
+  });
+
+  test("merges plugin and user, detects override, skips invalid ids", () => {
+    reset();
+    addUser("crew-mine");
+    addUser(agentIds[0]);
+    addUser("Bad_Name");
+    addUser("notcrew");
+    const c = lib.agentCatalog();
+    assert.ok(c.roles.has("crew-mine"));
+    assert.ok(c.user.has("crew-mine") && !c.plugin.has("crew-mine"));
+    assert.deepEqual([...c.overridden], [agentIds[0]]);
+    assert.ok(!c.roles.has("Bad_Name") && !c.roles.has("notcrew"));
+    assert.equal(c.roles.size, agentIds.length + 1);
+  });
+
+  test("disabled leaves active but stays in roles; garbage state is empty", () => {
+    reset();
+    addUser("crew-mine");
+    writeFileSync(join(dir, "agents.json"), JSON.stringify({ disabled: ["crew-mine", "crew-ghost"], base: {} }));
+    let c = lib.agentCatalog();
+    assert.deepEqual([...c.disabled], ["crew-mine"]);
+    assert.ok(c.roles.has("crew-mine") && !c.active.has("crew-mine"));
+    writeFileSync(join(dir, "agents.json"), "{not json");
+    c = lib.agentCatalog();
+    assert.equal(c.disabled.size, 0);
+    assert.ok(c.active.has("crew-mine"));
+  });
+
+  test("subagentType and roleOf", () => {
+    reset();
+    addUser("crew-mine");
+    addUser(agentIds[0]);
+    assert.equal(lib.subagentType("crew-mine"), "crew-mine");
+    assert.equal(lib.subagentType(agentIds[0]), agentIds[0]);
+    assert.equal(lib.subagentType(agentIds[1]), `agents-crew:${agentIds[1]}`);
+    assert.equal(roleOf("crew-mine"), "crew-mine");
+    assert.equal(roleOf("agents-crew:crew-mine"), "crew-mine");
+  });
+
+  test("isAgentId", () => {
+    assert.ok(lib.isAgentId("crew-a-b1"));
+    for (const bad of ["crew-", "crew--a", "Crew-a", "x-a", 5, `crew-${"a".repeat(70)}`]) assert.ok(!lib.isAgentId(bad), String(bad));
+  });
+
+  test("validateConfigData accepts a user role route", () => {
+    reset();
+    addUser("crew-mine");
+    const { cfg, warnings } = lib.validateConfigData({ routes: { "crew-mine": { tier: "fast" }, "crew-nope": { tier: "fast" } } }, "user");
+    assert.equal(cfg.routes.get("crew-mine").tier, "fast");
+    assert.equal(cfg.routes.get("crew-mine").source.tier, "user");
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /unknown role "crew-nope"/);
+  });
+
+  test("an unrelated crew on PATH does not hide the launcher hint; our own dir does", () => {
+    reset();
+    const prevPath = process.env.PATH;
+    try {
+      mkdirSync(lib.crewBinDir(), { recursive: true });
+      const ours = join(lib.crewBinDir(), process.platform === "win32" ? "crew.cmd" : "crew");
+      writeFileSync(ours, "");
+      const other = join(dir, "other-bin");
+      mkdirSync(other, { recursive: true });
+      writeFileSync(join(other, process.platform === "win32" ? "crew.cmd" : "crew"), "");
+      const sep = process.platform === "win32" ? ";" : ":";
+      process.env.PATH = other;
+      assert.equal(lib.toolkit(dir).crewBin, ours);
+      process.env.PATH = other + sep + lib.crewBinDir();
+      assert.equal(lib.toolkit(dir).crewBin, ours); // unrelated one still wins on PATH order
+      process.env.PATH = lib.crewBinDir() + sep + other;
+      assert.equal(lib.toolkit(dir).crewBin, false);
+    } finally {
+      process.env.PATH = prevPath;
+    }
+  });
+
+  test("crew launcher hint when not on PATH", () => {
+    reset();
+    const prevPath = process.env.PATH;
+    process.env.PATH = "";
+    try {
+      assert.equal(lib.toolkit(dir).crewBin, false);
+      mkdirSync(lib.crewBinDir(), { recursive: true });
+      const file = join(lib.crewBinDir(), process.platform === "win32" ? "crew.cmd" : "crew");
+      writeFileSync(file, "");
+      const t = lib.toolkit(dir);
+      assert.equal(t.crewBin, file);
+      const s = statusSummary({ version: "1", roles: 1, mode: "on", t, config: { sources: [], warnings: [], count: 0 } });
+      assert.ok(s.includes(`add ${lib.crewBinDir()} to PATH, then restart the terminal (crew CLI)`));
+      assert.ok(toolkitLines(t, "lead").some((l) => l.includes(`crew CLI not on PATH: run it as \`${file}\`.`)));
+    } finally {
+      process.env.PATH = prevPath;
+    }
   });
 });

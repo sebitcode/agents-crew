@@ -12,6 +12,7 @@
   --line:rgba(255,255,255,.08);--line-control:#74747e;
   --fg:#ededef;--muted:#9b9ba6;--accent:#9aa2ff;--btn:#5e6ad2;--btn-fg:#fff;
   --done:#4ade80;--blocked:#f87171;--running:#fbbf24;--stale:#c4b5fd;--nostart:#fda4af;--tokens:#5eead4;
+  --on-blocked:#0b0b0d;
   --glow:rgba(94,106,210,.16);
   --r:8px;--r-sm:6px;--gap:16px;
   --font:Inter,Geist,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
@@ -23,6 +24,7 @@
     --line:rgba(0,0,0,.1);--line-control:#84848f;
     --fg:#14141a;--muted:#585863;--accent:#3f49b8;--btn:#4650c4;--btn-fg:#fff;
     --done:#166534;--blocked:#b91c1c;--running:#92400e;--stale:#6d28d9;--nostart:#9f1239;--tokens:#0f766e;
+    --on-blocked:#ffffff;
     --glow:rgba(70,80,196,.08);
   }
 }
@@ -46,6 +48,8 @@ button:hover,select:hover{border-color:var(--accent)}
 button:active{background:var(--panel)}
 button:disabled{opacity:.6;cursor:not-allowed}
 button.primary{background:var(--btn);color:var(--btn-fg);border-color:var(--btn)}
+button.danger{color:var(--blocked);border-color:var(--blocked)}
+button.danger:hover:not(:disabled){background:var(--blocked);color:var(--on-blocked);border-color:var(--blocked)}
 button.link{background:none;border:0;padding:2px 4px;min-height:24px;color:var(--accent);text-decoration:underline;text-underline-offset:2px;text-align:left;font-family:var(--mono);font-size:12px}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 label{display:inline-flex;align-items:center;gap:8px}
@@ -75,7 +79,7 @@ th{font-weight:500;color:var(--muted);font-size:12px;white-space:nowrap}
 td.num,th.num{text-align:right}
 tr.sel td{background:var(--raised)}
 .badge{display:inline-flex;gap:4px;align-items:center;border:1px solid currentColor;border-radius:999px;padding:0 8px;font-size:12px;font-weight:500;white-space:nowrap}
-.badge.done{color:var(--done)}.badge.blocked{color:var(--blocked)}.badge.running{color:var(--running)}.badge.stale{color:var(--stale)}.badge.not_started{color:var(--nostart)}.badge.other{color:var(--muted)}
+.badge.done{color:var(--done)}.badge.blocked{color:var(--blocked)}.badge.running{color:var(--running)}.badge.stale{color:var(--stale)}.badge.not_started{color:var(--nostart)}.badge.other{color:var(--muted)}.badge.off{color:var(--muted);border-style:dashed}
 .reason{color:var(--blocked);display:block;margin-top:2px}
 .task{max-width:46ch;overflow-wrap:anywhere}
 .share{display:flex;align-items:center;gap:8px;min-width:110px}
@@ -155,6 +159,48 @@ details.msg>summary .name{color:var(--fg);font-family:var(--mono)}
 .s-filter .presets button{border-style:dashed}
 .sess-item .img{white-space:nowrap}
 .msg .cut{display:block;margin-top:4px;font-size:12px;color:var(--muted)}
+/* Agents tab. Same tokens as the rest; --on-blocked is the text colour on a --blocked fill (>= 7:1 dark, 6.4:1 light). */
+#a-scroll{max-height:70vh;overflow:auto}
+.a-id{overflow-wrap:anywhere}
+#a-body th{font-size:inherit;font-weight:400;color:var(--fg);white-space:normal}
+#a-body tr.a-off th,#a-body tr.a-off .a-desc-text{color:var(--muted)}
+.a-badges{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;min-width:110px}
+.a-badges .reason{flex-basis:100%;font-size:12px}
+.a-desc{max-width:48ch}
+.a-desc-text{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.a-hint{margin-top:2px}
+@media (max-width:480px){.a-desc{max-width:none;min-width:200px}.a-desc-text{white-space:normal;overflow-wrap:anywhere}}
+.a-actions{display:flex;flex-wrap:wrap;gap:6px}
+.a-actions button{min-height:32px;padding:2px 10px;font-size:12px}
+@media (pointer:coarse){.a-actions button{min-height:44px}}
+#a-status,#a-error,#a-warn{border:1px solid var(--done);border-radius:var(--r);padding:8px 12px;margin-bottom:12px;background:var(--raised)}
+#a-error{border-color:var(--blocked)}
+#a-warn{border-color:var(--running)}
+#a-warn p{margin:0}
+#a-warn p+p{margin-top:6px}
+#a-status:empty,#a-error:empty,#a-warn:empty{padding:0;border:0;margin:0}
+#a-status:focus{outline:none}
+#a-error .a-retry,#a-form-err .a-retry{margin-left:12px}
+.a-confirm{border:1px solid var(--running);border-radius:var(--r);padding:12px 14px;margin:4px 0;background:var(--raised)}
+.a-confirm p{margin:0 0 8px;overflow-wrap:anywhere}
+.a-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#a-body tr.a-confirm-row td{padding:4px 10px;white-space:normal}
+#a-form{background:var(--raised)}
+#a-form-title{margin:0 0 12px;font-size:15px;text-transform:none;letter-spacing:0;color:var(--fg);overflow-wrap:anywhere}
+#a-form-title:focus{outline:none}
+.a-field{display:block;margin:0 0 14px}
+.a-field>label{display:block;font-weight:500;margin-bottom:4px}
+.a-field .hint{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+.a-field .err{display:block;color:var(--blocked);font-size:12px;margin-top:2px}
+.a-field input[type=text],.a-field textarea{display:block;width:100%;font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--line-control);border-radius:var(--r-sm);min-height:36px;padding:6px 10px}
+@media (pointer:coarse){.a-field input[type=text]{min-height:44px}}
+.a-field input[readonly]{color:var(--muted);cursor:default}
+.a-field input[aria-invalid=true],.a-field textarea[aria-invalid=true]{border-color:var(--blocked)}
+.a-field textarea{font-family:var(--mono);font-size:12px;line-height:1.5;min-height:320px;resize:vertical;white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto}
+.a-field textarea[readonly]{color:var(--muted);min-height:200px}
+#a-base-hint{margin:0 0 14px;padding:8px 12px;border:1px solid var(--running);border-radius:var(--r);background:var(--panel)}
+#a-form-err{color:var(--blocked);margin:0 0 8px}
+#a-form-err:empty{margin:0}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
 </style>
@@ -179,6 +225,7 @@ details.msg>summary .name{color:var(--fg);font-family:var(--mono)}
     <button type="button" role="tab" id="tab-overview" aria-selected="true" aria-controls="view-overview" tabindex="0">Overview</button>
     <button type="button" role="tab" id="tab-data" aria-selected="false" aria-controls="view-data" tabindex="-1">Data</button>
     <button type="button" role="tab" id="tab-sessions" aria-selected="false" aria-controls="view-sessions" tabindex="-1">Sessions</button>
+    <button type="button" role="tab" id="tab-agents" aria-selected="false" aria-controls="view-agents" tabindex="-1">Agents</button>
   </div>
 
   <div id="view-overview" role="tabpanel" aria-labelledby="tab-overview">
@@ -289,6 +336,67 @@ details.msg>summary .name{color:var(--fg);font-family:var(--mono)}
         <p class="more"><button type="button" id="s-more" hidden>Load more</button></p>
       </section>
     </div>
+  </div>
+  <div id="view-agents" role="tabpanel" aria-labelledby="tab-agents" hidden>
+    <section class="panel" aria-labelledby="a-heading">
+      <h2 id="a-heading">Agents</h2>
+      <div class="dbar">
+        <button type="button" class="primary" id="a-new">New agent</button>
+        <span class="muted">Changes take effect in the next chat.</span>
+      </div>
+      <div id="a-status" role="status" aria-live="polite" tabindex="-1"></div>
+      <div id="a-warn" role="status" aria-live="polite"></div>
+      <div id="a-error" role="alert"></div>
+
+      <form id="a-form" class="panel" aria-labelledby="a-form-title" novalidate hidden>
+        <h2 id="a-form-title" tabindex="-1">New agent</h2>
+        <p id="a-base-hint" hidden></p>
+        <div class="a-field">
+          <label for="a-id">Id (required)</label>
+          <input type="text" id="a-id" maxlength="64" autocomplete="off" spellcheck="false" aria-describedby="a-id-hint a-id-err">
+          <span class="hint" id="a-id-hint">crew- followed by lowercase letters, digits and hyphens, up to 64 characters. Cannot change after creation.</span>
+          <span class="err" id="a-id-err"></span>
+        </div>
+        <div class="a-field">
+          <label for="a-desc-in">Description (required)</label>
+          <input type="text" id="a-desc-in" maxlength="1024" autocomplete="off" required aria-describedby="a-desc-hint a-count a-desc-in-err">
+          <span class="hint" id="a-desc-hint">One line. Say when the lead should hand work to this agent.</span>
+          <span class="hint" id="a-count"></span>
+          <span class="err" id="a-desc-in-err"></span>
+        </div>
+        <div class="a-field">
+          <label for="a-tools">Tools</label>
+          <input type="text" id="a-tools" autocomplete="off" spellcheck="false" aria-describedby="a-tools-hint a-tools-err">
+          <span class="hint" id="a-tools-hint">Comma-separated. Empty = all tools, including editing files and running commands. Only applies in Claude Code.</span>
+          <span class="err" id="a-tools-err"></span>
+        </div>
+        <div class="a-field">
+          <label for="a-body-in">Instructions (body)</label>
+          <textarea id="a-body-in" spellcheck="false" aria-describedby="a-body-in-err"></textarea>
+          <span class="err" id="a-body-in-err"></span>
+        </div>
+        <div class="a-field" id="a-plugin-wrap" hidden>
+          <button type="button" id="a-plugin-toggle" aria-expanded="false" aria-controls="a-plugin-body">Show plugin version</button>
+          <label for="a-plugin-body" class="sr">Plugin version of the body (read-only)</label>
+          <textarea id="a-plugin-body" readonly hidden></textarea>
+        </div>
+        <p id="a-form-err" role="alert"></p>
+        <div id="a-form-confirm"></div>
+        <div class="a-row">
+          <button type="submit" class="primary" id="a-save">Save</button>
+          <button type="button" id="a-cancel">Cancel</button>
+          <span id="a-form-status" class="muted" role="status" aria-live="polite"></span>
+        </div>
+      </form>
+
+      <div id="a-state" class="state" role="status">Loading agents…</div>
+      <div class="scroll" id="a-scroll" tabindex="0" role="region" aria-label="Agent list" hidden>
+        <table id="a-table" aria-busy="false">
+          <thead><tr><th scope="col">Agent</th><th scope="col">Actions</th><th scope="col">Status</th><th scope="col">Description</th></tr></thead>
+          <tbody id="a-body"></tbody>
+        </table>
+      </div>
+    </section>
   </div>
 </main>
 

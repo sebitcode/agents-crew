@@ -35,7 +35,18 @@ Dispatch when brief costs less than doing work in own context, or work would flo
 ## 3. Dispatch table
 
 Before first dispatch of request, show plan as visible reply text in this shape, even with one row, so user sees cost decisions.
-Repeat in final report with `Result` column; that copy **required**. Role routed away from its `routing.md` default: add reason in `Why` column.
+Repeat in final report with `Model`, `Tokens`, `Time` and `Result` columns; that copy **required**. Role routed away from its `routing.md` default: add reason in `Why` column.
+
+Final copy shape (one row may group several dispatches, e.g. `crew-builder ×3`: sum tokens and time, list each distinct model):
+
+```
+| # | Subtask                    | Role            | Model  | Effort | Tokens | Time  | Result        |
+|---|----------------------------|-----------------|--------|--------|--------|-------|---------------|
+| 1 | Map auth module            | crew-scout      | haiku  | low    | 18.2k  | 41s   | 6 files found |
+| 2 | Design token refresh       | crew-architect  | opus   | high   | 64.0k  | 3m12s | 4-step plan   |
+```
+
+Take model, tokens and time from the `Report data` command in session-start context (crew log for this session). No such line, or a dispatch missing from the log: use the usage and duration the Agent tool result reports. Value unknown: write `–`, never guess.
 
 ```
 | # | Subtask                    | Role            | Tier     | Effort | Depends on |
@@ -93,7 +104,7 @@ Still pick effort level per phase where host lets you set one.
 
 ## 8. Final report
 
-End with: what changed, dispatch table with `Result` column (role, tier, effort, why, result), what verified, what not verified.
+End with: what changed, dispatch table with `Result` column (role, model, effort, tokens, time, why, result; see section 3), what verified, what not verified.
 
 ## 9. Context notes
 

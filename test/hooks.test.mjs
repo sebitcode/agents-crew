@@ -176,8 +176,13 @@ describe("session-start", () => {
     assert.match(ctx(r), /Agents Crew active/);
     assert.match(ctx(r), /agents-crew:<role>/);
     assert.match(ctx(r), /Session source: startup/);
-    assert.match(ctx(r), /- crew-scout \| fast\/low \| read-only/);
-    assert.match(ctx(r), /- crew-builder \| balanced\/medium \(fast\/low for/);
+    assert.match(ctx(r), /- agents-crew:crew-scout \| fast\/low \| read-only/);
+    assert.match(ctx(r), /- agents-crew:crew-builder \| balanced\/medium \(fast\/low for/);
+  });
+  test("report data line names this session; unsafe ids are left out", () => {
+    assert.match(ctx(start({ source: "startup" })), /Report data .*crew-log\.mjs" --session ss1$/m);
+    const bad = ctx(start({ source: "startup", session_id: "x; rm -rf ~" }));
+    assert.doesNotMatch(bad, /Report data/);
   });
   test("resume and unknown source also show status", () => {
     assert.ok(start({ source: "resume" }).json.systemMessage);
@@ -341,5 +346,54 @@ describe("dispatch-gate budget", () => {
       assert.match(r.json.systemMessage, /Budget: \$12\.00 of \$10\.00 session/);
       assert.ok(r.ms < 1500, "took " + r.ms + " ms"); // loose bound; real timing is checked by hand
     } finally { rmTemp(f.dir); }
+  });
+});
+
+describe("user agents (catalog, launcher, gate)", () => {
+  let dir;
+  let cenv;
+  let claudeDir;
+  const agentFile = (name) =>
+    `---\nname: ${name}\ndescription: Custom helper. Use for testing user agents.\ntools: Read, Grep\n---\n\nYou are ${name}.\n`;
+  before(() => {
+    dir = tempDir("crew-ua-");
+    claudeDir = join(dir, "claude");
+    cenv = crewEnv(dir, { CLAUDE_CONFIG_DIR: claudeDir });
+    mkdirSync(join(dir, "agents"), { recursive: true });
+    writeFileSync(join(dir, "agents", "crew-foo.md"), agentFile("crew-foo"));
+    writeFileSync(join(dir, "agents", "crew-scout.md"), agentFile("crew-scout"));
+    writeFileSync(join(dir, "agents.json"), JSON.stringify({ disabled: ["crew-idiotic"] }));
+  });
+  after(() => rmTemp(dir));
+  const gate = (subagent_type, extra = {}) =>
+    runHook(
+      "dispatch-gate.mjs",
+      { tool_name: "Agent", tool_input: { subagent_type, model: "haiku", effort: "low", description: "x", ...extra }, session_id: "u1", cwd: REPO },
+      cenv,
+    );
+  const denied = (r) => r.json?.hookSpecificOutput?.permissionDecision === "deny";
+
+  test("session-start lists user agent, hides disabled, installs launcher and syncs Claude Code", () => {
+    const r = runHook("session-start.mjs", { session_id: "u1", cwd: REPO, source: "startup" }, cenv);
+    assert.equal(r.status, 0);
+    const c = r.json.hookSpecificOutput.additionalContext;
+    assert.match(c, /^- crew-foo \| balanced\/medium \| read-only \|/m);
+    assert.match(c, /^- crew-scout \|/m); // overridden: bare name
+    assert.doesNotMatch(c, /^- (agents-crew:)?crew-idiotic \|/m);
+    assert.match(c, /User agents: .*crew-foo.* \(call by bare name\)/);
+    assert.match(c, /Disabled by user: crew-idiotic \(do not dispatch\)/);
+    assert.ok(existsSync(join(dir, "bin", process.platform === "win32" ? "crew.cmd" : "crew")));
+    assert.ok(existsSync(join(claudeDir, "agents", "crew-foo.md")));
+  });
+  test("gate denies a disabled role", () => {
+    const r = gate("agents-crew:crew-idiotic");
+    assert.ok(denied(r));
+    assert.match(r.json.hookSpecificOutput.permissionDecisionReason, /crew-idiotic is disabled by the user.*crew agents enable crew-idiotic/);
+  });
+  test("gate denies the namespaced call to an overridden role, allows the bare one", () => {
+    const r = gate("agents-crew:crew-scout");
+    assert.ok(denied(r));
+    assert.match(r.json.hookSpecificOutput.permissionDecisionReason, /Dispatch subagent_type "crew-scout" instead of "agents-crew:crew-scout"/);
+    assert.ok(!denied(gate("crew-scout")));
   });
 });

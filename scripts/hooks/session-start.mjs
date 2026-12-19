@@ -7,15 +7,18 @@
 // agents/*.md, routing.md and platforms.md, so it never drifts from them.
 // Optional: the crew-orchestrator skill works without it.
 // Set AGENTS_CREW_MODE=off to disable.
+// Also indexes the repo with CodeGraph in the background when `codegraph` is on PATH
+// (scripts/lib/codegraph-auto.mjs). AGENTS_CREW_CODEGRAPH_AUTO=off disables it.
 // Also keeps session backups fresh (scripts/lib/backup.mjs): backs up this chat's transcript on resume
 // and catches up on up to 5 changed ones within about 150 ms. AGENTS_CREW_BACKUP=off disables it.
 
-import { existsSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { ROOT, crewMode, loadConfig, notify, readStdin, readText, routeInfo, statusSummary, toolkit, toolkitLines } from "./lib.mjs";
+import { ROOT, agentCatalog, crewBinDir, crewMode, loadConfig, notify, readStdin, readText, routeInfo, statusSummary, subagentType, toolkit, toolkitLines } from "./lib.mjs";
 import { dashboardEnabled, ensureServer, touchLease } from "../dashboard/lifecycle.mjs";
 
 const read = readText;
+// Session ids go into a shell line the lead runs: only plain id characters.
+const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 function frontmatter(text) {
   const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
@@ -29,33 +32,63 @@ function frontmatter(text) {
 
 function roster(cwd) {
   const { routes: rawRoutes, variants, tierModel, config } = routeInfo(cwd);
-  const routes = new Map([...rawRoutes].map(([k, v]) => [k, `${v.tier}/${v.effort}`]));
+  const routes = new Map([...rawRoutes].map(([k, v]) => [k, `${v.tier ?? "balanced"}/${v.effort ?? "medium"}`]));
   const models = [...tierModel].map(([tier, model]) => `${tier}=${model}`).join(", ");
 
-  const dir = join(ROOT, "agents");
+  const cat = agentCatalog();
   const lines = [];
-  if (existsSync(dir)) {
-    for (const file of readdirSync(dir).filter((f) => f.endsWith(".md")).sort()) {
-      const fm = frontmatter(read(join(dir, file)));
-      const id = fm.name || file.slice(0, -3);
+  for (const id of cat.active) {
+    {
+      const fm = frontmatter(read(cat.user.get(id) ?? cat.plugin.get(id)));
       const edits = /\b(Edit|Write)\b/.test(fm.tools ?? "") ? "edits" : "read-only";
-      const route = routes.get(id) ?? "?";
+      const route = routes.get(id) ?? "balanced/medium";
       const alt = variants.has(id) ? ` (${variants.get(id)})` : "";
       const sentences = (fm.description ?? "").replace(/\s+for the crew\b/g, "").split(/(?<=\.)\s+/);
       const what = sentences[0] ?? "";
       const when = sentences.find((s) => /^Use\b/.test(s)) ?? "";
-      lines.push(`- ${id} | ${route}${alt} | ${edits} | ${what}${when ? " " + when : ""}`);
+      lines.push(`- ${subagentType(id)} | ${route}${alt} | ${edits} | ${what}${when ? " " + when : ""}`);
     }
   }
-  return { lines, models, config };
+  const userIds = [...cat.user.keys()].filter((id) => cat.active.has(id)).sort();
+  if (userIds.length) lines.push(`User agents: ${userIds.join(", ")} (call by bare name)`);
+  if (cat.disabled.size) lines.push(`Disabled by user: ${[...cat.disabled].sort().join(", ")} (do not dispatch)`);
+  return { lines, models, config, activeCount: cat.active.size };
 }
 
 const input = await readStdin();
 
+// Package version, as the status block shows it.
+let version = "?";
+try {
+  version = JSON.parse(read(join(ROOT, "package.json"))).version ?? "?";
+} catch {}
+// `crew` launcher and user agents -> Claude Code. Skipped on compaction. Never blocks or fails the hook.
+let syncConflicts = [];
+if (input.source !== "compact") {
+  try {
+    const { ensureLauncher } = await import("../lib/launcher.mjs");
+    ensureLauncher({ root: ROOT, version, dir: crewBinDir() });
+  } catch {}
+  try {
+    const { syncClaude } = await import("../lib/agents.mjs");
+    const r = syncClaude();
+    if (Array.isArray(r?.conflicts)) syncConflicts = r.conflicts;
+  } catch {}
+}
+
 const mode = crewMode();
 let config;
 let compactLine = "";
+let activeCount = 0;
 const t = toolkit(input.cwd ?? process.cwd());
+// CodeGraph: index the repo (init) or refresh it (sync) in the background. Never blocks or fails the hook.
+try {
+  const { codegraphAuto } = await import("../lib/codegraph-auto.mjs");
+  const cg = codegraphAuto({ t, cwd: input.cwd ?? process.cwd(), source: input.source });
+  if (cg.action === "init" && (cg.started || cg.indexing)) t.codegraphIndexing = cg.root;
+} catch {
+  // Optional.
+}
 // Dashboard: this chat holds a lease; the server starts if none runs and stops when no lease is live.
 let ui;
 if (mode !== "off") {
@@ -70,8 +103,9 @@ if (mode !== "off") {
 let context = "";
 let notes = null; // context notes: { state, count, shown, lines } or null
 if (mode !== "off") {
-  const { lines, models, config: cfg } = roster(input.cwd ?? process.cwd());
+  const { lines, models, config: cfg, activeCount: n } = roster(input.cwd ?? process.cwd());
   config = cfg;
+  activeCount = n;
   const tk = toolkitLines(t, "lead");
   // Context notes: optional, fail-soft, loaded only when enabled (keeps startup fast when off).
   if (String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {
@@ -89,9 +123,12 @@ if (mode !== "off") {
     "Multi-step task: load `crew-orchestrator` skill, follow it:",
     "triage -> scout -> plan -> route -> dispatch -> integrate -> verify.",
     "Use cheapest tier+effort that works. Trivial request: answer directly.",
-    "Every crew dispatch sets `model` and `effort`. Final report has dispatch table with Result column.",
+    "Every crew dispatch sets `model` and `effort`. Final report has dispatch table with Model, Tokens, Time and Result columns.",
+    ...(input.session_id && SAFE_ID.test(input.session_id)
+      ? [`Report data (model, tokens, time per dispatch): node "${join(ROOT, "scripts", "crew-log.mjs").replace(/\\/g, "/")}" --session ${input.session_id}`]
+      : []),
     "",
-    "Crew roles: role | default tier/effort | file access | what, when. Claude Code subagent_type = `agents-crew:<role>`.",
+    "Crew roles: role | default tier/effort | file access | what, when. Claude Code subagent_type = the first field (`agents-crew:<role>` for plugin roles).",
     ...lines,
     models ? `Tier -> model (Claude Code): ${models}.` : "",
     ...(cfg.sources.length ? [`Route overrides: ${cfg.sources.join(", ")}. Use these defaults over routing.md.`] : []),
@@ -145,15 +182,17 @@ const showStatus =
   String(process.env.AGENTS_CREW_STATUS ?? "on").toLowerCase() !== "off" &&
   (input.source == null || input.source === "startup" || input.source === "resume");
 if (showStatus) {
-  let version = "?";
+  let roles = activeCount;
   try {
-    version = JSON.parse(read(join(ROOT, "package.json"))).version ?? "?";
+    if (mode === "off") roles = agentCatalog().active.size;
   } catch {}
-  let roles = 0;
-  try {
-    roles = readdirSync(join(ROOT, "agents")).filter((f) => f.endsWith(".md")).length;
-  } catch {}
-  const summary = statusSummary({ version, roles, mode, t, ui, config, notes, backups });
+  let summary = statusSummary({ version, roles, mode, t, ui, config, notes, backups });
+  if (syncConflicts.length) {
+    const item = `fix ~/.claude/agents/${syncConflicts[0]}.md conflicts (crew agents list)`;
+    summary = /\nEnable: {2}/.test(summary)
+      ? summary.replace(/(\nEnable: {2}[^\n]*)/, (m) => `${m} · ${item}`)
+      : summary.replace(/\nToggle:/, () => `\nEnable:  ${item}\nToggle:`);
+  }
   if (context) out.hookSpecificOutput.additionalContext += "\nUser sees a plugin status summary at start. Its Enable items are suggestions: user decides; never run them yourself.";
   notify(summary, out);
 } else if (context) {

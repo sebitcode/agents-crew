@@ -3,9 +3,11 @@
 //
 // Lease: <logDir>/dashboard/leases/s-<session_id> (empty file). Its mtime is the
 // heartbeat. A lease is live when its mtime is less than 2h old.
-// Server info: <logDir>/dashboard/server.json {pid, port, startedAt}.
+// Server info: <logDir>/dashboard/server.json {pid, port, startedAt, auto, token} (auto server),
+// <logDir>/dashboard/server-manual.json (same shape, manual server). Mode 0600: token guards writes.
 
 import { spawn } from "node:child_process";
+import { get as httpGet, request as httpRequest } from "node:http";
 import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +22,7 @@ const SERVER_PATH = join(HERE, "server.mjs");
 export const dashboardDir = () => join(logDir(), "dashboard");
 export const leasesDir = () => join(dashboardDir(), "leases");
 export const serverInfoPath = () => join(dashboardDir(), "server.json");
+export const manualServerInfoPath = () => join(dashboardDir(), "server-manual.json");
 export const portBusyPath = () => join(dashboardDir(), "port-busy.json");
 export const spawnPath = () => join(dashboardDir(), "spawn.json");
 
@@ -91,13 +94,17 @@ export function liveLeaseCount({ prune = false, now = Date.now() } = {}) {
 
 export const SERVER_FRESH_MS = 45 * 1000;
 
-// Server info when its pid is alive and server.json was touched in the last 45s
+// Server info (server.json, else server-manual.json) when its pid is alive and the file was touched in the last 45s
 // (the auto server refreshes it every watchdog tick), else null.
 export function serverRunning() {
+  return freshInfo(serverInfoPath()) ?? freshInfo(manualServerInfoPath());
+}
+
+function freshInfo(path) {
   try {
-    const info = JSON.parse(readFileSync(serverInfoPath(), "utf8"));
+    const info = JSON.parse(readFileSync(path, "utf8"));
     if (!Number.isInteger(info?.pid) || info.pid <= 0) return null;
-    if (Date.now() - statSync(serverInfoPath()).mtimeMs >= SERVER_FRESH_MS) return null;
+    if (Date.now() - statSync(path).mtimeMs >= SERVER_FRESH_MS) return null;
     process.kill(info.pid, 0);
     return info;
   } catch {
@@ -139,23 +146,190 @@ export function ensureServer() {
     } catch {
       // Never spawned.
     }
-    const cwd = dashboardDir();
     try {
-      mkdirSync(cwd, { recursive: true });
+      mkdirSync(dashboardDir(), { recursive: true });
       writeFileSync(spawnPath(), JSON.stringify({ lastSpawnAt: Date.now() }));
     } catch {
       // Best effort.
     }
-    const child = spawn(process.execPath, [SERVER_PATH, "--auto", "--port", String(port)], {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-      cwd,
-    });
-    child.on("error", () => {});
-    child.unref();
+    spawnServer(["--auto", "--port", String(port)]);
     return { state: "starting", url };
   } catch {
     return { state: "starting", url };
   }
+}
+
+function spawnServer(args) {
+  const cwd = dashboardDir();
+  try {
+    mkdirSync(cwd, { recursive: true });
+  } catch {
+    // spawn reports it.
+  }
+  const child = spawn(process.execPath, [SERVER_PATH, ...args], {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+    cwd,
+  });
+  child.on("error", () => {});
+  child.unref();
+  return child;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e?.code === "EPERM"; // exists, owned by someone else
+  }
+}
+
+function readInfoFile(path) {
+  try {
+    const info = JSON.parse(readFileSync(path, "utf8"));
+    if (!info || typeof info !== "object" || Array.isArray(info)) return null;
+    return info;
+  } catch {
+    return null;
+  }
+}
+
+// { info, path } for the auto server's file, else the manual one; null when neither parses.
+function findServerInfo() {
+  for (const path of [serverInfoPath(), manualServerInfoPath()]) {
+    const info = readInfoFile(path);
+    if (info) return { info, path };
+  }
+  return null;
+}
+
+// Parsed server.json (auto) or server-manual.json (manual), or null. Never throws.
+// Holds the write token: do not print it.
+export function readServerInfo() {
+  return findServerInfo()?.info ?? null;
+}
+
+function removeInfoIfPid(path, pid) {
+  try {
+    if (readInfoFile(path)?.pid === pid) unlinkSync(path);
+  } catch {
+    // Gone already.
+  }
+}
+
+// GET /api/health on 127.0.0.1:<port>. Parsed body when it is our dashboard, else null.
+export function probeHealth(port, { timeoutMs = 1500 } = {}) {
+  return new Promise((resolve) => {
+    try {
+      const req = httpGet({ host: "127.0.0.1", port, path: "/api/health", timeout: timeoutMs }, (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => {
+          body += c;
+          if (body.length > 4096) req.destroy();
+        });
+        res.on("end", () => {
+          try {
+            const j = JSON.parse(body);
+            resolve(res.statusCode === 200 && j?.app === "agents-crew-dashboard" && Number.isInteger(j.pid) ? j : null);
+          } catch {
+            resolve(null);
+          }
+        });
+        res.on("error", () => resolve(null));
+      });
+      req.on("timeout", () => req.destroy());
+      req.on("error", () => resolve(null));
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function postShutdown(port, token, timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    try {
+      const req = httpRequest(
+        { host: "127.0.0.1", port, path: "/api/shutdown", method: "POST", timeout: timeoutMs, headers: { "X-Crew-Token": String(token ?? "") } },
+        (res) => {
+          res.resume();
+          res.on("end", () => resolve(res.statusCode === 200));
+          res.on("error", () => resolve(false));
+        },
+      );
+      req.on("timeout", () => req.destroy());
+      req.on("error", () => resolve(false));
+      req.end();
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function waitGone(pid, ms) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (!pidAlive(pid)) return true;
+    await sleep(100);
+  }
+  return !pidAlive(pid);
+}
+
+// Stops the dashboard named in server.json / server-manual.json.
+// Kills only a pid that our dashboard's /api/health confirms on the recorded port.
+// { stopped, pid, reason? }
+export async function stopServer({ timeoutMs = 5000 } = {}) {
+  const found = findServerInfo();
+  if (!found) return { stopped: false, pid: null, reason: "not running" };
+  const { info, path } = found;
+  const pid = info.pid;
+  const port = info.port;
+  if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return { stopped: false, pid: null, reason: "server info is invalid" };
+  }
+  if (!pidAlive(pid)) {
+    removeInfoIfPid(path, pid);
+    return { stopped: false, pid, reason: "not running" };
+  }
+  const health = await probeHealth(port);
+  if (!health) return { stopped: false, pid, reason: `no dashboard answers on port ${port}` };
+  if (health.pid !== pid) return { stopped: false, pid, reason: `port ${port} is served by pid ${health.pid}, not ${pid}` };
+  await postShutdown(port, info.token);
+  let gone = await waitGone(pid, timeoutMs);
+  if (!gone) {
+    try {
+      process.kill(pid);
+    } catch {
+      // Exited meanwhile, or not ours to kill.
+    }
+    gone = await waitGone(pid, 3000);
+  }
+  removeInfoIfPid(path, pid);
+  return gone ? { stopped: true, pid } : { stopped: false, pid, reason: "process did not exit" };
+}
+
+// Starts a manual-mode dashboard (no --auto: it does not exit with the last chat).
+// { state: "running" | "failed" | "unsupported", url, pid, reason? }
+export async function startServer({ port = configuredPort(), timeoutMs = 20000 } = {}) {
+  const url = `http://127.0.0.1:${port}/`;
+  if (!nodeSupportsSqlite()) return { state: "unsupported", url, pid: null, reason: "needs Node 22.13+" };
+  const before = await probeHealth(port);
+  if (before) return { state: "running", url, pid: before.pid };
+  let exited = false;
+  const child = spawnServer(["--port", String(port)]);
+  child.on("exit", () => {
+    exited = true;
+  });
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    const h = await probeHealth(port, { timeoutMs: 3000 });
+    if (h) return { state: "running", url, pid: h.pid };
+    if (exited) return { state: "failed", url, pid: null, reason: `server exited; port ${port} may be in use` };
+    await sleep(150);
+  }
+  return { state: "failed", url, pid: child.pid ?? null, reason: "server did not answer in time" };
 }

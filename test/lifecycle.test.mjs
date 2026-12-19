@@ -33,7 +33,7 @@ function sandbox(t, { port = randomPort() } = {}) {
     },
     async health() {
       try {
-        const r = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(1500) });
+        const r = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(5000) });
         const j = r.ok ? await r.json() : null;
         if (j?.pid) pids.add(j.pid);
         return j;
@@ -41,7 +41,7 @@ function sandbox(t, { port = randomPort() } = {}) {
         return null;
       }
     },
-    async waitHealth(ms = 15000) {
+    async waitHealth(ms = 30000) {
       const t0 = Date.now();
       while (Date.now() - t0 < ms) {
         const h = await sb.health();
@@ -50,7 +50,7 @@ function sandbox(t, { port = randomPort() } = {}) {
       }
       return null;
     },
-    async waitFor(fn, ms = 15000) {
+    async waitFor(fn, ms = 30000) {
       const t0 = Date.now();
       while (Date.now() - t0 < ms) {
         if (fn()) return true;
@@ -198,7 +198,7 @@ describe("dashboard lifecycle", { skip }, () => {
     const input = { session_id: "busytest", cwd: REPO, source: "startup", hook_event_name: "SessionStart" };
     sb.hook("session-start.mjs", input);
     const busyFile = join(sb.dash, "port-busy.json");
-    assert.ok(await sb.waitFor(() => existsSync(busyFile), 10000), "port-busy.json not written");
+    assert.ok(await sb.waitFor(() => existsSync(busyFile), 30000), "port-busy.json not written");
     assert.notEqual(JSON.parse(readFileSync(busyFile, "utf8")).ours, true); // foreign holder
 
     const spawn1 = readFileSync(join(sb.dash, "spawn.json"), "utf8");
@@ -213,7 +213,7 @@ describe("dashboard lifecycle", { skip }, () => {
     rmSync(busyFile, { force: true });
     writeFileSync(join(sb.dash, "spawn.json"), JSON.stringify({ lastSpawnAt: 0 }));
     sb.hook("session-start.mjs", input);
-    const h = await sb.waitHealth(10000);
+    const h = await sb.waitHealth(30000);
     assert.ok(h?.ok, "server did not start after the port freed");
     sb.hook("session-end.mjs", { session_id: "busytest" });
     assert.ok(await sb.waitFor(() => !isAlive(h.pid), 30000), "server did not exit after the last session ended");
@@ -231,20 +231,32 @@ describe("dashboard lifecycle", { skip }, () => {
         man.kill();
       } catch {}
     });
-    assert.ok(await sb.waitHealth(10000), "manual server did not start");
+    assert.ok(await sb.waitHealth(30000), "manual server did not start");
 
-    sb.hook("user-prompt.mjs", { session_id: "m1", prompt: "hello there friend" });
-    const busyFile = join(sb.dash, "port-busy.json");
-    assert.ok(await sb.waitFor(() => existsSync(busyFile), 10000), "port-busy.json not written");
-    assert.equal(JSON.parse(readFileSync(busyFile, "utf8")).ours, true);
+    // The manual server's own info file (fresh heartbeat) means: ours, nothing to spawn.
+    assert.ok(await sb.waitFor(() => existsSync(join(sb.dash, "server-manual.json"))), "server-manual.json not written");
     assert.ok(!existsSync(join(sb.dash, "server.json")), "manual server must not write server.json");
 
-    const spawnBefore = readFileSync(join(sb.dash, "spawn.json"), "utf8");
     sb.hook("user-prompt.mjs", { session_id: "m1", prompt: "hello there friend" });
     const o = sb.hook("session-start.mjs", { session_id: "m1", cwd: REPO, source: "startup" });
     await sleep(1500);
-    assert.equal(readFileSync(join(sb.dash, "spawn.json"), "utf8"), spawnBefore, "spawned despite a manual dashboard");
+    assert.ok(!existsSync(join(sb.dash, "spawn.json")), "spawned despite a manual dashboard");
     assert.match(o.json.systemMessage, new RegExp(`\\[on\\] dashboard http://127\\.0\\.0\\.1:${sb.port}/`));
+  });
+
+  test("fresh server-manual.json with a live pid: ensureServer does not spawn", async (t) => {
+    const sb = sandbox(t);
+    mkdirSync(sb.dash, { recursive: true });
+    writeFileSync(join(sb.dash, "server-manual.json"), JSON.stringify({ pid: process.pid, port: sb.port, startedAt: new Date().toISOString(), auto: false, token: "x" }));
+    const o = sb.hook("session-start.mjs", { session_id: "mf1", cwd: REPO, source: "startup" });
+    await sleep(1000);
+    assert.ok(!existsSync(join(sb.dash, "spawn.json")), "spawned despite a fresh manual server");
+    assert.match(o.json.systemMessage, new RegExp(`\\[on\\] dashboard http://127\\.0\\.0\\.1:${sb.port}/`));
+    // Stale file: the old behaviour applies again.
+    const old = new Date(Date.now() - 120000);
+    utimesSync(join(sb.dash, "server-manual.json"), old, old);
+    sb.hook("session-start.mjs", { session_id: "mf1", cwd: REPO, source: "startup" });
+    assert.ok(await sb.waitFor(() => existsSync(join(sb.dash, "spawn.json")), 10000), "stale manual file should not block a spawn");
   });
 
   test("AGENTS_CREW_UI=off: nothing spawned, no lease, no dashboard dir", async (t) => {

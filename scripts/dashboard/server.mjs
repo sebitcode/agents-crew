@@ -1,15 +1,20 @@
-// Local read-only dashboard over the Agents Crew SQLite index. No dependencies.
+// Local dashboard over the Agents Crew SQLite index. No dependencies.
 // Binds to 127.0.0.1 only. Usage: node scripts/dashboard/server.mjs [--port 4319] [--auto]
 // --auto: started by the hooks; writes server.json and exits when no chat lease is live.
+// Manual mode writes server-manual.json instead. Both files hold {pid, port, startedAt, auto, token}.
+// Reads are GET. Writes (agents API, shutdown) need the per-server token in X-Crew-Token;
+// the token is never put in the page: `crew server open` passes it in the URL fragment (#t=<token>).
 
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, get as httpGet } from "node:http";
-import { mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as crewDb from "../lib/crew-db.mjs";
 import { loadConfig } from "../hooks/lib.mjs";
 import { CATEGORIES, ID_RE, IMAGE_REF_RE, MAX_RAW_VIEW_BYTES, entryCategory, extractImage, listBackups, normalizeEntries, readBackup, readIndex } from "../lib/backup.mjs";
-import { dashboardDir, liveLeaseCount, portBusyPath, serverInfoPath } from "./lifecycle.mjs";
+import { AgentError, addAgent, editAgent, getAgent, listAgents, removeAgent, resetAgent, setDisabled } from "../lib/agents.mjs";
+import { dashboardDir, liveLeaseCount, manualServerInfoPath, portBusyPath, serverInfoPath } from "./lifecycle.mjs";
 
 const { byModel, byRole, chains, daily, dispatches, ingest, listTables, openDb, repos, sessions, summary, tableCsv, tablePage } = crewDb;
 
@@ -25,6 +30,12 @@ let lastIngestAt = 0;
 let lastIngestFailed = false;
 const DEFAULT_PORT = 4319;
 const WATCHDOG_MS = 15000;
+const MAX_BODY_BYTES = 64 * 1024;
+// Paths that only answer GET. Any other method on them is 405, before the write guard.
+const GET_ONLY = new Set(["/api/health"]);
+const AGENTS_PREFIX = "/api/agents";
+// AgentError code -> HTTP status. The body carries the code, so the UI can offer "force" on PROTECTED.
+const AGENT_STATUS = { BAD_ID: 400, BAD_INPUT: 400, NOT_FOUND: 404, EXISTS: 409, CONFLICT: 409, PROTECTED: 409 };
 
 // sessions() plus first_task: the task of each session's earliest dispatch (whole session, not the filter).
 function sessionsWithTask(db, opts) {
@@ -118,8 +129,12 @@ function parseQuery(params) {
 }
 
 // maxRawBytes: largest backup the reader will inflate (default 50 MB); tests lower it.
-export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES } = {}) {
+// token: secret for write requests (X-Crew-Token); generated when absent, exposed as server.token.
+// onShutdown: called after POST /api/shutdown has answered; default closes the server.
+export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, token, onShutdown } = {}) {
   let currentDb = db ?? null;
+  const secret = typeof token === "string" && token.length >= 16 ? token : randomBytes(32).toString("base64url");
+  const secretBuf = Buffer.from(secret, "utf8");
   let viewCache = null; // last parsed backup: { key, entries, counts, entry }
   let rawCache = null; // last inflated backup, for images: { key, raw }
   const server = createServer((req, res) => {
@@ -134,6 +149,7 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES } =
   server.setDb = (d) => {
     currentDb = d;
   };
+  server.token = secret;
 
   function hostAllowed(req) {
     const port = server.address()?.port;
@@ -246,11 +262,160 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES } =
     }
   }
 
+  // Every write must pass all of these. Returns an error message, or null when the request may write.
+  function writeRefusal(req) {
+    if (!hostAllowed(req)) return "forbidden host";
+    const port = server.address()?.port;
+    const origin = req.headers.origin;
+    if (origin !== undefined && origin !== `http://127.0.0.1:${port}` && origin !== `http://localhost:${port}`) return "forbidden origin";
+    const site = req.headers["sec-fetch-site"];
+    if (site !== undefined && site !== "same-origin") return "cross-site request refused";
+    const given = req.headers["x-crew-token"];
+    if (typeof given !== "string") return "missing token";
+    const buf = Buffer.from(given, "utf8");
+    if (buf.length !== secretBuf.length || !timingSafeEqual(buf, secretBuf)) return "bad token";
+    return null;
+  }
+
+  // Resolves the parsed JSON body ({} when there is none), or null after it has answered with an error.
+  function readJsonBody(req, res) {
+    return new Promise((resolve) => {
+      const len = req.headers["content-length"];
+      const hasBody = (len !== undefined && len !== "0") || req.headers["transfer-encoding"] !== undefined;
+      if (!hasBody) {
+        req.resume();
+        return resolve({});
+      }
+      const type = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+      if (type !== "application/json") {
+        fail(res, 415, "Content-Type must be application/json", { Connection: "close" });
+        return resolve(null);
+      }
+      const tooBig = () => {
+        fail(res, 413, `body larger than ${MAX_BODY_BYTES} bytes`, { Connection: "close" });
+        resolve(null);
+      };
+      if (len !== undefined && !(Number(len) <= MAX_BODY_BYTES)) return tooBig();
+      const chunks = [];
+      let size = 0;
+      let done = false;
+      req.on("data", (c) => {
+        if (done) return;
+        size += c.length;
+        if (size > MAX_BODY_BYTES) {
+          done = true;
+          chunks.length = 0;
+          // Stop reading: answer, then drop the connection once the answer is out.
+          req.pause();
+          res.on("finish", () => req.destroy());
+          return tooBig();
+        }
+        chunks.push(c);
+      });
+      req.on("end", () => {
+        if (done) return;
+        done = true;
+        let body;
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        } catch {
+          fail(res, 400, "body is not valid JSON");
+          return resolve(null);
+        }
+        if (body === null || typeof body !== "object" || Array.isArray(body)) {
+          fail(res, 400, "body must be a JSON object");
+          return resolve(null);
+        }
+        resolve(body);
+      });
+      req.on("error", () => {
+        if (done) return;
+        done = true;
+        resolve(null);
+      });
+    });
+  }
+
+  function agentFail(res, e) {
+    if (e instanceof AgentError && Object.hasOwn(AGENT_STATUS, e.code)) {
+      return sendJson(res, AGENT_STATUS[e.code], { error: e.message, code: e.code });
+    }
+    console.error("agents failed: " + (e?.message ?? String(e)));
+    return fail(res, 500, "agents operation failed");
+  }
+
+  // /api/agents[/<id>[/<action>]] -> { id, action } or { error }.
+  function agentPath(pathname) {
+    if (pathname === AGENTS_PREFIX) return { id: null, action: null };
+    if (!pathname.startsWith(AGENTS_PREFIX + "/")) return null;
+    const parts = pathname.slice(AGENTS_PREFIX.length + 1).split("/");
+    if (parts.length > 2 || parts[0] === "") return null;
+    if (parts.length === 2 && !["enable", "disable", "reset"].includes(parts[1])) return null;
+    try {
+      return { id: decodeURIComponent(parts[0]), action: parts[1] ?? null };
+    } catch {
+      return { error: "bad agent id encoding" };
+    }
+  }
+
+  function handleAgentsGet(res, ap) {
+    try {
+      if (ap.id === null) return sendJson(res, 200, listAgents());
+      return sendJson(res, 200, getAgent(ap.id));
+    } catch (e) {
+      return agentFail(res, e);
+    }
+  }
+
+  // Non-GET requests. The guard has passed. Async: reads the body.
+  async function handleWrite(req, res, url) {
+    const method = req.method;
+    if (url.pathname === "/api/shutdown") {
+      if (method !== "POST") return fail(res, 405, "method not allowed", { Allow: "POST" });
+      if ((await readJsonBody(req, res)) === null) return;
+      res.on("finish", () => {
+        setImmediate(() => {
+          if (onShutdown) onShutdown();
+          else {
+            server.close();
+            server.closeAllConnections?.();
+          }
+        });
+      });
+      return sendJson(res, 200, { ok: true });
+    }
+    const ap = agentPath(url.pathname);
+    if (!ap) return fail(res, 404, "not found");
+    if (ap.error) return fail(res, 400, ap.error);
+    let allow;
+    if (ap.id === null) allow = "GET, POST";
+    else if (ap.action === null) allow = "GET, PUT, DELETE";
+    else allow = "POST";
+    if (!allow.split(", ").includes(method)) return fail(res, 405, "method not allowed", { Allow: allow });
+    const body = await readJsonBody(req, res);
+    if (body === null) return;
+    const force = url.searchParams.get("force") === "1" || body.force === true;
+    try {
+      let out;
+      let status = 200;
+      if (ap.id === null) {
+        out = addAgent(body);
+        status = 201;
+      } else if (method === "PUT") out = editAgent(ap.id, body);
+      else if (method === "DELETE") out = removeAgent(ap.id, { force });
+      else if (ap.action === "enable") out = setDisabled(ap.id, false);
+      else if (ap.action === "disable") out = setDisabled(ap.id, true, { force });
+      else out = resetAgent(ap.id);
+      return sendJson(res, status, { ...out, restartNeeded: true });
+    } catch (e) {
+      return agentFail(res, e);
+    }
+  }
+
   function handle(req, res) {
     if (!hostAllowed(req)) return fail(res, 403, "forbidden host");
     const site = req.headers["sec-fetch-site"];
     if (site !== undefined && site !== "same-origin" && site !== "none") return fail(res, 403, "cross-site request refused");
-    if (req.method !== "GET") return fail(res, 405, "method not allowed", { Allow: "GET" });
 
     let url;
     try {
@@ -259,7 +424,29 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES } =
       return fail(res, 400, "bad request");
     }
 
+    if (req.method !== "GET") {
+      // Read-only paths: 405 without touching the body or the token.
+      const p = url.pathname;
+      if (GET_ONLY.has(p) || Object.hasOwn(STATIC, p) || Object.hasOwn(ROUTES, p) || DATA_ROUTES.has(p) || BACKUP_ROUTES.has(p)) {
+        return fail(res, 405, "method not allowed", { Allow: "GET" });
+      }
+      const refusal = writeRefusal(req);
+      if (refusal) return fail(res, 403, refusal, { Connection: "close" });
+      handleWrite(req, res, url).catch(() => {
+        if (!res.headersSent) fail(res, 500, "internal error");
+        else res.end();
+      });
+      return;
+    }
+
     if (url.pathname === "/api/health") return sendJson(res, 200, { ok: true, app: "agents-crew-dashboard", pid: process.pid });
+
+    const ap = agentPath(url.pathname);
+    if (ap) {
+      if (ap.error) return fail(res, 400, ap.error);
+      if (ap.action !== null) return fail(res, 405, "method not allowed", { Allow: "POST" });
+      return handleAgentsGet(res, ap);
+    }
 
     const asset = Object.hasOwn(STATIC, url.pathname) ? STATIC[url.pathname] : null;
     if (asset) {
@@ -269,7 +456,7 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES } =
       } catch {
         return fail(res, 500, "asset missing");
       }
-      return send(res, 200, asset.type, body);
+      return send(res, 200, asset.type, body, { "Cache-Control": "no-store" });
     }
 
     if (BACKUP_ROUTES.has(url.pathname)) return handleBackups(res, url);
@@ -320,11 +507,17 @@ function parsePort(argv) {
   return n;
 }
 
-// Owns server.json: only deletes it when it still holds our pid.
-function writeServerInfo(port) {
+// Owns server.json (auto) or server-manual.json (manual): only deletes it when it still holds our pid.
+// Holds the write token: owner-only mode, written to a temp file and renamed into place.
+function writeServerInfo(path, port, { auto, token }) {
   try {
     mkdirSync(dashboardDir(), { recursive: true });
-    writeFileSync(serverInfoPath(), JSON.stringify({ pid: process.pid, port, startedAt: new Date().toISOString() }));
+    const tmp = `${path}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ pid: process.pid, port, startedAt: new Date().toISOString(), auto, token }), { mode: 0o600 });
+    try {
+      chmodSync(tmp, 0o600); // the umask may have widened mode on create
+    } catch {}
+    renameSync(tmp, path);
   } catch {}
 }
 
@@ -359,10 +552,10 @@ function probeDashboard(port) {
   });
 }
 
-function removeServerInfo() {
+function removeServerInfo(path = serverInfoPath()) {
   try {
-    const info = JSON.parse(readFileSync(serverInfoPath(), "utf8"));
-    if (info?.pid === process.pid) unlinkSync(serverInfoPath());
+    const info = JSON.parse(readFileSync(path, "utf8"));
+    if (info?.pid === process.pid) unlinkSync(path);
   } catch {}
 }
 
@@ -381,7 +574,8 @@ async function main() {
   };
   // Manual mode opens the db first. Auto mode opens it after a successful listen.
   if (!auto) await openOrExit();
-  const server = createDashboardServer({ db });
+  let shutdown = () => {};
+  const server = createDashboardServer({ db, onShutdown: () => shutdown() });
   server.on("error", (e) => {
     // Auto mode: another chat's server (or another program) holds the port. Stay quiet.
     if (auto && e.code === "EADDRINUSE") {
@@ -408,7 +602,7 @@ async function main() {
     process.exit(1);
   });
   let closing = false;
-  const shutdown = () => {
+  shutdown = () => {
     if (closing) return;
     closing = true;
     server.close(() => {
@@ -420,22 +614,24 @@ async function main() {
     server.closeAllConnections?.();
   };
   server.listen(port, "127.0.0.1", () => {
+    // Manual mode keeps its own file: hooks read server.json as "an auto server is running".
+    const infoPath = auto ? serverInfoPath() : manualServerInfoPath();
+    writeServerInfo(infoPath, server.address().port, { auto, token: server.token });
+    process.on("exit", () => removeServerInfo(infoPath));
+    setInterval(() => {
+      // Heartbeat: hooks treat a server.json older than 45s as dead.
+      try {
+        const now = new Date();
+        utimesSync(infoPath, now, now);
+      } catch {}
+      // Auto mode: stop when no chat holds a live lease.
+      if (auto && liveLeaseCount({ prune: true }) === 0) shutdown();
+    }, WATCHDOG_MS);
     if (auto) {
       openOrExit().then(() => server.setDb(db));
-      writeServerInfo(server.address().port);
       try {
         unlinkSync(portBusyPath());
       } catch {}
-      process.on("exit", removeServerInfo);
-      // Stop when no chat holds a live lease.
-      setInterval(() => {
-        // Heartbeat: hooks treat a server.json older than 45s as dead.
-        try {
-          const now = new Date();
-          utimesSync(serverInfoPath(), now, now);
-        } catch {}
-        if (liveLeaseCount({ prune: true }) === 0) shutdown();
-      }, WATCHDOG_MS);
     } else {
       console.log(`Agents Crew dashboard: http://127.0.0.1:${server.address().port}/  (Ctrl+C to stop)`);
     }

@@ -15,6 +15,8 @@ Read when filling dispatch table.
 
 `low` < `medium` < `high` < `xhigh` < `max`. `xhigh` and `max` only for `deep`/`frontier` work that already failed once at `high`.
 
+The role list injected at session start is authoritative: it includes user-defined agents (called by bare name) and omits disabled ones; roles missing from this table default to balanced/medium.
+
 ## Default route per role
 
 |Role|Default tier|Default effort|Raise to|When to raise|

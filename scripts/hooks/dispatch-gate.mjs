@@ -17,7 +17,7 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { fmtUsd } from "../lib/format.mjs";
 import { costUsd } from "../lib/pricing.mjs";
-import { VALID_EFFORTS, VALID_MODELS, crewMode, loadConfig, logEvent, logPath, notify, readStdin, roleOf, routeInfo, shorten } from "./lib.mjs";
+import { VALID_EFFORTS, VALID_MODELS, agentCatalog, crewMode, loadConfig, logEvent, logPath, notify, readStdin, roleOf, routeInfo, shorten } from "./lib.mjs";
 
 const TAIL_BYTES = 512 * 1024;
 
@@ -135,7 +135,27 @@ try {
     };
     const bad = problems(tool);
 
-    if (crewMode() !== "off" && bad.length) {
+    // User-managed roles: disabled roles and the plugin copy of an overridden role are denied in every mode.
+    let userDeny = "";
+    try {
+      const cat = agentCatalog();
+      if (cat.disabled.has(role)) {
+        userDeny = `${role} is disabled by the user. Pick another role, or ask the user to run \`crew agents enable ${role}\`.`;
+      } else if (/^agents-crew[:/]/.test(String(tool.subagent_type)) && cat.overridden.has(role)) {
+        userDeny = `${role} has a user-edited version. Dispatch subagent_type "${role}" instead of "agents-crew:${role}".`;
+      }
+    } catch {}
+
+    if (userDeny) {
+      logEvent({ ...base, event: "blocked", reason: userDeny });
+      notify(`crew ✗ ${role} blocked: ${userDeny}`, {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: `Agents Crew: ${userDeny}`,
+        },
+      });
+    } else if (crewMode() !== "off" && bad.length) {
       const reason = `${role}: ${bad.join("; ")}.${defaultRoute(role, input.cwd)}`;
       logEvent({ ...base, event: "blocked", reason: bad.join("; ") });
       notify(`crew ✗ ${role} blocked: ${bad.join("; ")}`, {

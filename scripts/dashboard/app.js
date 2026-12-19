@@ -659,8 +659,385 @@
     sess.timer = setTimeout(function () { sess.q = v.trim(); loadSessions(); }, 300);
   });
 
+  // ---- Agents tab. Agent ids, descriptions and bodies are user-controlled: textContent only.
+  var ag = { items: [], loaded: false, loading: false, busy: false, editing: null, opener: null, confirmEl: null, confirmOpener: null, baseline: "" };
+  var AG_ID = /^crew-[a-z0-9]+(?:-[a-z0-9]+)*$/;
+  var AG_SRC = { plugin: "Plugin", user: "Custom", override: "Edited" };
+  var AG_NEW_TOOLS = "Read, Grep, Glob";
+  var AG_PROTECTED = "crew-builder is the only role that edits code; without it the lead cannot delegate edits. ";
+  var AG_BASE_HINT = "Plugin version changed since your edit: Edit \u203A Show plugin version to compare, or Reset.";
+
+  // The write token comes from the URL fragment (#t=<token>, opened by `crew server open`), is kept in
+  // sessionStorage for this tab and removed from the address bar. The server never puts it in the page.
+  var agTokenValue = (function () {
+    var tok = "";
+    try {
+      var m = /(?:^#|&)t=([A-Za-z0-9_-]+)(?:&|$)/.exec(location.hash);
+      if (m) {
+        tok = m[1];
+        try { sessionStorage.setItem("crew-token", tok); } catch (e) { /* storage blocked: token lasts until reload */ }
+        try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { /* ignore */ }
+      } else {
+        tok = sessionStorage.getItem("crew-token") || "";
+      }
+    } catch (e) { tok = ""; }
+    return tok;
+  })();
+  function agToken() { return agTokenValue; }
+  // Resolves parsed JSON; rejects with an Error that carries .status and .code from the server.
+  function agApi(method, path, body) {
+    var opts = { method: method, headers: { Accept: "application/json" } };
+    if (method !== "GET") {
+      opts.headers["Content-Type"] = "application/json";
+      opts.headers["X-Crew-Token"] = agToken();
+      opts.body = JSON.stringify(body || {});
+    }
+    return fetch(path, opts).then(function (res) {
+      return res.text().then(function (t) {
+        var j = null;
+        try { j = t ? JSON.parse(t) : null; } catch (e) { j = null; }
+        if (res.ok) return j;
+        var err = new Error(res.status === 403 ? "The dashboard token was rejected. Copy your text first, then reopen the dashboard with `crew server open`."
+          : (j && j.error) || ("Request failed (" + res.status + ")"));
+        err.status = res.status; err.code = j && j.code;
+        throw err;
+      });
+    });
+  }
+
+  // Live regions stay in the accessibility tree when empty (CSS collapses them with :empty).
+  function agNotice(text) {
+    var box = $("a-status"); clear(box);
+    if (!text) return;
+    box.appendChild(el("div", { text: text }));
+    box.appendChild(el("div", { text: "Takes effect in the next chat." }));
+  }
+  function agWarn(conflicts) {
+    var box = $("a-warn"); clear(box);
+    (conflicts || []).forEach(function (c) {
+      var id = typeof c === "string" ? c : (c && (c.id || c.name)) || "agent";
+      id = String(id).replace(/\.md$/, "").replace(/^.*[\\/]/, "");
+      box.appendChild(el("p", { text: "Saved in the crew, but the Claude Code copy ~/.claude/agents/" + id + ".md was not updated because that file was edited by hand. Delete or rename it so the crew can sync it." }));
+    });
+  }
+  function agSaved(text, r) {
+    agNotice(text);
+    agWarn(r && r.sync && Array.isArray(r.sync.conflicts) ? r.sync.conflicts : []);
+  }
+  // Error text plus an optional Retry button, inside a live region that is always present.
+  function agMsgBox(box, text, retry) {
+    clear(box);
+    if (!text) return;
+    box.appendChild(el("span", { text: text }));
+    if (retry) {
+      var b = el("button", { type: "button", class: "a-retry", text: "Retry" });
+      b.addEventListener("click", retry);
+      box.appendChild(b);
+    }
+  }
+  function agError(text, retry) { agMsgBox($("a-error"), text, retry); }
+  function agFormErr(text, retry) { agMsgBox($("a-form-err"), text, retry); }
+
+  function agRowButtons() { return $("a-body").querySelectorAll("button[data-agent]"); }
+  function agRowEl(id) {
+    var rows = $("a-body").rows;
+    for (var i = 0; i < rows.length; i++) if (rows[i].dataset.agent === id) return rows[i];
+    return null;
+  }
+  // Row buttons: all locked while a change runs; the row being edited stays locked while the form is open.
+  function agRowState() {
+    var bs = agRowButtons();
+    for (var i = 0; i < bs.length; i++) bs[i].disabled = ag.busy || !agToken() || (ag.editing !== null && ag.editing !== "" && bs[i].dataset.agent === ag.editing);
+    $("a-table").setAttribute("aria-busy", ag.busy || ag.loading ? "true" : "false");
+    $("a-new").disabled = ag.busy || !agToken();
+  }
+  function agBusy(on) { ag.busy = on; agRowState(); }
+
+  function agLoad() {
+    ag.loading = true;
+    if (!ag.loaded) { $("a-state").textContent = "Loading agents\u2026"; $("a-state").hidden = false; $("a-scroll").hidden = true; }
+    agRowState();
+    return agApi("GET", "/api/agents").then(function (rows) {
+      ag.items = Array.isArray(rows) ? rows : []; ag.loaded = true;
+      agError(""); agRender();
+      if (!agToken()) { var nb = $("a-status"); clear(nb); nb.appendChild(el("div", { text: "To edit agents, open the dashboard with `crew server open`." })); }
+    }).catch(function (e) {
+      if (!ag.loaded) $("a-state").hidden = true;
+      agError("Could not load agents. " + (e && e.message ? e.message : ""), function () { agLoad(); });
+    }).then(function () { ag.loading = false; agRowState(); });
+  }
+
+  function agBadge(text, cls, title) {
+    var b = el("span", { class: "badge " + cls, text: text });
+    if (title) b.title = title;
+    return b;
+  }
+  function agBtn(label, id, act) {
+    return el("button", { type: "button", text: label, "data-agent": id, "data-act": act, "aria-label": label + " " + id });
+  }
+
+  function agRender() {
+    var body = $("a-body");
+    if (ag.confirmEl && ag.confirmEl.tagName === "TR") agCloseConfirm(false);
+    clear(body);
+    var empty = !ag.items.length;
+    $("a-state").textContent = "No agents found.";
+    $("a-state").hidden = !empty; $("a-scroll").hidden = empty;
+    ag.items.forEach(function (a) {
+      var tr = el("tr", { "data-agent": a.id, class: a.disabled ? "a-off" : "" });
+      tr.appendChild(el("th", { scope: "row" }, el("span", { class: "mono a-id", text: a.id })));
+
+      var act = el("div", { class: "a-actions" });
+      var edit = agBtn("Edit", a.id, "edit");
+      edit.addEventListener("click", function () { agOpen(a.id, edit); });
+      act.appendChild(edit);
+      var tog = agBtn(a.disabled ? "Enable" : "Disable", a.id, "toggle");
+      tog.addEventListener("click", function () { agToggle(a, tog); });
+      act.appendChild(tog);
+      if (a.source === "override") {
+        var rs = agBtn("Reset", a.id, "reset");
+        rs.title = "Reset to plugin version";
+        rs.addEventListener("click", function () { agReset(a, rs); });
+        act.appendChild(rs);
+      } else if (a.source === "user") {
+        var rm = agBtn("Delete", a.id, "delete");
+        rm.addEventListener("click", function () { agDelete(a, rm); });
+        act.appendChild(rm);
+      }
+      tr.appendChild(el("td", null, act));
+
+      var st = el("div", { class: "a-badges" });
+      st.appendChild(agBadge(AG_SRC[a.source] || String(a.source), a.source === "override" ? "stale" : "other"));
+      if (a.disabled) st.appendChild(agBadge("Disabled", "off"));
+      if (a.baseChanged) st.appendChild(agBadge("Plugin updated", "running", "The plugin version changed since you edited this agent."));
+      if (a.invalid) {
+        st.appendChild(agBadge("Invalid", "blocked"));
+        st.appendChild(el("span", { class: "reason", text: String(a.invalid) }));
+      }
+      tr.appendChild(el("td", null, st));
+
+      var dc = el("td", { class: "a-desc" });
+      dc.appendChild(el("span", { class: "a-desc-text", text: a.description || "", title: a.description || "" }));
+      if (a.baseChanged) dc.appendChild(el("span", { class: "sub a-hint", text: AG_BASE_HINT }));
+      tr.appendChild(dc);
+      body.appendChild(tr);
+    });
+    agRowState();
+  }
+
+  // Focus the row's first usable button after a change; fall back to the status box if the row is gone.
+  function agRefocus(id) {
+    var bs = agRowButtons();
+    for (var i = 0; i < bs.length; i++) if (bs[i].dataset.agent === id && !bs[i].disabled) { bs[i].focus(); return; }
+    $("a-status").focus();
+  }
+
+  // Inline confirm (no blocking window.confirm). o: { opener, anchor (row), text, label, danger, onOk }.
+  // Without an anchor it renders in the editor's slot. Cancel comes first in DOM order and gets focus.
+  function agConfirm(o) {
+    agCloseConfirm(false);
+    var box = el("div", { class: "a-confirm", role: "alertdialog", "aria-label": "Confirm", "aria-describedby": "a-confirm-text" });
+    var ok = el("button", { type: "button", class: o.danger ? "danger" : "primary", text: o.label });
+    var no = el("button", { type: "button", text: "Cancel" });
+    box.appendChild(el("p", { id: "a-confirm-text", text: o.text }));
+    box.appendChild(el("div", { class: "a-row" }, no, ok));
+    ok.addEventListener("click", function () { agCloseConfirm(false); o.onOk(); });
+    no.addEventListener("click", function () { agCloseConfirm(true); });
+    var node = box;
+    if (o.anchor && o.anchor.parentNode) {
+      node = el("tr", { class: "a-confirm-row" }, el("td", { colspan: "4" }, box));
+      o.anchor.parentNode.insertBefore(node, o.anchor.nextSibling);
+    } else $("a-form-confirm").appendChild(box);
+    ag.confirmEl = node; ag.confirmOpener = o.opener || null;
+    no.focus();
+    if (node.scrollIntoView) node.scrollIntoView({ block: "nearest" });
+  }
+  function agCloseConfirm(restore) {
+    if (!ag.confirmEl) return;
+    var n = ag.confirmEl, o = ag.confirmOpener;
+    ag.confirmEl = null; ag.confirmOpener = null;
+    if (n.parentNode) n.parentNode.removeChild(n);
+    if (restore) { if (o && o.isConnected && !o.disabled) o.focus(); else if (ag.editing !== null) $("a-form-title").focus(); else $("a-status").focus(); }
+  }
+
+  // Runs a change, then reloads. PROTECTED errors offer a forced retry labelled by forceLabel (if given).
+  function agMutate(a, opener, run, okText, forceLabel, force) {
+    if (ag.busy) return;
+    agError(""); agNotice(""); agWarn([]);
+    agBusy(true);
+    run(!!force).then(function (r) {
+      agSaved(okText, r);
+      return agLoad();
+    }).catch(function (e) {
+      if (e.code === "PROTECTED" && !force && forceLabel) {
+        agConfirm({ opener: opener, anchor: agRowEl(a.id), text: AG_PROTECTED + e.message, label: forceLabel, danger: true, onOk: function () {
+          agMutate(a, opener, run, okText, forceLabel, true);
+        } });
+        return;
+      }
+      agError(e.message);
+    }).then(function () {
+      agBusy(false);
+      if (!ag.confirmEl) agRefocus(a.id);
+    });
+  }
+  function agToggle(a, btn) {
+    var path = "/api/agents/" + encodeURIComponent(a.id);
+    if (a.disabled) return agMutate(a, btn, function () { return agApi("POST", path + "/enable", {}); }, a.id + " enabled.");
+    agMutate(a, btn, function (force) { return agApi("POST", path + "/disable", force ? { force: true } : {}); }, a.id + " disabled.", "Disable anyway");
+  }
+  function agReset(a, btn) {
+    agConfirm({ opener: btn, anchor: agRowEl(a.id), text: "Reset " + a.id + " to the plugin version? Your edits are discarded.", label: "Reset", danger: true, onOk: function () {
+      agMutate(a, btn, function () { return agApi("POST", "/api/agents/" + encodeURIComponent(a.id) + "/reset", {}); }, a.id + " reset to the plugin version.");
+    } });
+  }
+  function agDelete(a, btn) {
+    agConfirm({ opener: btn, anchor: agRowEl(a.id), text: "Delete " + a.id + " permanently? This cannot be undone.", label: "Delete", danger: true, onOk: function () {
+      agMutate(a, btn, function (force) {
+        return agApi("DELETE", "/api/agents/" + encodeURIComponent(a.id) + (force ? "?force=1" : ""), {});
+      }, a.id + " deleted.", "Delete anyway");
+    } });
+  }
+
+  // ---- Editor
+  function agFieldErr(name, text) {
+    var e = $("a-" + name + "-err"), f = $("a-" + name);
+    e.textContent = text || "";
+    if (text) f.setAttribute("aria-invalid", "true"); else f.removeAttribute("aria-invalid");
+  }
+  function agCount() {
+    var n = $("a-desc-in").value.length;
+    $("a-count").textContent = n + " / 1024";
+  }
+  // Snapshot of the editable fields; the form is dirty when it differs from the snapshot taken at load.
+  function agSnap() { return JSON.stringify([$("a-id").value, $("a-desc-in").value, $("a-tools").value, $("a-body-in").value]); }
+  function agDirty() { return ag.editing !== null && agSnap() !== ag.baseline; }
+  function agFieldsReadOnly(on) { ["a-desc-in", "a-tools", "a-body-in"].forEach(function (i) { $(i).readOnly = on; }); }
+  // Runs proceed(), after an inline "Discard unsaved changes?" confirm when the editor has edits.
+  function agGuard(opener, proceed) {
+    if (agDirty() && !ag.busy) {
+      agConfirm({ opener: opener, text: "Discard unsaved changes?", label: "Discard", danger: true, onOk: proceed });
+      return;
+    }
+    proceed();
+  }
+  function agOpen(id, opener) { agGuard(opener, function () { agDoOpen(id, opener); }); }
+  function agDoOpen(id, opener) {
+    agCloseConfirm(false); agError(""); agNotice(""); agWarn([]);
+    ag.opener = opener || $("a-new");
+    ["id", "desc-in", "tools", "body-in"].forEach(function (n) { agFieldErr(n, ""); });
+    agFormErr("");
+    var adding = id === null;
+    ag.editing = adding ? "" : id;
+    $("a-form").hidden = false;
+    $("a-form-title").textContent = adding ? "New agent" : "Edit " + id;
+    $("a-id").readOnly = !adding;
+    $("a-id").value = adding ? "crew-" : id;
+    $("a-desc-in").value = ""; $("a-tools").value = adding ? AG_NEW_TOOLS : ""; $("a-body-in").value = "";
+    agFieldsReadOnly(false);
+    $("a-plugin-wrap").hidden = true; $("a-plugin-toggle").setAttribute("aria-expanded", "false"); $("a-plugin-toggle").textContent = "Show plugin version"; $("a-plugin-body").hidden = true;
+    $("a-base-hint").hidden = true;
+    agCount();
+    ag.baseline = agSnap();
+    agRowState();
+    $("a-form-title").focus();
+    $("a-form").scrollIntoView({ block: "nearest" });
+    if (adding) { $("a-save").disabled = false; return; }
+    agLoadForm(id);
+  }
+  // Loads one agent into the editor; fields stay read-only until it arrives.
+  function agLoadForm(id) {
+    agFormErr("");
+    agFieldsReadOnly(true);
+    $("a-save").disabled = true;
+    $("a-form-status").textContent = "Loading\u2026";
+    agApi("GET", "/api/agents/" + encodeURIComponent(id)).then(function (a) {
+      if (ag.editing !== id) return;
+      $("a-desc-in").value = a.description || "";
+      $("a-tools").value = (a.tools || []).join(", ");
+      $("a-body-in").value = a.body || "";
+      if (a.source === "override" && typeof a.pluginBody === "string") {
+        $("a-plugin-wrap").hidden = false; $("a-plugin-body").value = a.pluginBody;
+      }
+      var row = null;
+      ag.items.forEach(function (x) { if (x.id === id) row = x; });
+      var changed = a.baseChanged !== undefined ? a.baseChanged : row && row.baseChanged;
+      $("a-base-hint").textContent = AG_BASE_HINT;
+      $("a-base-hint").hidden = !(changed && a.source === "override");
+      agFieldsReadOnly(false);
+      agCount(); ag.baseline = agSnap();
+      $("a-form-status").textContent = ""; $("a-save").disabled = false;
+    }).catch(function (e) {
+      if (ag.editing !== id) return;
+      $("a-form-status").textContent = "";
+      agFormErr("Could not load this agent. " + e.message, function () { agLoadForm(id); });
+    });
+  }
+  function agClose(restore) {
+    if (ag.editing === null) return;
+    ag.editing = null; $("a-form").hidden = true;
+    agCloseConfirm(false); agFormErr("");
+    agRowState();
+    var o = ag.opener; ag.opener = null;
+    if (restore !== false) (o && o.isConnected && !o.disabled ? o : $("a-new")).focus();
+  }
+  function agRequestClose(opener) {
+    if (ag.editing === null || ag.busy) return;
+    agGuard(opener, function () { agClose(true); });
+  }
+  function agSave(ev) {
+    ev.preventDefault();
+    if (ag.busy || ag.editing === null || $("a-save").disabled) return;
+    var adding = ag.editing === "", id = $("a-id").value.trim(), desc = $("a-desc-in").value;
+    var bad = false;
+    agFieldErr("id", ""); agFieldErr("desc-in", ""); agFieldErr("body-in", ""); agFormErr("");
+    var first = null;
+    function fail(field, input, text) { agFieldErr(field, text); if (!first) first = input; bad = true; }
+    if (adding && (!AG_ID.test(id) || id.length > 64)) fail("id", $("a-id"), "Use crew- followed by lowercase letters, digits and hyphens, up to 64 characters.");
+    if (!desc.trim()) fail("desc-in", $("a-desc-in"), "Description is required.");
+    else if (/[\r\n]/.test(desc)) fail("desc-in", $("a-desc-in"), "Description must be a single line.");
+    if (bad) { first.focus(); return; }
+    var payload = { description: desc.trim(), tools: $("a-tools").value.split(",").map(function (s) { return s.trim(); }).filter(Boolean), body: $("a-body-in").value };
+    if (adding) payload.id = id;
+    var keep = adding ? id : ag.editing, ok = false, focusSave = false;
+    var btn = $("a-save"); btn.disabled = true; $("a-form-status").textContent = "Saving\u2026";
+    agBusy(true);
+    var req = adding ? agApi("POST", "/api/agents", payload) : agApi("PUT", "/api/agents/" + encodeURIComponent(ag.editing), payload);
+    req.then(function (r) {
+      ok = true;
+      $("a-form-status").textContent = "";
+      agClose(false); agSaved(keep + " saved.", r); agError("");
+      return agLoad();
+    }).catch(function (e) {
+      if (e.code === "BAD_ID" || e.code === "EXISTS") { agFieldErr("id", e.message); $("a-id").focus(); }
+      else { agFormErr(e.message); focusSave = true; }
+    }).then(function () {
+      $("a-form-status").textContent = "";
+      agBusy(false);
+      if (ok) agRefocus(keep);
+      else { btn.disabled = false; if (focusSave) btn.focus(); }
+    });
+  }
+
+  $("a-new").addEventListener("click", function () { agOpen(null, $("a-new")); });
+  $("a-form").addEventListener("submit", agSave);
+  $("a-cancel").addEventListener("click", function () { agRequestClose($("a-cancel")); });
+  // Esc closes an open confirm first; otherwise it asks before closing a dirty editor (also inside the body textarea).
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape" || state.tab !== "agents") return;
+    if (ag.confirmEl) { e.preventDefault(); agCloseConfirm(true); return; }
+    if (ag.editing !== null && !$("a-form").hidden) { e.preventDefault(); agRequestClose(document.activeElement); }
+  });
+  $("a-desc-in").addEventListener("input", agCount);
+  $("a-plugin-toggle").addEventListener("click", function () {
+    var open = $("a-plugin-toggle").getAttribute("aria-expanded") !== "true";
+    $("a-plugin-toggle").setAttribute("aria-expanded", open ? "true" : "false");
+    $("a-plugin-toggle").textContent = open ? "Hide plugin version" : "Show plugin version";
+    $("a-plugin-body").hidden = !open;
+  });
+
   // WAI-ARIA tabs: roving tabindex, arrow keys, Home/End. Activation follows focus.
-  var TABS = ["overview", "data", "sessions"];
+  var TABS = ["overview", "data", "sessions", "agents"];
   function selectTab(name, focus) {
     state.tab = name;
     TABS.forEach(function (n) {
@@ -670,7 +1047,7 @@
       $("view-" + n).hidden = !on;
     });
     if (focus) $("tab-" + name).focus();
-    if (name === "data") { data.tables = []; loadData(); } else if (name === "sessions") loadSessions(); else refresh();
+    if (name === "data") { data.tables = []; loadData(); } else if (name === "sessions") loadSessions(); else if (name === "agents") agLoad(); else refresh();
   }
   TABS.forEach(function (n, i) {
     $("tab-" + n).addEventListener("click", function () { if (state.tab !== n) selectTab(n, false); });
