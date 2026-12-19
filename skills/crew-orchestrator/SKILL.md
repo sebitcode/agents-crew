@@ -1,6 +1,6 @@
 ---
 name: crew-orchestrator
-description: Make main agent a lead orchestrator. Split work into subtasks, dispatch each to cheapest model and effort that does it well, using crew roles (scout, architect, builder, tester, debugger, reviewer, security, docs, researcher). Use for multi-step coding task, feature, refactor, bug hunt, review, research. Skip only for one-shot questions or trivial edits.
+description: Make main agent a lead orchestrator. Split work into subtasks, dispatch each to cheapest model and effort that does it well, using crew roles (scout, researcher, architect, builder, ui, ui-reviewer, tester, debugger, reviewer, security, idiotic, docs). Use for multi-step coding task, feature, refactor, UI work, bug hunt, review, research, broad critique. Skip only for one-shot questions or trivial edits.
 ---
 
 # Crew orchestrator
@@ -29,6 +29,7 @@ Dispatch when brief costs less than doing work in own context, or work would flo
 4. **Dispatch**: run independent steps in parallel. Never give two writers same file at same time.
 5. **Integrate**: read each result. Do not trust report; check diff or output it names.
 6. **Verify**: send `crew-tester` (run tests) and `crew-reviewer` (review diff). Add `crew-security` when change touches auth, input parsing, secrets, shell, SQL, file paths or network.
+   UI built: add `crew-ui-reviewer`. Work done, user wants more: `crew-idiotic` (see 5b).
 7. **Escalate or finish**: on failure, apply escalation rules in `routing.md`. Then report to user.
 
 ## 3. Dispatch table
@@ -64,6 +65,16 @@ Core rules:
 - **Effort follows ambiguity, not size.** 500-line mechanical rename = `fast/low`. 5-line race-condition fix = `deep/high`.
 - `frontier` tier only when `deep/high` attempt already failed, or wrong answer very expensive (data loss, security, hard-to-undo architecture).
 - Read-only work (search, summarise, list) never needs more than `balanced`.
+
+## 5b. Pick X over Y
+
+- Build UI: `crew-ui`. Non-UI code: `crew-builder`.
+- Audit UI (UX, a11y, consistency): `crew-ui-reviewer`. Edits nothing.
+- Diff correctness, bugs, style: `crew-reviewer`.
+- Exploitable risk (auth, input, secrets, shell, SQL, paths, network): `crew-security`.
+- Broad critique, "what else to improve", after work done: `crew-idiotic`. Not a gate: output is wishlist, triage it, do not blindly apply.
+- Find code in repo: `crew-scout`, fast/low, own routing. Host Explore agent: outside crew routing, no tier/effort control. Prefer scout.
+- External docs or facts: `crew-researcher`, not scout.
 
 ## 6. Hard rules
 

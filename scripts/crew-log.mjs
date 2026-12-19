@@ -10,13 +10,46 @@
 // Set AGENTS_CREW_LOG_DIR to read a log from another folder.
 
 import { existsSync, readFileSync } from "node:fs";
+import { fmtDuration as fmtDur, fmtTokens as fmtTok } from "./lib/format.mjs";
 import { logPath } from "./hooks/lib.mjs";
 
 const args = process.argv.slice(2);
+const USAGE = `Usage: node scripts/crew-log.mjs [options]
+
+Summarises the crew log as Markdown (default: last session).
+
+Options:
+  --sessions <n>   last n sessions (positive integer)
+  --all            every session in the log
+  --session <id>   one session by id
+  --path           print the log file path
+  -h, --help       show this help
+
+Environment:
+  AGENTS_CREW_LOG_DIR  folder with log.jsonl (default ~/.agents-crew)`;
+const fail = (msg) => {
+  console.error(msg);
+  process.exit(1);
+};
+if (args.includes("--help") || args.includes("-h")) {
+  console.log(USAGE);
+  process.exit(0);
+}
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === "--sessions" || args[i] === "--session") i++;
+  else if (args[i] !== "--all" && args[i] !== "--path") fail(`unknown option: ${args[i]}\nuse --help for usage`);
+}
 const opt = (name) => {
   const i = args.indexOf(name);
   return i === -1 ? undefined : (args[i + 1] ?? true);
 };
+
+let sessionCount = 1;
+if (args.includes("--sessions")) {
+  const raw = opt("--sessions");
+  sessionCount = /^\d+$/.test(String(raw)) ? Number(raw) : 0;
+  if (sessionCount < 1) fail("invalid --sessions (positive integer)");
+}
 
 const file = logPath();
 if (args.includes("--path")) {
@@ -52,16 +85,13 @@ for (const e of events) {
 let chosen;
 if (opt("--session")) chosen = [String(opt("--session"))].filter((id) => bySession.has(id));
 else if (args.includes("--all")) chosen = order;
-else chosen = order.slice(-Math.max(1, Number(opt("--sessions")) || 1));
+else chosen = order.slice(-sessionCount);
 
 if (!chosen.length) {
   console.log("No matching session in the log.");
   process.exit(0);
 }
 
-const fmtDur = (ms) =>
-  ms == null ? "–" : ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`;
-const fmtTok = (n) => (n ? (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)) : "–");
 const time = (ts) => (ts ? new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "");
 const cell = (s) => String(s ?? "–").replace(/\|/g, "\\|");
 

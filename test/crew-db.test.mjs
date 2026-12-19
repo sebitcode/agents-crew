@@ -201,6 +201,21 @@ test("crew-db", async (t) => {
     assert.equal(daily.reduce((n, r) => n + r.dispatches, 0), 5);
   });
 
+  await t.test("daily honours since, defaults to 30 days, caps at 366", async () => {
+    const dd = await mk();
+    const DAY = 86_400_000;
+    const ev = (age, id) => ({ ts: ago(age), event: "dispatch", session_id: "DD", cwd: "/r/dd", tool_use_id: id, role: "crew-scout", model: "haiku", effort: "low", task: id });
+    writeFileSync(dd.log, [ev(10 * MIN, "n"), ev(3 * DAY, "d3"), ev(10 * DAY, "d10"), ev(40 * DAY, "d40"), ev(400 * DAY, "d400")].map(line).join(""));
+    db.ingest(dd.d, dd.log);
+    const total = (rows) => rows.reduce((n, r) => n + r.dispatches, 0);
+    assert.equal(total(db.daily(dd.d)), 3); // no since: last 30 days
+    assert.equal(total(db.daily(dd.d, { since: ago(24 * 3600_000) })), 1); // 24h
+    assert.equal(total(db.daily(dd.d, { since: ago(7 * DAY) })), 2); // 7 days
+    assert.equal(total(db.daily(dd.d, { since: ago(100 * DAY) })), 4);
+    assert.equal(total(db.daily(dd.d, { since: ago(1000 * DAY) })), 4); // capped at 366 days
+    assert.equal(total(db.daily(dd.d, { since: ago(7 * DAY), repo: "/r/none" })), 0);
+  });
+
   await t.test("two processes ingest at once without 'database is locked'", async () => {
     const dir = tempDir("crew-db-conc-");
     dirs.push(dir);

@@ -139,6 +139,21 @@ test("dashboard server", async (t) => {
     assert.equal(r.status, 200);
   });
 
+  await t.test("daily takes since and repo", async () => {
+    const day = async (q) => (await (await fetch(base + "/api/daily" + q)).json()).reduce((n, r) => n + r.dispatches, 0);
+    assert.equal(await day(""), 1);
+    assert.equal(await day("?since=" + encodeURIComponent(new Date(Date.now() - 3600_000).toISOString())), 1);
+    assert.equal(await day("?since=" + encodeURIComponent(new Date(Date.now() - 60_000).toISOString())), 0);
+    assert.equal(await day("?repo=" + encodeURIComponent("/r/other")), 0);
+    assert.equal((await fetch(base + "/api/daily?since=nope")).status, 400);
+  });
+
+  await t.test("sessions carry first_task", async () => {
+    const s = await (await fetch(base + "/api/sessions")).json();
+    assert.equal(s.length, 1);
+    assert.equal(s[0].first_task, "x");
+  });
+
   await t.test("valid query params 200", async () => {
     const r = await fetch(`${base}/api/dispatches?since=2020-01-01&limit=5&repo=x&role=y&session=z`);
     assert.equal(r.status, 200);

@@ -304,7 +304,10 @@ OpenCode has no manifest for file-based components. The installer copies
 4. Every manifest and `package.json` still list the right components, and
    versions match.
 5. The README component list and compatibility table are still true.
-6. `pnpm validate` exits with 0 errors. Fix warnings unless you have a reason
+6. Role docs match `agents/`: every agent is in the README roles table and in
+   `routing.md`; role counts in docs and manifests equal the agent count; role
+   names in manifest descriptions exist. `pnpm validate` checks this.
+7. `pnpm validate` exits with 0 errors. Fix warnings unless you have a reason
    to keep them.
 
 ## Checks

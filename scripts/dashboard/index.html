@@ -80,6 +80,7 @@ tr.sel td{background:var(--raised)}
 .sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
 details{margin-top:12px}
 summary{cursor:pointer;color:var(--accent);min-height:24px}
+.more{margin:12px 0 0}
 .state{padding:24px 8px;text-align:center;color:var(--muted)}
 .banner{border:1px solid var(--blocked);color:var(--fg);background:var(--panel);border-radius:var(--r);padding:12px 14px;margin-bottom:var(--gap)}
 .banner strong{color:var(--blocked)}
@@ -99,7 +100,7 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
     </div>
     <div class="head-actions">
       <button type="button" class="primary" id="refresh">Refresh</button>
-      <label><input type="checkbox" id="auto"> Auto-refresh (15s)</label>
+      <label><input type="checkbox" id="auto" checked> Auto-refresh (15s)</label>
     </div>
   </header>
 
@@ -133,7 +134,7 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
     </section>
 
     <section class="panel" aria-labelledby="h-daily">
-      <h2 id="h-daily">Daily activity (last 30 days, local time)</h2>
+      <h2 id="h-daily">Daily activity (last 7 days, local time)</h2>
       <div class="legend">
         <span><span class="sw" style="background:var(--accent)"></span>Dispatches</span>
         <span><span class="sw" style="background:var(--tokens)"></span>Tokens</span>
@@ -158,7 +159,8 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
 
     <section class="panel" aria-labelledby="h-sessions">
       <h2 id="h-sessions">Sessions (newest first)</h2>
-      <div class="scroll" tabindex="0" role="region" aria-label="Sessions table"><table id="session-table"></table></div>
+      <div class="scroll" tabindex="0" role="region" aria-label="Sessions table" id="session-scroll"><table id="session-table"></table></div>
+      <p class="more"><button type="button" id="more" hidden>Show more (+50)</button></p>
     </section>
 
     <section class="panel" aria-labelledby="h-detail" id="detail" hidden>

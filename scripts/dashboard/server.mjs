@@ -24,11 +24,18 @@ let lastIngestFailed = false;
 const DEFAULT_PORT = 4319;
 const WATCHDOG_MS = 15000;
 
+// sessions() plus first_task: the task of each session's earliest dispatch (whole session, not the filter).
+function sessionsWithTask(db, opts) {
+  const rows = sessions(db, opts);
+  const q = db.prepare("SELECT task FROM dispatch WHERE session_id = ? ORDER BY ts ASC, rowid ASC LIMIT 1");
+  return rows.map((r) => ({ ...r, first_task: q.get(r.id)?.task ?? null }));
+}
+
 const ROUTES = {
   "/api/summary": summary,
   "/api/roles": byRole,
   "/api/models": byModel,
-  "/api/sessions": sessions,
+  "/api/sessions": sessionsWithTask,
   "/api/dispatches": dispatches,
   "/api/repos": repos,
   "/api/daily": daily,

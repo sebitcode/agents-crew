@@ -5,9 +5,35 @@
 //
 // DB: <log dir>/crew.db (AGENTS_CREW_LOG_DIR moves it). Needs Node 22.13+.
 
+import { fmtDuration as fmtDur, fmtTokens as fmtTok } from "./lib/format.mjs";
 import { byModel, byRole, ingest, normalizeSince, openDb, summary } from "./lib/crew-db.mjs";
 
 const args = process.argv.slice(2);
+const USAGE = `Usage: node scripts/crew-stats.mjs [options]
+
+Indexes the crew log into SQLite and prints Markdown stats.
+
+Options:
+  --since <date>  only runs since ISO date (2026-12-01 or 2026-12-01T10:00:00Z)
+  --repo <path>   only runs for this repo
+  --json          print JSON instead of Markdown
+  -h, --help      show this help
+
+Environment:
+  AGENTS_CREW_LOG_DIR  folder with log.jsonl and crew.db (default ~/.agents-crew)
+
+Needs Node 22.13+ (node:sqlite).`;
+if (args.includes("--help") || args.includes("-h")) {
+  console.log(USAGE);
+  process.exit(0);
+}
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === "--since" || args[i] === "--repo") i++;
+  else if (args[i] !== "--json") {
+    console.error(`unknown option: ${args[i]}\nuse --help for usage`);
+    process.exit(1);
+  }
+}
 const opt = (name) => {
   const i = args.indexOf(name);
   const v = i === -1 ? undefined : args[i + 1];
@@ -19,11 +45,11 @@ const fail = (msg) => {
 };
 const opts = { since: opt("--since"), repo: opt("--repo") };
 if (args.includes("--since")) {
-  if (opts.since === undefined) fail("invalid --since");
+  if (opts.since === undefined) fail("invalid --since (use ISO date, e.g. 2026-12-01 or 2026-12-01T10:00:00Z)");
   try {
     opts.since = normalizeSince(opts.since);
   } catch {
-    fail("invalid --since");
+    fail("invalid --since (use ISO date, e.g. 2026-12-01 or 2026-12-01T10:00:00Z)");
   }
 }
 if (args.includes("--repo") && opts.repo === undefined) fail("invalid --repo");
@@ -51,9 +77,6 @@ if (args.includes("--json")) {
   process.exit(0);
 }
 
-const fmtDur = (ms) =>
-  ms == null ? "–" : ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`;
-const fmtTok = (n) => (n ? (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)) : "–");
 const cell = (s) => String(s ?? "–").replace(/\|/g, "\\|");
 const s = data.summary;
 

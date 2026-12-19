@@ -213,6 +213,64 @@ if (has("commands")) {
   }
 }
 
+// ---------- role docs vs agents/ ----------
+
+if (has("agents")) {
+  const roleIds = readdirSync(join(ROOT, "agents")).filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3));
+  const shortOf = (id) => id.replace(/^crew-/, "");
+  const shorts = new Set(roleIds.map(shortOf));
+  const readText = (p) => (has(p) ? readFileSync(join(ROOT, p), "utf8") : null);
+
+  // Every agent in the README roles table and in routing.md default routes.
+  const readme = readText("README.md");
+  if (readme) {
+    for (const id of roleIds) {
+      if (!new RegExp(`^\\|\\s*\`${id}\`\\s*\\|`, "m").test(readme)) err(`README.md: role "${id}" missing from the Roles table`);
+    }
+  }
+  const routing = readText("skills/crew-orchestrator/references/routing.md");
+  if (routing) {
+    for (const id of roleIds) {
+      if (!new RegExp(`^\\|\\s*\`${id}\`\\s*\\|`, "m").test(routing)) err(`skills/crew-orchestrator/references/routing.md: role "${id}" has no default route row`);
+    }
+  }
+
+  // Role counts ("nine roles", "12 crew roles") must equal the agent count.
+  const WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"];
+  const countRe = new RegExp(`\\b(\\d+|${WORDS.slice(1).join("|")})\\s+(?:crew\\s+)?roles\\b`, "gi");
+  const countFiles = [
+    "README.md", "skills/crew-orchestrator/SKILL.md", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json",
+    ".codex-plugin/plugin.json", ".agents/plugins/marketplace.json",
+  ];
+  for (const p of countFiles) {
+    const text = readText(p);
+    if (!text) continue;
+    for (const m of text.matchAll(countRe)) {
+      const n = /^\d+$/.test(m[1]) ? Number(m[1]) : WORDS.indexOf(m[1].toLowerCase());
+      if (n !== roleIds.length) err(`${p}: says "${m[0]}" but agents/ has ${roleIds.length} roles`);
+    }
+  }
+
+  // Role names listed in manifest descriptions must exist.
+  const descs = [];
+  for (const [p, m] of [[".claude-plugin/plugin.json", claudeManifest], [".codex-plugin/plugin.json", codexManifest]]) {
+    if (!m) continue;
+    descs.push([p, m.description], [p, m.interface?.shortDescription], [p, m.interface?.longDescription]);
+  }
+  for (const e of claudeMarket?.plugins ?? []) descs.push([".claude-plugin/marketplace.json", e.description]);
+  for (const [p, d] of descs) {
+    if (!d) continue;
+    for (const m of d.matchAll(/\bcrew-[a-z0-9]+(?:-[a-z0-9]+)*/g)) {
+      if (!roleIds.includes(m[0])) err(`${p}: description names unknown role "${m[0]}"`);
+    }
+    for (const m of d.matchAll(/\broles?\s*(?::|\()\s*([a-z-]+(?:\s*,\s*(?:and\s+)?[a-z-]+)+)/gi)) {
+      for (const name of m[1].split(/\s*,\s*(?:and\s+)?/)) {
+        if (!shorts.has(name.toLowerCase())) err(`${p}: description lists unknown role "${name}"`);
+      }
+    }
+  }
+}
+
 // ---------- hooks ----------
 
 let needsNode = false;

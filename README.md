@@ -54,14 +54,23 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
   model mapping. Loaded on every platform.
 - `skills/ui-styles/` — catalogue of popular UI styles and design-system
   tokens with CSS recipes; `crew-ui` loads it. Loaded on every platform.
-- `agents/crew-*.md` — the twelve roles (Claude Code; converted for OpenCode).
+- `agents/crew-*.md` — one file per role (Claude Code; converted for OpenCode).
 - `commands/` — `crew` (run a task with the crew), `crew-plan` (show the
   dispatch plan only), `crew-roles` (list roles), `crew-log` (what the crew did).
 - `scripts/crew-log.mjs` — summarises the activity log.
+- `scripts/crew-stats.mjs` — stats CLI (tables by role and model) over the SQLite index.
+- `scripts/lib/` — shared code, including `crew-db.mjs` (SQLite index of the log).
+- `scripts/dashboard/` — local dashboard server, UI and auto start/stop lifecycle.
 - `hooks/hooks.json` — optional hooks that make the lead orchestrate by default
   (Claude Code, Codex).
+- `scripts/hooks/` — hook scripts; `session-end.mjs` releases the dashboard lease,
+  `subagent-start.mjs` tells crew roles which tools to use.
 - `.claude-plugin/`, `.codex-plugin/`, `.agents/plugins/` — manifests and marketplaces.
 - `scripts/install-opencode.mjs` — installer for OpenCode.
+- `scripts/validate.mjs` — `pnpm validate`: checks manifests, versions and docs against `agents/`.
+- `test/` — `node:test` suites (`pnpm test`).
+- `.github/workflows/ci.yml` — CI matrix on Ubuntu and Windows.
+- `CHANGELOG.md` — release notes.
 
 ## Compatibility
 

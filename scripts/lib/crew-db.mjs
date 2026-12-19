@@ -402,11 +402,23 @@ export function repos(db, opts = {}) {
   );
 }
 
+const localDay = (d) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
 export function daily(db, opts = {}) {
-  // Days are LOCAL (date(ts,'localtime')) and so is the 30-day window.
+  // Days are LOCAL (date(ts,'localtime')). The window runs from opts.since (default: 30 days
+  // back) to now, and never reaches back more than 366 days.
   const w = where(opts, "ts", "repo");
-  const win = "date(ts,'localtime') >= date('now','localtime','-30 days')";
-  w.sql = w.sql ? `${w.sql} AND ${win}` : `WHERE ${win}`;
+  const now = new Date();
+  const since = normalizeSince(opts.since);
+  const cap = new Date(now);
+  cap.setDate(cap.getDate() - 366);
+  let from = new Date(now);
+  if (since) from = new Date(since);
+  else from.setDate(from.getDate() - 30);
+  if (from < cap) from = cap;
+  w.sql = `${w.sql ? w.sql + " AND" : "WHERE"} date(ts,'localtime') >= ?`;
+  w.params.push(localDay(from));
   return plain(
     db
       .prepare(

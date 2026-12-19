@@ -1,7 +1,9 @@
 "use strict";
 (function () {
   var $ = function (id) { return document.getElementById(id); };
-  var state = { session: null, timer: null, running: false, pending: false, seq: 0, ingestError: false };
+  var state = { session: null, timer: null, running: false, pending: false, seq: 0, ingestError: false, limit: 50 };
+  var STEP = 50, MAX_LIMIT = 1000;
+  var RANGE = { "24h": "last 24h", "7d": "last 7 days", "30d": "last 30 days", all: "all time (max 1 year)" };
 
   // All data is untrusted: build nodes with createElement/textContent only.
   function el(tag, attrs) {
@@ -35,18 +37,40 @@
     var s = Math.round(Number(ms) / 1000);
     if (s < 60) return s + "s";
     var m = Math.floor(s / 60);
-    if (m < 60) return m + "m " + String(s % 60).padStart(2, "0") + "s";
-    return Math.floor(m / 60) + "h " + String(m % 60).padStart(2, "0") + "m";
+    if (m < 60) return m + "m" + String(s % 60).padStart(2, "0") + "s";
+    return Math.floor(m / 60) + "h" + String(m % 60).padStart(2, "0") + "m";
   }
   function fmtTime(iso) {
     if (!iso) return "–";
     var d = new Date(iso);
     return isNaN(d) ? String(iso) : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   }
-  function repoName(r) {
+  function repoName(r, names) {
     if (!r) return "(unknown)";
     var parts = String(r).split(/[\\/]/).filter(Boolean);
-    return parts.length ? parts[parts.length - 1] : String(r);
+    if (!parts.length) return String(r);
+    var base = parts[parts.length - 1];
+    // Two different repos with the same basename: show parent/base.
+    if (names && names[base] > 1 && parts.length > 1) return parts[parts.length - 2] + "/" + base;
+    return base;
+  }
+  // Count distinct full paths per basename.
+  function baseCounts(paths) {
+    var seen = {}, counts = {};
+    paths.forEach(function (r) {
+      if (!r || seen[r]) return;
+      seen[r] = true;
+      var parts = String(r).split(/[\\/]/).filter(Boolean);
+      var b = parts.length ? parts[parts.length - 1] : String(r);
+      counts[b] = (counts[b] || 0) + 1;
+    });
+    return counts;
+  }
+  function trunc(t, n) { t = String(t); return t.length > n ? t.slice(0, n - 1) + "…" : t; }
+  function rangeLabel() { return RANGE[$("since").value] || RANGE["7d"]; }
+  // Daily chart: "all" is capped at 366 days (server-side cap); other ranges send their own since.
+  function dailySince(sn) {
+    return sn.since || new Date(Date.now() - 366 * 864e5).toISOString();
   }
 
   function sinceValue() {
@@ -137,7 +161,8 @@
   function renderDaily(rows) {
     var box = $("charts"), t = $("daily-table");
     clear(box); clear(t);
-    if (!rows.length) { box.appendChild(el("p", { class: "state", text: "No daily data in the last 30 days." })); return; }
+    $("h-daily").textContent = "Daily activity (" + rangeLabel() + ", local time)";
+    if (!rows.length) { box.appendChild(el("p", { class: "state", text: "No daily data in the " + rangeLabel() + "." })); return; }
     box.appendChild(barChart(rows, "dispatches", "bar-d", "Dispatches", fmtNum));
     box.appendChild(barChart(rows, "tokens", "bar-t", "Tokens", fmtTokens));
     head(t, [["Day"], ["Dispatches", "num"], ["Tokens", "num"]]);
@@ -176,23 +201,34 @@
 
   function renderSessions(rows) {
     var t = $("session-table"); clear(t);
+    updateMore(rows.length);
     if (!rows.length) { t.appendChild(el("caption", { text: "No sessions in this range." })); return; }
-    head(t, [["Session"], ["Repo"], ["Started"], ["Dispatches", "num"], ["Tokens", "num"]]);
+    head(t, [["Session"], ["Repo"], ["Dispatches", "num"], ["Tokens", "num"]]);
+    var names = baseCounts(rows.map(function (r) { return r.repo; }));
     var tb = el("tbody");
     rows.forEach(function (r) {
       var btn = el("button", { type: "button", class: "link", "aria-controls": "detail",
-        "aria-pressed": r.id === state.session ? "true" : "false",
-        "aria-label": "Show dispatches of session " + r.id, text: String(r.id).slice(0, 8) });
+        "aria-pressed": r.id === state.session ? "true" : "false", title: "Session " + r.id,
+        "aria-label": "Show dispatches of session started " + fmtTime(r.started) + (r.first_task ? ": " + trunc(r.first_task, 60) : "") + " (" + r.id + ")",
+        text: fmtTime(r.started) });
       btn.addEventListener("click", function () {
         state.session = r.id; renderSessionsSelection();
         loadDetail(snap()).catch(function (e) { showError(e && e.message ? e.message : "Unknown error"); });
       });
-      var tr = el("tr", r.id === state.session ? { class: "sel", "data-id": r.id } : { "data-id": r.id }, el("td", null, btn),
-        cell(repoName(r.repo)), cell(fmtTime(r.started)), cell(fmtNum(r.dispatches), "num"), cell(fmtTokens(r.tokens), "num"));
+      var first = el("td", null, btn);
+      if (r.first_task) first.appendChild(el("span", { class: "sub", title: r.first_task, text: trunc(r.first_task, 80) }));
+      var tr = el("tr", r.id === state.session ? { class: "sel", "data-id": r.id } : { "data-id": r.id }, first,
+        cell(repoName(r.repo, names)), cell(fmtNum(r.dispatches), "num"), cell(fmtTokens(r.tokens), "num"));
       tr.cells[1].title = r.repo || "";
       tb.appendChild(tr);
     });
     t.appendChild(tb);
+  }
+  // "Show more" raises the sessions limit by STEP, up to MAX_LIMIT.
+  function updateMore(count) {
+    var b = $("more"), more = count >= state.limit && state.limit < MAX_LIMIT;
+    if (!more && !b.hidden && document.activeElement === b) $("session-scroll").focus();
+    b.hidden = !more;
   }
   function renderSessionsSelection() {
     var rows = $("session-table").querySelectorAll("tbody tr");
@@ -240,11 +276,11 @@
     return fetch("/api/repos" + (q ? "?" + q : "")).then(function (r) { return r.ok ? r.json() : []; }).then(function (rows) {
       clear(sel);
       sel.appendChild(el("option", { value: "", text: "All repos" }));
-      var found = false;
+      var found = false, names = baseCounts(rows.map(function (r) { return r.repo; }));
       rows.forEach(function (r) {
         if (!r.repo) return;
         if (r.repo === cur) found = true;
-        sel.appendChild(el("option", { value: r.repo, text: repoName(r.repo) + " (" + r.dispatches + ")", title: r.repo }));
+        sel.appendChild(el("option", { value: r.repo, text: repoName(r.repo, names) + " (" + r.dispatches + ")", title: r.repo }));
       });
       if (cur && !found) sel.appendChild(el("option", { value: cur, text: repoName(cur) }));
       sel.value = cur;
@@ -261,8 +297,8 @@
     var seq = ++state.seq, sn = snap();
     state.ingestError = false;
     return loadRepos(sn).then(function () {
-      return Promise.all([get("/api/summary", null, sn), get("/api/daily", null, sn), get("/api/roles", null, sn),
-        get("/api/models", null, sn), get("/api/sessions", { limit: 50 }, sn)]);
+      return Promise.all([get("/api/summary", null, sn), get("/api/daily", { since: dailySince(sn) }, sn), get("/api/roles", null, sn),
+        get("/api/models", null, sn), get("/api/sessions", { limit: state.limit }, sn)]);
     }).then(function (r) {
       if (seq !== state.seq) return;
       showError("");
@@ -299,7 +335,10 @@
 
   $("refresh").addEventListener("click", refresh);
   $("auto").addEventListener("change", function (e) { setAuto(e.target.checked); });
-  $("repo").addEventListener("change", function () { state.session = null; refresh(); });
-  $("since").addEventListener("change", function () { state.session = null; refresh(); });
+  $("repo").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
+  $("since").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
+  $("more").addEventListener("click", function () { state.limit = Math.min(MAX_LIMIT, state.limit + STEP); refresh(); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && state.timer) refresh(); });
+  setAuto($("auto").checked);
   refresh();
 })();

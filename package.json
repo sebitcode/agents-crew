@@ -1,6 +1,6 @@
 {
   "name": "agents-crew",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "description": "Makes the main agent a lead orchestrator that routes each subtask to the right crew role, model tier and reasoning effort.",
   "license": "MIT",
   "private": true,
@@ -20,8 +20,8 @@
     "crew:log": "node scripts/crew-log.mjs",
     "crew:stats": "node scripts/crew-stats.mjs",
     "crew:ui": "node scripts/dashboard/server.mjs",
-    "test": "node --test test/lib.test.mjs test/hooks.test.mjs test/crew-db.test.mjs test/dashboard.test.mjs test/lifecycle.test.mjs",
-    "test:fast": "node --test test/lib.test.mjs test/hooks.test.mjs test/crew-db.test.mjs test/dashboard.test.mjs",
+    "test": "node --test test/lib.test.mjs test/hooks.test.mjs test/crew-db.test.mjs test/dashboard.test.mjs test/cli.test.mjs test/lifecycle.test.mjs",
+    "test:fast": "node --test test/lib.test.mjs test/hooks.test.mjs test/crew-db.test.mjs test/dashboard.test.mjs test/cli.test.mjs",
     "test:lifecycle": "node --test test/lifecycle.test.mjs"
   },
   "homepage": "https://github.com/sebitcode/agents-crew",
