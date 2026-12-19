@@ -462,4 +462,67 @@ test("dashboard server", async (t) => {
     assert.equal(j.entries[0].truncated, true);
     assert.equal(j.entries[0].text.length, 20 * 1024);
   });
+
+  await t.test("images: listed without data, served by ref with safe headers; kinds= filters", async () => {
+    const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==", "base64");
+    const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]);
+    const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+    const img = (type, buf) => ({ type: "image", source: { type: "base64", media_type: type, data: buf.toString("base64") } });
+    const rows = [
+      { type: "user", timestamp: "2026-12-07T10:00:00Z", message: { role: "user", content: [{ type: "text", text: "look at this" }, img("image/png", PNG)] } },
+      { type: "assistant", timestamp: "2026-12-07T10:00:01Z", message: { role: "assistant", content: [{ type: "tool_use", id: "t9", name: "Read", input: {} }] } },
+      { type: "user", timestamp: "2026-12-07T10:00:02Z", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t9", content: [{ type: "text", text: "shot" }, img("image/jpeg", JPG)] }] } },
+      { type: "user", timestamp: "2026-12-07T10:00:03Z", message: { role: "user", content: [img("image/svg+xml", SVG)] } },
+      { type: "user", timestamp: "2026-12-07T10:00:04Z", isMeta: true, message: { role: "user", content: "injected" } },
+      { type: "user", timestamp: "2026-12-07T10:00:05Z", message: { role: "user", content: "<system-reminder>x</system-reminder>" } },
+    ];
+    const p = join(projDir, "img.jsonl");
+    writeFileSync(p, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    bk.runBackup({ settings, current: { path: p, id: "sess-img" } });
+    assert.equal((await (await fetch(base + "/api/backups?q=look")).json()).items[0].images, 3);
+    const j = await (await fetch(base + "/api/backup?id=sess-img")).json();
+    const ims = j.entries.filter((e) => e.kind === "image");
+    assert.deepEqual(ims.map((e) => [e.i, e.role, e.media_type, e.ref, e.bytes]), [
+      [0, "user", "image/png", "0.1", PNG.length],
+      [2, "tool", "image/jpeg", "2.0.1", JPG.length],
+      [3, "user", "image/svg+xml", "3.0", SVG.length],
+    ]);
+    assert.equal(JSON.stringify(j).includes(PNG.toString("base64")), false, "no base64 in /api/backup");
+    assert.equal(j.entries.find((e) => e.text === "injected").meta, true);
+    assert.equal(j.entries.find((e) => e.text?.startsWith("<system-reminder>")).meta, true);
+    assert.equal(j.entries.find((e) => e.text === "look at this").meta, undefined);
+    assert.deepEqual(j.counts, { user: 1, assistant: 0, thinking: 0, tool_use: 1, tool_result: 1, images: 3, system: 2 });
+
+    const get = (ref, id = "sess-img") => fetch(base + "/api/backup/image?id=" + id + "&ref=" + ref);
+    for (const [ref, type, buf, ext] of [["0.1", "image/png", PNG, "png"], ["2.0.1", "image/jpeg", JPG, "jpg"]]) {
+      const r = await get(ref);
+      assert.equal(r.status, 200, ref);
+      assert.equal(r.headers.get("content-type"), type);
+      assert.equal(r.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(r.headers.get("content-disposition"), `inline; filename="sess-img-${ref}.${ext}"`);
+      assert.equal(r.headers.get("cache-control"), "private, max-age=3600");
+      assert.ok(Buffer.from(await r.arrayBuffer()).equals(buf), ref);
+    }
+    assert.equal((await get("3.0")).status, 415, "svg is never served");
+    for (const bad of ["x", "1", "1.2.3.4", "../1.0", "0.1%00", "12345678.0", "1.12345"]) assert.equal((await get(bad)).status, 400, bad);
+    assert.equal((await get("0.5")).status, 404);
+    assert.equal((await get("0.0")).status, 404, "a text block is not an image");
+    assert.equal((await get("99.0")).status, 404);
+    assert.equal((await get("0.1", "nope")).status, 404);
+    assert.equal((await fetch(base + "/api/backup/image?ref=0.1")).status, 400);
+    assert.equal((await raw("/api/backup/image?id=sess-img&ref=0.1", { host: "evil.example" })).status, 403);
+    assert.equal((await raw("/api/backup/image?id=sess-img&ref=0.1", { headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403);
+
+    const only = await (await fetch(base + "/api/backup?id=sess-img&kinds=images")).json();
+    assert.equal(only.total, 3);
+    assert.equal(only.all, j.total);
+    assert.ok(only.entries.every((e) => e.kind === "image"));
+    const page2 = await (await fetch(base + "/api/backup?id=sess-img&kinds=user,images&offset=2&limit=5")).json();
+    assert.equal(page2.total, 4);
+    assert.equal(page2.entries.length, 2);
+    const sys = await (await fetch(base + "/api/backup?id=sess-img&kinds=system")).json();
+    assert.deepEqual(sys.entries.map((e) => e.text), ["injected", "<system-reminder>x</system-reminder>"]);
+    for (const bad of ["bogus", "user,nope", "user,,", "USER"]) assert.equal((await fetch(base + "/api/backup?id=sess-img&kinds=" + bad)).status, 400, bad);
+    assert.equal((await fetch(base + "/api/backup?id=sess-img&kinds=")).status, 200);
+  });
 });

@@ -92,7 +92,7 @@ describe("backup library", () => {
     assert.equal(id, "______evil_id");
     assert.equal(e.title.length, 48);
     assert.ok(e.title.endsWith("…"));
-    assert.equal(e.title_v, 3);
+    assert.equal(e.title_v, 4);
     assert.ok(existsSync(join(logDir, "backups", "2026-12", `${id}.jsonl.br`)));
     assert.equal(bk.safeId("a".repeat(150)).length, 100);
     assert.equal(bk.safeId(""), null);
@@ -146,7 +146,7 @@ describe("backup library", () => {
     assert.equal(titled("t9", ["/caveman:ultracave", "hola"]).title, "/caveman:ultracave · hola");
   });
 
-  test("an index entry without title_v 3 is retitled from its backup, source not needed", () => {
+  test("an index entry without title_v 4 is retitled from its backup, source not needed", () => {
     const p = join(projDir, "old.jsonl");
     writeFileSync(p, [JSON.stringify({ type: "user", timestamp: "2026-12-01T10:00:00.000Z", message: { content: "alpha" } }), JSON.stringify({ type: "user", timestamp: "2026-12-01T10:00:01.000Z", message: { content: "beta" } })].join("\n") + "\n");
     bk.runBackup({ settings: SETTINGS, current: { path: p, id: "old" } });
@@ -160,7 +160,7 @@ describe("backup library", () => {
     assert.equal(r.retitled, 1);
     const e = bk.readIndex().get("old");
     assert.equal(e.title, "alpha · beta");
-    assert.equal(e.title_v, 3);
+    assert.equal(e.title_v, 4);
     assert.equal(bk.runBackup({ settings: SETTINGS }).retitled, 0);
   });
 

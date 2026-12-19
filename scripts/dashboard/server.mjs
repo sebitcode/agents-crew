@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as crewDb from "../lib/crew-db.mjs";
 import { loadConfig } from "../hooks/lib.mjs";
-import { ID_RE, MAX_RAW_VIEW_BYTES, listBackups, normalizeEntries, readBackup } from "../lib/backup.mjs";
+import { CATEGORIES, ID_RE, IMAGE_REF_RE, MAX_RAW_VIEW_BYTES, entryCategory, extractImage, listBackups, normalizeEntries, readBackup, readIndex } from "../lib/backup.mjs";
 import { dashboardDir, liveLeaseCount, portBusyPath, serverInfoPath } from "./lifecycle.mjs";
 
 const { byModel, byRole, chains, daily, dispatches, ingest, listTables, openDb, repos, sessions, summary, tableCsv, tablePage } = crewDb;
@@ -66,7 +66,7 @@ const ROUTES = {
 
 const DATA_ROUTES = new Set(["/api/tables", "/api/table", "/api/table.csv"]);
 // Session backups (brotli transcripts). They live in files, not in the database, so no db is needed.
-const BACKUP_ROUTES = new Set(["/api/backups", "/api/backup", "/api/backup.jsonl"]);
+const BACKUP_ROUTES = new Set(["/api/backups", "/api/backup", "/api/backup.jsonl", "/api/backup/image"]);
 
 const SECURITY_HEADERS = {
   "Content-Security-Policy":
@@ -120,7 +120,8 @@ function parseQuery(params) {
 // maxRawBytes: largest backup the reader will inflate (default 50 MB); tests lower it.
 export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES } = {}) {
   let currentDb = db ?? null;
-  let viewCache = null; // last parsed backup: { key, entries, entry }
+  let viewCache = null; // last parsed backup: { key, entries, counts, entry }
+  let rawCache = null; // last inflated backup, for images: { key, raw }
   const server = createServer((req, res) => {
     try {
       handle(req, res);
@@ -195,6 +196,20 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES } =
       }
       const id = p.get("id") ?? "";
       if (!ID_RE.test(id)) throw new RangeError("id must be 1-100 characters of A-Z a-z 0-9 _ -");
+      if (url.pathname === "/api/backup/image") {
+        const ref = p.get("ref") ?? "";
+        if (!IMAGE_REF_RE.test(ref)) throw new RangeError("ref must look like 12.0 or 12.0.1");
+        const ie = readIndex().get(id);
+        if (!ie) return fail(res, 404, "backup not found");
+        const ikey = `${id}:${ie.bytes_br}:${ie.source_mtime}`;
+        if (rawCache?.key !== ikey) rawCache = { key: ikey, raw: readBackup(id, { maxBytes: maxRawBytes }).raw };
+        const img = extractImage(rawCache.raw, ref);
+        return send(res, 200, img.media_type, img.data, {
+          "X-Content-Type-Options": "nosniff",
+          "Content-Disposition": `inline; filename="${id}-${ref}.${img.ext}"`,
+          "Cache-Control": "private, max-age=3600",
+        });
+      }
       const jsonl = url.pathname === "/api/backup.jsonl";
       const limit = jsonl ? 1 : num("limit", 200, 1, 1000);
       const offset = jsonl ? 0 : num("offset", 0, 0, 999_999_999);
@@ -203,13 +218,28 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES } =
         return send(res, 200, "application/x-ndjson; charset=utf-8", raw, { "Content-Disposition": `attachment; filename="${id}.jsonl"` });
       }
       const key = `${id}:${entry.bytes_br}:${entry.source_mtime}`;
-      if (viewCache?.key !== key) viewCache = { key, entries: normalizeEntries(raw.toString("utf8")), entry };
-      const { entries } = viewCache;
+      if (viewCache?.key !== key) {
+        const all = normalizeEntries(raw.toString("utf8"));
+        const counts = Object.fromEntries(CATEGORIES.map((c) => [c, 0]));
+        for (const e of all) counts[entryCategory(e)]++;
+        viewCache = { key, entries: all, counts, entry };
+      }
+      // kinds=user,tool_use: only these categories; offset, limit and total then refer to the filtered list.
+      // counts always covers every entry, so the reader can label its chips.
+      let entries = viewCache.entries;
+      const kinds = p.get("kinds");
+      if (kinds !== null && kinds !== "") {
+        const want = kinds.split(",");
+        if (want.length > CATEGORIES.length || want.some((k) => !CATEGORIES.includes(k))) throw new RangeError("kinds must be a comma list of: " + CATEGORIES.join(", "));
+        entries = entries.filter((e) => want.includes(entryCategory(e)));
+      }
       const { file, source, ...meta } = entry;
-      return sendJson(res, 200, { ...meta, total: entries.length, offset, limit, entries: entries.slice(offset, offset + limit) });
+      return sendJson(res, 200, { ...meta, total: entries.length, all: viewCache.entries.length, counts: viewCache.counts, offset, limit, entries: entries.slice(offset, offset + limit) });
     } catch (e) {
       if (e instanceof RangeError) return fail(res, 400, e.message);
       if (e?.code === "ENOENT") return fail(res, 404, "backup not found");
+      if (e?.code === "EINVAL") return fail(res, 400, e.message);
+      if (e?.code === "EMEDIA") return fail(res, 415, e.message);
       if (e?.code === "E2BIG") return fail(res, 413, "backup too large to open here; use crew-backup show --raw");
       console.error("backup failed: " + (e?.message ?? String(e)));
       return fail(res, 500, "backup failed");

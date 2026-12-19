@@ -3,7 +3,7 @@
 //
 //   <logDir>/backups/<YYYY-MM>/<session_id>.jsonl.br   one file per session
 //   <logDir>/backups/index.json                        { [session_id]: { file, source, source_mtime, bytes_raw,
-//                                                         bytes_br, first_ts, last_ts, cwd, title, title_v, messages } }
+//                                                         bytes_br, first_ts, last_ts, cwd, title, title_v, messages, images } }
 //   <logDir>/backups/.lock                             O_EXCL lock; a lock older than 10 s is stale
 //
 // Only *.jsonl files directly inside the directory of a transcript_path the host gave us are ever read.
@@ -26,7 +26,12 @@ export const LOCK_STALE_MS = 10_000;
 const EST_MS_PER_MB = 12; // parse + compress at quality 3, measured; used only to time-box catch-up
 export const TITLE_MAX = 48;
 export const TITLE_WORDS = 5; // words kept from each of the two user messages
-export const TITLE_VERSION = 3; // index entries without title_v 3 get retitled from their .br backup
+export const TITLE_VERSION = 4; // index entries without title_v 4 get retitled (and images counted) from their .br backup
+export const MAX_IMAGE_BYTES = 20 * 1024 * 1024; // largest decoded image the dashboard serves
+export const IMAGE_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+export const IMAGE_REF_RE = /^\d{1,7}(\.\d{1,4}){1,2}$/;
+// Reader categories, fixed list; the dashboard filter (kinds=) is validated against it.
+export const CATEGORIES = ["user", "assistant", "thinking", "tool_use", "tool_result", "images", "system"];
 const DAY_MS = 86_400_000;
 export const ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
 const FILE_RE = /^(\d{4}-\d{2})\/([A-Za-z0-9_-]{1,100})\.jsonl\.br$/;
@@ -207,7 +212,27 @@ function userText(o) {
   return "";
 }
 
-// Single pass over the lines: first and last timestamp, cwd, title, count of user and assistant entries.
+// Base64 image blocks (user content, or inside a tool_result content array): { media_type, bytes } or null.
+// bytes is the decoded size, computed from the base64 length (nothing is decoded here).
+function imageInfo(b) {
+  if (!isObj(b) || b.type !== "image" || !isObj(b.source) || b.source.type !== "base64" || typeof b.source.data !== "string") return null;
+  const d = b.source.data;
+  const pad = d.endsWith("==") ? 2 : d.endsWith("=") ? 1 : 0;
+  return { media_type: String(b.source.media_type ?? ""), bytes: Math.max(0, Math.floor((d.length * 3) / 4) - pad) };
+}
+
+function countImages(content) {
+  if (!Array.isArray(content)) return 0;
+  let n = 0;
+  for (const b of content) {
+    if (!isObj(b)) continue;
+    if (imageInfo(b)) n++;
+    else if (b.type === "tool_result" && Array.isArray(b.content)) for (const x of b.content) if (imageInfo(x)) n++;
+  }
+  return n;
+}
+
+// Single pass over the lines: first and last timestamp, cwd, title, count of user and assistant entries and images.
 export function scanTranscript(text, fallbackCwd) {
   let first = null;
   let last = null;
@@ -215,6 +240,7 @@ export function scanTranscript(text, fallbackCwd) {
   const texts = []; // first two real user messages
   const cmds = []; // slash command names, used only when there is no real message
   let messages = 0;
+  let images = 0;
   let pos = 0;
   while (pos <= text.length) {
     let end = text.indexOf("\n", pos);
@@ -243,6 +269,7 @@ export function scanTranscript(text, fallbackCwd) {
     else if (o.type === "response_item" && o.payload?.type === "message" && (o.payload.role === "user" || o.payload.role === "assistant")) role = o.payload.role;
     if (!role) continue;
     messages++;
+    images += countImages(o.message?.content);
     if (role === "user" && texts.length < 2 && o.isMeta !== true && o.isCompactSummary !== true && o.isVisibleInTranscriptOnly !== true) {
       const raw = oneLine(userText(o).slice(0, 600)); // tool_result blocks are not text blocks: they give ""
       if (!raw) continue;
@@ -253,7 +280,7 @@ export function scanTranscript(text, fallbackCwd) {
     }
   }
   const title = makeTitle(texts.length ? texts : cmds);
-  return { first_ts: first, last_ts: last, cwd: cwd ?? (fallbackCwd ? String(fallbackCwd) : null), title, messages };
+  return { first_ts: first, last_ts: last, cwd: cwd ?? (fallbackCwd ? String(fallbackCwd) : null), title, messages, images };
 }
 
 // ---- Backing up ----
@@ -303,6 +330,7 @@ function backupOne(index, dir, item, { quality, maxBytes }) {
     title: meta.title,
     title_v: TITLE_VERSION,
     messages: meta.messages,
+    images: meta.images,
   });
   return "backed";
 }
@@ -444,7 +472,7 @@ export function runBackup(opts = {}) {
       attempt(item);
     }
 
-    // Old entries (no title_v 2): retitle from the .br backup; same budget and limit as the catch-up.
+    // Old entries (title_v below current): retitle from the .br backup; same budget and limit as the catch-up.
     let retitled = 0;
     const tRe = Date.now();
     for (const [id, e] of index) {
@@ -454,7 +482,8 @@ export function runBackup(opts = {}) {
         const file = backupFilePath(id, e);
         if (!file) continue;
         const raw = brotliDecompressSync(readFileSync(file), { maxOutputLength: MAX_RAW_VIEW_BYTES });
-        index.set(id, { ...e, title: scanTranscript(raw.toString("utf8")).title, title_v: TITLE_VERSION });
+        const sc = scanTranscript(raw.toString("utf8"));
+        index.set(id, { ...e, title: sc.title, images: sc.images, title_v: TITLE_VERSION });
         retitled++;
       } catch {
         res.errors++;
@@ -561,7 +590,9 @@ function blockText(content) {
   return stringify(content);
 }
 
-// JSONL text -> [{ i, ts, role: user|assistant|system|tool, kind: text|tool_use|tool_result|thinking|other, name?, text, truncated? }].
+// JSONL text -> [{ i, ts, role: user|assistant|system|tool, kind: text|tool_use|tool_result|thinking|other, name?, text, truncated?, meta? }]
+// meta: true marks harness-injected entries (system role, isMeta, compact summary, command output, system-reminder...).
+// Image entries are { i, ts, role, kind: "image", media_type, bytes, ref }; ref is "<line>.<block>" or "<line>.<block>.<sub>".
 // i is the 0-based line number in the file. Housekeeping lines (snapshots, hook output, api traces) are dropped.
 export function normalizeEntries(text) {
   const out = [];
@@ -577,11 +608,23 @@ export function normalizeEntries(text) {
     }
     if (!isObj(o)) continue;
     const ts = typeof o.timestamp === "string" ? o.timestamp : null;
+    let metaLine = false; // isMeta, compact summary or transcript-only line: shown under "system"
     const push = (role, kind, body, name) => {
       const e = { i, ts, role, kind };
       if (name) e.name = String(name);
       Object.assign(e, clip(body));
+      const t = e.text.trimStart();
+      if (role === "system" || metaLine || (role === "user" && kind === "text" && (t.startsWith("<command-name>") || NOT_TYPED.some((p) => t.startsWith(p))))) e.meta = true;
       out.push(e);
+    };
+    // Image entries never carry the data: the dashboard fetches it by ref (see extractImage).
+    const pushImage = (role, b, ref) => {
+      const info = imageInfo(b);
+      if (!info) return false;
+      const e = { i, ts, role, kind: "image", media_type: info.media_type, bytes: info.bytes, ref };
+      if (metaLine) e.meta = true;
+      out.push(e);
+      return true;
     };
     if (o.type === "system") {
       if (typeof o.content === "string" && o.content) push("system", "text", o.content);
@@ -589,10 +632,12 @@ export function normalizeEntries(text) {
     }
     if (o.type === "user" || o.type === "assistant") {
       const role = o.isMeta === true ? "system" : o.type;
+      metaLine = o.isMeta === true || o.isCompactSummary === true || o.isVisibleInTranscriptOnly === true;
       const c = o.message?.content;
       if (typeof c === "string") push(role, "text", c);
       else if (Array.isArray(c)) {
-        for (const b of c) {
+        for (let bi = 0; bi < c.length; bi++) {
+          const b = c[bi];
           if (!isObj(b)) continue;
           if (b.type === "text") push(role, "text", b.text);
           else if (b.type === "thinking") push("assistant", "thinking", b.thinking ?? b.text ?? "");
@@ -600,8 +645,12 @@ export function normalizeEntries(text) {
           else if (b.type === "tool_use") {
             if (b.id) toolNames.set(b.id, b.name);
             push("tool", "tool_use", stringify(b.input), b.name);
-          } else if (b.type === "tool_result") push("tool", "tool_result", blockText(b.content), toolNames.get(b.tool_use_id));
-          else if (b.type === "image") push(role, "other", "[image]");
+          } else if (b.type === "tool_result") {
+            push("tool", "tool_result", blockText(b.content), toolNames.get(b.tool_use_id));
+            if (Array.isArray(b.content)) b.content.forEach((x, si) => pushImage("tool", x, `${i}.${bi}.${si}`));
+          } else if (b.type === "image") {
+            if (!pushImage(role, b, `${i}.${bi}`)) push(role, "other", "[image]");
+          }
           else push(role, "other", `[${b.type ?? "unknown"}]`);
         }
       }
@@ -629,4 +678,44 @@ export function renderText(entries) {
       return `${head}\n${e.text}${e.truncated ? "\n[truncated]" : ""}`;
     })
     .join("\n\n");
+}
+
+// Reader category of a normalised entry: one of CATEGORIES.
+export function entryCategory(e) {
+  if (e.kind === "image") return "images";
+  if (e.role === "system" || e.meta || e.kind === "other") return "system";
+  if (e.kind === "thinking" || e.kind === "tool_use" || e.kind === "tool_result") return e.kind;
+  return e.role === "assistant" ? "assistant" : "user";
+}
+
+// Decoded image of a backup. raw: inflated JSONL (Buffer), ref: "<line>.<block>[.<sub>]" as in normalizeEntries.
+// Returns { media_type, ext, data: Buffer }. Throws an Error with .code "EINVAL" (bad ref), "ENOENT" (no such image),
+// "EMEDIA" (type is not png, jpeg, gif or webp: svg and the rest are never served) or "E2BIG" (over MAX_IMAGE_BYTES).
+export function extractImage(raw, ref) {
+  const fail = (code, msg) => Object.assign(new Error(msg), { code });
+  if (!IMAGE_REF_RE.test(String(ref))) throw fail("EINVAL", "bad ref");
+  const [line, block, sub] = String(ref).split(".").map(Number);
+  let start = 0;
+  for (let n = 0; n < line; n++) {
+    const nl = raw.indexOf(10, start);
+    if (nl === -1) throw fail("ENOENT", "image not found");
+    start = nl + 1;
+  }
+  let end = raw.indexOf(10, start);
+  if (end === -1) end = raw.length;
+  let o;
+  try {
+    o = JSON.parse(raw.toString("utf8", start, end));
+  } catch {
+    throw fail("ENOENT", "image not found");
+  }
+  const c = o?.message?.content;
+  let b = Array.isArray(c) ? c[block] : null;
+  if (sub !== undefined) b = b?.type === "tool_result" && Array.isArray(b.content) ? b.content[sub] : null;
+  const info = imageInfo(b);
+  if (!info) throw fail("ENOENT", "image not found");
+  const ext = Object.hasOwn(IMAGE_TYPES, info.media_type) ? IMAGE_TYPES[info.media_type] : null;
+  if (!ext) throw fail("EMEDIA", "unsupported image type");
+  if (info.bytes > MAX_IMAGE_BYTES) throw fail("E2BIG", "image too large");
+  return { media_type: info.media_type, ext, data: Buffer.from(b.source.data, "base64") };
 }

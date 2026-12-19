@@ -520,7 +520,7 @@
       var b = el("button", { type: "button", class: "sess-item", "aria-current": r.id === sess.id ? "true" : "false" },
         el("span", { class: "m", text: fmtTime(r.last_ts) + " \u00B7 " + repoName(r.cwd) }),
         el("span", { class: "t", text: r.title || "(no title)" }),
-        el("span", { class: "m", text: fmtNum(r.messages) + " msgs \u00B7 " + sizeLabel(r) }));
+        el("span", { class: "m", text: fmtNum(r.messages) + " msgs" + (r.images ? " \u00B7 \uD83D\uDDBC " + fmtNum(r.images) : "") + " \u00B7 " + sizeLabel(r) }));
       b.addEventListener("click", function () { openSession(r); });
       ul.appendChild(el("li", null, b));
     });
@@ -546,7 +546,25 @@
 
   var KIND_LABEL = { tool_use: "Tool use", tool_result: "Tool result", thinking: "Thinking" };
   var ROLE_LABEL = { user: "User", assistant: "Assistant", system: "System", tool: "Tool" };
+  function imageNode(e) {
+    var kb = e.bytes >= 1024 * 1024 ? (e.bytes / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(e.bytes / 1024)) + " KB";
+    var type = String(e.media_type || "").replace(/^image\//, "") || "image";
+    var alt = "Pasted image (" + type + ", " + kb + ")";
+    var url = "/api/backup/image?id=" + encodeURIComponent(sess.id) + "&ref=" + encodeURIComponent(e.ref);
+    var img = el("img", { src: url, alt: alt, loading: "lazy", decoding: "async" });
+    var a = el("a", { href: url, target: "_blank", rel: "noopener", title: "Open the full image in a new tab" }, img);
+    return [a, el("span", { class: "cap", text: alt })];
+  }
   function renderEntry(e) {
+    if (e.kind === "image") {
+      var parts = imageNode(e);
+      if (e.role === "tool") {
+        var isum = el("summary", null, el("span", { text: "Image in tool result" }), el("span", { text: " \u00B7 " + fmtTime(e.ts) }));
+        return el("details", { class: "msg tool image" }, isum, parts[0], parts[1]);
+      }
+      var irole = el("div", { class: "role" }, el("span", { text: ROLE_LABEL[e.role] || e.role }), el("span", { class: "when", text: fmtTime(e.ts) }));
+      return el("article", { class: "msg image " + e.role }, irole, parts[0], parts[1]);
+    }
     var when = el("span", { class: "when", text: fmtTime(e.ts) });
     var cut = e.truncated ? el("span", { class: "cut", text: "Shown truncated at 20 KB. Download the JSONL for the full text." }) : null;
     var pre = el("pre", { text: e.text || "(no text recorded)" });
@@ -559,18 +577,65 @@
     return el("article", { class: "msg " + e.role }, role, pre, cut);
   }
 
+  // Category filter: chips toggle categories, the server filters (kinds=), so paging stays exact.
+  var CATS = [["user", "User"], ["assistant", "Assistant"], ["thinking", "Thinking"], ["tool_use", "Tool calls"], ["tool_result", "Tool results"], ["images", "Images"], ["system", "System"]];
+  var PRESETS = [["All", CATS.map(function (c) { return c[0]; })], ["Only user", ["user"]], ["Conversation", ["user", "assistant"]], ["Tools", ["tool_use", "tool_result"]]];
+  var catOn = {};
+  try {
+    var saved = JSON.parse(localStorage.getItem("crew-sess-kinds") || "null");
+    CATS.forEach(function (c) { catOn[c[0]] = Array.isArray(saved) ? saved.indexOf(c[0]) >= 0 : true; });
+  } catch (err) { CATS.forEach(function (c) { catOn[c[0]] = true; }); }
+  function activeKinds() { return CATS.map(function (c) { return c[0]; }).filter(function (k) { return catOn[k]; }); }
+  function setKinds(list) {
+    CATS.forEach(function (c) { catOn[c[0]] = list.indexOf(c[0]) >= 0; });
+    try { localStorage.setItem("crew-sess-kinds", JSON.stringify(activeKinds())); } catch (err) { /* private mode */ }
+    renderChips(sess.counts);
+    if (sess.id) loadConversation(false);
+  }
+  function renderChips(counts) {
+    sess.counts = counts || sess.counts || {};
+    $("s-filter").hidden = !sess.id;
+    var on = activeKinds().join(",");
+    var pr = $("s-presets"), ch = $("s-chips");
+    var pf = document.activeElement && document.activeElement.getAttribute("data-k");
+    clear(pr); clear(ch);
+    PRESETS.forEach(function (p) {
+      var b = el("button", { type: "button", text: p[0], "data-k": "p:" + p[0], "aria-pressed": p[1].join(",") === on ? "true" : "false" });
+      b.addEventListener("click", function () { setKinds(p[1]); });
+      pr.appendChild(b);
+    });
+    CATS.forEach(function (c) {
+      var n = sess.counts[c[0]] || 0;
+      var b = el("button", { type: "button", "data-k": c[0], "aria-pressed": catOn[c[0]] ? "true" : "false", text: (catOn[c[0]] ? "\u2713 " : "") + c[1] + " " + fmtNum(n) });
+      b.addEventListener("click", function () { catOn[c[0]] = !catOn[c[0]]; setKinds(activeKinds()); });
+      ch.appendChild(b);
+    });
+    if (pf) { var again = $("s-filter").querySelector('[data-k="' + pf + '"]'); if (again) again.focus(); }
+  }
+
   function loadConversation(append) {
     var seq = ++sess.seq, id = sess.id;
-    if (!append) { sess.loaded = 0; clear($("s-log")); $("s-more").hidden = true; }
+    if (!append) { sess.last = null; sess.loaded = 0; clear($("s-log")); $("s-more").hidden = true; }
     $("s-status").textContent = "Loading\u2026";
     var p = new URLSearchParams(); p.set("id", id); p.set("offset", String(sess.loaded)); p.set("limit", String(PAGE));
+    var kinds = activeKinds(); if (kinds.length < CATS.length) p.set("kinds", kinds.join(","));
+    if (!kinds.length) { clear($("s-log")); $("s-more").hidden = true; $("s-status").textContent = "All categories are hidden. Turn one on above."; return Promise.resolve(); }
     return fetchJson("/api/backup?" + p.toString()).then(function (page) {
       if (seq !== sess.seq) return;
       var log = $("s-log");
-      page.entries.forEach(function (e) { log.appendChild(renderEntry(e)); });
+      page.entries.forEach(function (e) {
+        // An image from a tool result goes inside that result's collapsed <details>.
+        if (e.kind === "image" && e.role === "tool" && sess.last && sess.last.i === e.i) {
+          var ip = imageNode(e); sess.last.node.appendChild(ip[0]); sess.last.node.appendChild(ip[1]); return;
+        }
+        var node = renderEntry(e);
+        sess.last = e.kind === "tool_result" ? { i: e.i, node: node } : null;
+        log.appendChild(node);
+      });
       sess.loaded += page.entries.length; sess.convTotal = page.total;
+      renderChips(page.counts);
       $("s-more").hidden = sess.loaded >= page.total;
-      $("s-status").textContent = page.total ? "Showing " + fmtNum(sess.loaded) + " of " + fmtNum(page.total) + " entries." : "No readable entries in this transcript.";
+      $("s-status").textContent = page.total ? "Showing " + fmtNum(sess.loaded) + " of " + fmtNum(page.total) + " entries." + (page.all > page.total ? " " + fmtNum(page.all - page.total) + " hidden." : "") : (page.all ? "Nothing in the selected categories. " + fmtNum(page.all) + " hidden." : "No readable entries in this transcript.");
     }).catch(function (e) {
       if (seq === sess.seq) $("s-status").textContent = "Could not load this session. " + (e && e.message ? e.message : "");
     });
@@ -582,6 +647,7 @@
     $("s-title").textContent = r.title || "(no title)";
     $("s-meta").textContent = repoName(r.cwd) + " \u00B7 " + fmtTime(r.first_ts) + " to " + fmtTime(r.last_ts) + " \u00B7 " + fmtNum(r.messages) + " messages \u00B7 " + sizeLabel(r);
     var dl = $("s-dl"); dl.hidden = false; dl.setAttribute("href", "/api/backup.jsonl?id=" + encodeURIComponent(r.id));
+    sess.counts = {};
     $("s-title").focus();
     return loadConversation(false);
   }
