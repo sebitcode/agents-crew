@@ -19,9 +19,11 @@
     "hooks:user-prompt": "node scripts/hooks/user-prompt.mjs",
     "crew:log": "node scripts/crew-log.mjs",
     "crew:stats": "node scripts/crew-stats.mjs",
+    "crew:config": "node scripts/crew-config.mjs",
+    "crew:dashboard-status": "node scripts/dashboard/status.mjs",
     "crew:ui": "node scripts/dashboard/server.mjs",
-    "test": "node --test test/lib.test.mjs test/hooks.test.mjs test/crew-db.test.mjs test/dashboard.test.mjs test/cli.test.mjs test/lifecycle.test.mjs",
-    "test:fast": "node --test test/lib.test.mjs test/hooks.test.mjs test/crew-db.test.mjs test/dashboard.test.mjs test/cli.test.mjs",
+    "test": "node --test test/lib.test.mjs test/hooks.test.mjs test/crew-db.test.mjs test/dashboard.test.mjs test/cli.test.mjs test/config.test.mjs test/lifecycle.test.mjs",
+    "test:fast": "node --test test/lib.test.mjs test/hooks.test.mjs test/crew-db.test.mjs test/dashboard.test.mjs test/cli.test.mjs test/config.test.mjs",
     "test:lifecycle": "node --test test/lifecycle.test.mjs"
   },
   "homepage": "https://github.com/sebitcode/agents-crew",

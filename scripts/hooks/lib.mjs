@@ -81,20 +81,139 @@ export function tableRows(text, heading) {
 export const VALID_MODELS = ["haiku", "sonnet", "opus", "fable"];
 export const VALID_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
+export const VALID_TIERS = ["fast", "balanced", "deep", "frontier"];
+
+// Nearest regular file `name` at `start` or any ancestor, or "".
+function findUpFile(start, name) {
+  let dir = start;
+  for (let i = 0; i < 64; i++) {
+    const candidate = join(dir, name);
+    try {
+      if (statSync(candidate).isFile()) return candidate;
+    } catch {
+      // Not here; keep walking up.
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return "";
+}
+
+// Optional route overrides: user file <logDir>/config.json, then repo file
+// .agents-crew.json (nearest to cwd). Repo wins. Invalid entries are skipped with a warning.
+// Returns { routes: Map role -> {tier?, effort?, source: {tier?, effort?}}, models: Map tier -> model,
+//           modelSources: Map tier -> "user"|"repo", sources: [paths], warnings: [], count }.
+export function loadConfig(cwd) {
+  const cfg = { routes: new Map(), models: new Map(), modelSources: new Map(), sources: [], warnings: [], count: 0 };
+  try {
+    const files = [["user", join(logDir(), "config.json")]];
+    const repo = findUpFile(String(cwd || process.cwd()), ".agents-crew.json");
+    if (repo) files.push(["repo", repo]);
+    for (const [kind, path] of files) {
+      let text;
+      try {
+        text = readFileSync(path, "utf8");
+      } catch {
+        continue; // absent or unreadable: not an override file
+      }
+      cfg.sources.push(path);
+      const warn = (msg) => cfg.warnings.push(`${path}: ${msg}`);
+      let data;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        warn("invalid JSON, ignored");
+        continue;
+      }
+      const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+      if (!isObj(data)) {
+        warn("top level must be an object, ignored");
+        continue;
+      }
+      if (data.routes !== undefined && !isObj(data.routes)) warn("routes must be an object, ignored");
+      else {
+        for (const [role, entry] of Object.entries(data.routes ?? {})) {
+          if (!knownRoles().has(role)) {
+            warn(`unknown role ${JSON.stringify(role)}, skipped`);
+            continue;
+          }
+          if (!isObj(entry)) {
+            warn(`routes.${role} must be an object, skipped`);
+            continue;
+          }
+          for (const [field, valid] of [["tier", VALID_TIERS], ["effort", VALID_EFFORTS]]) {
+            if (entry[field] === undefined) continue;
+            if (!valid.includes(entry[field])) {
+              warn(`routes.${role}.${field} ${JSON.stringify(entry[field])} invalid (use ${valid.join("|")}), skipped`);
+              continue;
+            }
+            const cur = cfg.routes.get(role) ?? { source: {} };
+            cur[field] = entry[field];
+            cur.source[field] = kind;
+            cfg.routes.set(role, cur);
+            cfg.count++;
+          }
+          for (const k of Object.keys(entry)) if (k !== "tier" && k !== "effort") warn(`routes.${role}.${k} unknown key, skipped`);
+        }
+      }
+      if (data.models !== undefined && !isObj(data.models)) warn("models must be an object, ignored");
+      else {
+        for (const [tier, model] of Object.entries(data.models ?? {})) {
+          if (!VALID_TIERS.includes(tier)) {
+            warn(`models.${tier} unknown tier, skipped`);
+            continue;
+          }
+          if (!VALID_MODELS.includes(model)) {
+            warn(`models.${tier} ${JSON.stringify(model)} invalid (use ${VALID_MODELS.join("|")}), skipped`);
+            continue;
+          }
+          cfg.models.set(tier, model);
+          cfg.modelSources.set(tier, kind);
+          cfg.count++;
+        }
+      }
+    }
+  } catch {
+    // Fail soft: defaults only.
+  }
+  return cfg;
+}
+
 // Default route per role from routing.md (first row per role wins; builder has a
-// fast/low variant) and tier -> Claude Code model from platforms.md.
-export function routeInfo() {
+// fast/low variant) and tier -> Claude Code model from platforms.md, then config overrides.
+// `routeSource`: role -> "default" | "user" | "repo" (highest layer that set a field).
+export function routeInfo(cwd) {
   const routes = new Map();
+  const routeSource = new Map();
   const variants = new Map();
   for (const [role, tier, effort, , when] of tableRows(readText(join(SKILL, "routing.md")), "## Default route per role")) {
-    if (!routes.has(role)) routes.set(role, { tier, effort });
+    if (!routes.has(role)) {
+      routes.set(role, { tier, effort });
+      routeSource.set(role, "default");
+    }
     else variants.set(role, `${tier}/${effort} for ${String(when ?? "").toLowerCase()}`);
   }
   const tierModel = new Map();
+  const modelSource = new Map();
   for (const r of tableRows(readText(join(SKILL, "platforms.md")), "## Claude Code")) {
-    if (r.length >= 2) tierModel.set(r[0], r[1]);
+    if (r.length >= 2) {
+      tierModel.set(r[0], r[1]);
+      modelSource.set(r[0], "default");
+    }
   }
-  return { routes, variants, tierModel };
+  const config = loadConfig(cwd);
+  for (const [role, o] of config.routes) {
+    const base = routes.get(role) ?? {};
+    routes.set(role, { ...base, ...(o.tier && { tier: o.tier }), ...(o.effort && { effort: o.effort }) });
+    routeSource.set(role, Object.values(o.source).includes("repo") ? "repo" : "user");
+    variants.delete(role); // an override replaces the variant hint
+  }
+  for (const [tier, model] of config.models) {
+    tierModel.set(tier, model);
+    modelSource.set(tier, config.modelSources.get(tier));
+  }
+  return { routes, routeSource, variants, tierModel, modelSource, config };
 }
 
 export function logDir() {
@@ -235,7 +354,7 @@ export function toolkitLines(t, audience) {
 }
 
 // Short status block shown to the user at session start. Plain ASCII marks.
-export function statusSummary({ version, roles, mode, t, ui }) {
+export function statusSummary({ version, roles, mode, t, ui, config }) {
   const mark = (on) => (on ? "[on]" : "[off]");
   const logOn = loggingOn();
   const guardOn = String(process.env.AGENTS_CREW_BG_GUARD ?? "crew").toLowerCase() !== "off";
@@ -266,6 +385,14 @@ export function statusSummary({ version, roles, mode, t, ui }) {
   if (ui?.state === "off") enable.push("unset AGENTS_CREW_UI (dashboard)");
   if (mode === "off") enable.push("unset AGENTS_CREW_MODE (crew protocol)");
   if (repo.length) lines.push(`Repo:    ${repo.join("  ")}`);
+  // Shown whenever an override file is in use: a cloned repo's .agents-crew.json can raise cost.
+  if (config?.sources?.length) {
+    lines.push(`Config:  ${config.sources.join(", ")} (${config.count} overrides)`);
+    if (config.warnings.length) {
+      const more = config.warnings.length > 1 ? ` (+${config.warnings.length - 1} more)` : "";
+      lines.push(`Config warning: ${config.warnings[0]}${more}`);
+    }
+  }
   if (enable.length) lines.push(`Enable:  ${enable.join(" · ")}`);
   lines.push("Toggle:  AGENTS_CREW_MODE / AGENTS_CREW_LOG / AGENTS_CREW_BG_GUARD / AGENTS_CREW_UI = off · AGENTS_CREW_STATUS=off hides this");
   return lines.join("\n");

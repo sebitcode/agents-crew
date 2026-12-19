@@ -15,9 +15,9 @@
 import { VALID_EFFORTS, VALID_MODELS, crewMode, logEvent, notify, readStdin, roleOf, routeInfo, shorten } from "./lib.mjs";
 
 // Default route for a role, from routing.md + platforms.md: "fast/low = model haiku, effort low".
-function defaultRoute(role) {
+function defaultRoute(role, cwd) {
   try {
-    const { routes, tierModel } = routeInfo();
+    const { routes, tierModel } = routeInfo(cwd);
     const r = routes.get(role);
     if (!r) return "";
     const model = tierModel.get(r.tier);
@@ -57,7 +57,7 @@ try {
     const bad = problems(tool);
 
     if (crewMode() !== "off" && bad.length) {
-      const reason = `${role}: ${bad.join("; ")}.${defaultRoute(role)}`;
+      const reason = `${role}: ${bad.join("; ")}.${defaultRoute(role, input.cwd)}`;
       logEvent({ ...base, event: "blocked", reason: bad.join("; ") });
       notify(`crew ✗ ${role} blocked: ${bad.join("; ")}`, {
         hookSpecificOutput: {

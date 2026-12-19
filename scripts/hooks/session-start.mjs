@@ -25,8 +25,8 @@ function frontmatter(text) {
   return out;
 }
 
-function roster() {
-  const { routes: rawRoutes, variants, tierModel } = routeInfo();
+function roster(cwd) {
+  const { routes: rawRoutes, variants, tierModel, config } = routeInfo(cwd);
   const routes = new Map([...rawRoutes].map(([k, v]) => [k, `${v.tier}/${v.effort}`]));
   const models = [...tierModel].map(([tier, model]) => `${tier}=${model}`).join(", ");
 
@@ -45,12 +45,13 @@ function roster() {
       lines.push(`- ${id} | ${route}${alt} | ${edits} | ${what}${when ? " " + when : ""}`);
     }
   }
-  return { lines, models };
+  return { lines, models, config };
 }
 
 const input = await readStdin();
 
 const mode = crewMode();
+let config;
 const t = toolkit(input.cwd ?? process.cwd());
 // Dashboard: this chat holds a lease; the server starts if none runs and stops when no lease is live.
 let ui;
@@ -65,7 +66,8 @@ if (mode !== "off") {
 }
 let context = "";
 if (mode !== "off") {
-  const { lines, models } = roster();
+  const { lines, models, config: cfg } = roster(input.cwd ?? process.cwd());
+  config = cfg;
   const tk = toolkitLines(t, "lead");
   context = [
     "Agents Crew active. You are LEAD orchestrator.",
@@ -77,6 +79,7 @@ if (mode !== "off") {
     "Crew roles: role | default tier/effort | file access | what, when. Claude Code subagent_type = `agents-crew:<role>`.",
     ...lines,
     models ? `Tier -> model (Claude Code): ${models}.` : "",
+    ...(cfg.sources.length ? [`Route overrides: ${cfg.sources.join(", ")}. Use these defaults over routing.md.`] : []),
     "Failed attempt: retry once with better brief, then raise one step (effort first, then tier). Full rules: crew-orchestrator references/routing.md.",
     ...(tk.length ? ["Toolkit:", ...tk] : []),
     ...(ui && (ui.state === "running" || ui.state === "starting")
@@ -104,7 +107,7 @@ if (showStatus) {
   try {
     roles = readdirSync(join(ROOT, "agents")).filter((f) => f.endsWith(".md")).length;
   } catch {}
-  const summary = statusSummary({ version, roles, mode, t, ui });
+  const summary = statusSummary({ version, roles, mode, t, ui, config });
   if (context) out.hookSpecificOutput.additionalContext += "\nUser sees a plugin status summary at start. Its Enable items are suggestions: user decides; never run them yourself.";
   notify(summary, out);
 } else if (context) {

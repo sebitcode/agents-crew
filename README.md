@@ -56,8 +56,10 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
   tokens with CSS recipes; `crew-ui` loads it. Loaded on every platform.
 - `agents/crew-*.md` — one file per role (Claude Code; converted for OpenCode).
 - `commands/` — `crew` (run a task with the crew), `crew-plan` (show the
-  dispatch plan only), `crew-roles` (list roles), `crew-log` (what the crew did).
+  dispatch plan only), `crew-roles` (list roles), `crew-log` (what the crew did), `crew-stats` (stats),
+  `crew-dashboard` (dashboard URL), `crew-config` (effective routes).
 - `scripts/crew-log.mjs` — summarises the activity log.
+- `scripts/crew-config.mjs` — prints the effective routes and config files.
 - `scripts/crew-stats.mjs` — stats CLI (tables by role and model) over the SQLite index.
 - `scripts/lib/` — shared code, including `crew-db.mjs` (SQLite index of the log).
 - `scripts/dashboard/` — local dashboard server, UI and auto start/stop lifecycle.
@@ -183,6 +185,34 @@ number of blocked dispatches.
 - The log rotates at 5 MB and keeps one old file (`log.1.jsonl`).
 - Codex and OpenCode have no crew subagents, so nothing is logged there.
 
+## Configuration
+
+Change the default routes without editing the plugin (updates would wipe that).
+Two optional JSON files:
+
+- User: `~/.agents-crew/config.json` (`AGENTS_CREW_LOG_DIR` moves it).
+- Repo: `.agents-crew.json`, the nearest one at the working folder or an ancestor.
+
+Precedence: `routing.md` defaults, then the user file, then the repo file.
+
+```json
+{ "routes": { "crew-builder": { "tier": "fast", "effort": "low" } },
+  "models": { "fast": "haiku", "balanced": "sonnet", "deep": "opus", "frontier": "fable" } }
+```
+
+- `tier`: fast, balanced, deep, frontier. `effort`: low, medium, high, xhigh, max.
+  A model: haiku, sonnet, opus, fable. Roles must exist in `agents/`.
+- Invalid entries are skipped and shown as warnings; bad JSON never breaks the session.
+- Cost note: a repo file in a cloned repo can raise your cost (for example every role on
+  `deep`). The start-up status shows a `Config:` line with the file path whenever an
+  override file is in use. Check it before you trust a repo.
+
+Commands (from a clone, `pnpm crew:config`, `pnpm crew:stats`, `pnpm crew:dashboard-status`):
+
+- `/agents-crew:crew-stats [--since ISO] [--repo PATH]` - stats per role and model.
+- `/agents-crew:crew-dashboard` - dashboard URL, or why it is not running. It never starts a server.
+- `/agents-crew:crew-config [--json]` - effective routes table, config files and warnings.
+
 ### Stats database and dashboard
 
 The hooks only append to the JSONL log. A separate SQLite database,
@@ -293,7 +323,8 @@ Install from GitHub:
 ```
 
 Commands: `/agents-crew:crew <task>`, `/agents-crew:crew-plan <task>`,
-`/agents-crew:crew-roles`, `/agents-crew:crew-log`.
+`/agents-crew:crew-roles`, `/agents-crew:crew-log`, `/agents-crew:crew-stats`,
+`/agents-crew:crew-dashboard`, `/agents-crew:crew-config`.
 
 ## Codex
 
