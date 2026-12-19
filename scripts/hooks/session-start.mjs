@@ -7,10 +7,12 @@
 // agents/*.md, routing.md and platforms.md, so it never drifts from them.
 // Optional: the crew-orchestrator skill works without it.
 // Set AGENTS_CREW_MODE=off to disable.
+// Also keeps session backups fresh (scripts/lib/backup.mjs): backs up this chat's transcript on resume
+// and catches up on up to 5 changed ones within about 150 ms. AGENTS_CREW_BACKUP=off disables it.
 
 import { existsSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-import { ROOT, crewMode, notify, readStdin, readText, routeInfo, statusSummary, toolkit, toolkitLines } from "./lib.mjs";
+import { dirname, join, resolve } from "node:path";
+import { ROOT, crewMode, loadConfig, notify, readStdin, readText, routeInfo, statusSummary, toolkit, toolkitLines } from "./lib.mjs";
 import { dashboardEnabled, ensureServer, touchLease } from "../dashboard/lifecycle.mjs";
 
 const read = readText;
@@ -104,6 +106,29 @@ if (mode !== "off") {
     .join("\n");
 }
 
+// Session backups: optional, fail-soft, time-boxed. The module loads only when enabled.
+let backups; // { state: "on"|"off", count, bytes } for the status line
+try {
+  const cwd = input.cwd ?? process.cwd();
+  const bk = await import("../lib/backup.mjs");
+  const settings = bk.backupSettings(config ?? loadConfig(cwd));
+  if (!settings.enabled) backups = { state: "off" };
+  else {
+    const tp = typeof input.transcript_path === "string" ? input.transcript_path : null;
+    bk.runBackup({
+      settings,
+      current: tp ? { path: tp, id: input.session_id, cwd, skip: input.source !== "resume" } : null,
+      dirs: tp ? [dirname(resolve(tp))] : [],
+      useIndex: true,
+      limit: 5,
+      budgetMs: 150,
+      quality: 4,
+      maxBytes: 64 * 1024 * 1024,
+    });
+    backups = { state: "on", ...bk.backupStats() };
+  }
+} catch {}
+
 const out = {};
 if (context) out.hookSpecificOutput = { hookEventName: "SessionStart", additionalContext: context };
 // The status block is shown only on a fresh start or resume (or unknown source): clear and
@@ -120,7 +145,7 @@ if (showStatus) {
   try {
     roles = readdirSync(join(ROOT, "agents")).filter((f) => f.endsWith(".md")).length;
   } catch {}
-  const summary = statusSummary({ version, roles, mode, t, ui, config, notes });
+  const summary = statusSummary({ version, roles, mode, t, ui, config, notes, backups });
   if (context) out.hookSpecificOutput.additionalContext += "\nUser sees a plugin status summary at start. Its Enable items are suggestions: user decides; never run them yourself.";
   notify(summary, out);
 } else if (context) {

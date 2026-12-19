@@ -379,6 +379,7 @@
   // Never drops a request: a call while busy sets pending, re-run once afterwards.
   function refresh() {
     if (state.tab === "data") return loadData();
+    if (state.tab === "sessions") return loadSessions();
     if (state.running) { state.pending = true; return Promise.resolve(); }
     state.running = true;
     $("refresh").disabled = true;
@@ -393,7 +394,7 @@
 
   function setAuto(on) {
     if (state.timer) { clearInterval(state.timer); state.timer = null; }
-    if (on) state.timer = setInterval(function () { if (!document.hidden && state.tab !== "data") refresh(); }, 15000);
+    if (on) state.timer = setInterval(function () { if (!document.hidden && state.tab === "overview") refresh(); }, 15000);
   }
 
   // ---- Data tab: read-only browser over the raw SQLite tables ----
@@ -498,8 +499,102 @@
   $("d-prev").addEventListener("click", function () { data.offset = Math.max(0, data.offset - data.limit); loadData(); });
   $("d-next").addEventListener("click", function () { data.offset += data.limit; loadData(); });
 
+  // ---- Sessions tab: brotli transcript backups, read-only. Text only (textContent), never HTML. ----
+  var sess = { items: [], id: null, q: "", total: 0, loaded: 0, convTotal: 0, seq: 0, listSeq: 0, timer: null };
+  var PAGE = 200;
+
+  function fmtBytes(n) {
+    n = Number(n || 0);
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+    if (n >= 1024) return (n / 1024).toFixed(1) + " KB";
+    return n + " B";
+  }
+  function sizeLabel(r) {
+    var ratio = r.bytes_br ? " (" + (r.bytes_raw / r.bytes_br).toFixed(1) + "\u00D7)" : "";
+    return fmtBytes(r.bytes_raw) + " \u2192 " + fmtBytes(r.bytes_br) + ratio;
+  }
+
+  function renderSessList() {
+    var ul = $("s-list"); clear(ul);
+    sess.items.forEach(function (r) {
+      var b = el("button", { type: "button", class: "sess-item", "aria-current": r.id === sess.id ? "true" : "false" },
+        el("span", { class: "m", text: fmtTime(r.last_ts) + " \u00B7 " + repoName(r.cwd) }),
+        el("span", { class: "t", text: r.title || "(no title)" }),
+        el("span", { class: "m", text: fmtNum(r.messages) + " msgs \u00B7 " + sizeLabel(r) }));
+      b.addEventListener("click", function () { openSession(r); });
+      ul.appendChild(el("li", null, b));
+    });
+    var shown = sess.items.length;
+    $("s-count").textContent = !sess.total ? (sess.q ? "No session matches this search." : "No backups yet. They are written at the end of each chat.")
+      : shown < sess.total ? "Showing " + fmtNum(shown) + " of " + fmtNum(sess.total) + ". Narrow the search to see others."
+      : fmtNum(sess.total) + (sess.total === 1 ? " session" : " sessions");
+  }
+
+  function loadSessions() {
+    var seq = ++sess.listSeq;
+    var p = new URLSearchParams(); p.set("limit", String(PAGE)); if (sess.q) p.set("q", sess.q);
+    return fetchJson("/api/backups?" + p.toString()).then(function (page) {
+      if (seq !== sess.listSeq) return;
+      showError("");
+      sess.items = page.items; sess.total = page.total;
+      renderSessList();
+      $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+    }).catch(function (e) {
+      if (seq === sess.listSeq) showError(e && e.message ? e.message : "Unknown error");
+    });
+  }
+
+  var KIND_LABEL = { tool_use: "Tool use", tool_result: "Tool result", thinking: "Thinking" };
+  var ROLE_LABEL = { user: "User", assistant: "Assistant", system: "System", tool: "Tool" };
+  function renderEntry(e) {
+    var when = el("span", { class: "when", text: fmtTime(e.ts) });
+    var cut = e.truncated ? el("span", { class: "cut", text: "Shown truncated at 20 KB. Download the JSONL for the full text." }) : null;
+    var pre = el("pre", { text: e.text || "(no text recorded)" });
+    if (e.kind === "tool_use" || e.kind === "tool_result" || e.kind === "thinking") {
+      var label = KIND_LABEL[e.kind];
+      var sum = el("summary", null, el("span", { text: label }), e.name ? el("span", { text: ": " }) : null, e.name ? el("span", { class: "name", text: e.name }) : null, el("span", { text: " \u00B7 " + fmtTime(e.ts) }));
+      return el("details", { class: "msg " + (e.kind === "thinking" ? "thinking" : "tool") }, sum, pre, cut);
+    }
+    var role = el("div", { class: "role" }, el("span", { text: ROLE_LABEL[e.role] || e.role }), when);
+    return el("article", { class: "msg " + e.role }, role, pre, cut);
+  }
+
+  function loadConversation(append) {
+    var seq = ++sess.seq, id = sess.id;
+    if (!append) { sess.loaded = 0; clear($("s-log")); $("s-more").hidden = true; }
+    $("s-status").textContent = "Loading\u2026";
+    var p = new URLSearchParams(); p.set("id", id); p.set("offset", String(sess.loaded)); p.set("limit", String(PAGE));
+    return fetchJson("/api/backup?" + p.toString()).then(function (page) {
+      if (seq !== sess.seq) return;
+      var log = $("s-log");
+      page.entries.forEach(function (e) { log.appendChild(renderEntry(e)); });
+      sess.loaded += page.entries.length; sess.convTotal = page.total;
+      $("s-more").hidden = sess.loaded >= page.total;
+      $("s-status").textContent = page.total ? "Showing " + fmtNum(sess.loaded) + " of " + fmtNum(page.total) + " entries." : "No readable entries in this transcript.";
+    }).catch(function (e) {
+      if (seq === sess.seq) $("s-status").textContent = "Could not load this session. " + (e && e.message ? e.message : "");
+    });
+  }
+
+  function openSession(r) {
+    sess.id = r.id;
+    renderSessList();
+    $("s-title").textContent = r.title || "(no title)";
+    $("s-meta").textContent = repoName(r.cwd) + " \u00B7 " + fmtTime(r.first_ts) + " to " + fmtTime(r.last_ts) + " \u00B7 " + fmtNum(r.messages) + " messages \u00B7 " + sizeLabel(r);
+    var dl = $("s-dl"); dl.hidden = false; dl.setAttribute("href", "/api/backup.jsonl?id=" + encodeURIComponent(r.id));
+    $("s-title").focus();
+    return loadConversation(false);
+  }
+
+  $("s-more").addEventListener("click", function () { if (sess.id) loadConversation(true); });
+  $("s-q").addEventListener("input", function (e) {
+    clearTimeout(sess.timer);
+    var v = e.target.value;
+    sess.timer = setTimeout(function () { sess.q = v.trim(); loadSessions(); }, 300);
+  });
+
   // WAI-ARIA tabs: roving tabindex, arrow keys, Home/End. Activation follows focus.
-  var TABS = ["overview", "data"];
+  var TABS = ["overview", "data", "sessions"];
   function selectTab(name, focus) {
     state.tab = name;
     TABS.forEach(function (n) {
@@ -509,7 +604,7 @@
       $("view-" + n).hidden = !on;
     });
     if (focus) $("tab-" + name).focus();
-    if (name === "data") { data.tables = []; loadData(); } else refresh();
+    if (name === "data") { data.tables = []; loadData(); } else if (name === "sessions") loadSessions(); else refresh();
   }
   TABS.forEach(function (n, i) {
     $("tab-" + n).addEventListener("click", function () { if (state.tab !== n) selectTab(n, false); });
@@ -529,7 +624,7 @@
   $("repo").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
   $("since").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
   $("more").addEventListener("click", function () { state.limit = Math.min(MAX_LIMIT, state.limit + STEP); refresh(); });
-  document.addEventListener("visibilitychange", function () { if (!document.hidden && state.timer && state.tab !== "data") refresh(); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && state.timer && state.tab === "overview") refresh(); });
   setAuto($("auto").checked);
   refresh();
 })();

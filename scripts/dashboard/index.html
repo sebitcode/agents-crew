@@ -113,6 +113,37 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
 #data-table th[aria-sort=ascending] button,#data-table th[aria-sort=descending] button{color:var(--fg)}
 #data-table td{font-family:var(--mono);font-size:12px;max-width:32ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #data-table td.null{color:var(--muted);font-style:italic}
+/* Sessions tab. No new colours: text uses --fg/--muted/--accent/--tokens on --raised or --panel
+   (contrast >= 4.8:1 in both schemes, measured); role stripes are non-text borders (>= 3:1). */
+.sess{display:grid;grid-template-columns:minmax(260px,340px) minmax(0,1fr);gap:var(--gap);align-items:start}
+@media (max-width:820px){.sess{grid-template-columns:minmax(0,1fr)}}
+.sess .panel{margin-bottom:0}
+.sess input[type=search]{font:inherit;color:var(--fg);background:var(--raised);border:1px solid var(--line-control);border-radius:var(--r-sm);min-height:36px;padding:4px 10px;width:100%}
+@media (pointer:coarse){.sess input[type=search]{min-height:44px}}
+#s-list{list-style:none;margin:12px 0 0;padding:0;max-height:70vh;overflow:auto}
+@media (max-width:820px){#s-list{max-height:40vh}}
+#s-list li{margin:0 0 6px}
+.sess-item{display:block;width:100%;text-align:left;min-height:44px;padding:8px 10px;background:var(--raised);border:1px solid var(--line);border-left:3px solid transparent}
+.sess-item[aria-current=true]{border-color:var(--accent);border-left-color:var(--accent)}
+.sess-item .t{display:block;color:var(--fg);overflow-wrap:anywhere}
+.sess-item .m{display:block;color:var(--muted);font-size:12px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#s-title{margin:0 0 4px;font-size:15px;text-transform:none;letter-spacing:0;color:var(--fg);overflow-wrap:anywhere}
+#s-title:focus{outline:none}
+.s-head{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;margin-bottom:12px}
+.s-head a{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+#s-log{display:flex;flex-direction:column;gap:8px}
+.msg{margin:0;background:var(--raised);border:1px solid var(--line);border-left:3px solid var(--line-control);border-radius:var(--r-sm);padding:8px 12px;min-width:0}
+.msg.user{border-left-color:var(--accent)}.msg.assistant{border-left-color:var(--tokens)}
+.msg .role{display:flex;flex-wrap:wrap;gap:2px 10px;font-size:12px;font-weight:600;color:var(--muted)}
+.msg.user .role{color:var(--accent)}.msg.assistant .role{color:var(--tokens)}
+.msg .role .when{font-weight:400;color:var(--muted)}
+.msg pre{margin:6px 0 0;font:13px/1.5 var(--font);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;max-width:100%}
+.msg.tool pre,.msg.thinking pre{font:12px/1.5 var(--mono);max-height:50vh;overflow:auto;padding:8px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-sm)}
+.msg.thinking pre{color:var(--muted)}
+details.msg{margin-top:0}
+details.msg>summary{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+details.msg>summary .name{color:var(--fg);font-family:var(--mono)}
+.msg .cut{display:block;margin-top:4px;font-size:12px;color:var(--muted)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
 </style>
@@ -136,6 +167,7 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
   <div class="tabs" role="tablist" aria-label="Dashboard views">
     <button type="button" role="tab" id="tab-overview" aria-selected="true" aria-controls="view-overview" tabindex="0">Overview</button>
     <button type="button" role="tab" id="tab-data" aria-selected="false" aria-controls="view-data" tabindex="-1">Data</button>
+    <button type="button" role="tab" id="tab-sessions" aria-selected="false" aria-controls="view-sessions" tabindex="-1">Sessions</button>
   </div>
 
   <div id="view-overview" role="tabpanel" aria-labelledby="tab-overview">
@@ -225,6 +257,23 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
         <span id="d-range" class="muted" aria-live="polite"></span>
       </div>
     </section>
+  </div>
+  <div id="view-sessions" role="tabpanel" aria-labelledby="tab-sessions" hidden>
+    <div class="sess">
+      <section class="panel" aria-label="Session backups">
+        <label for="s-q" class="sr">Search sessions</label>
+        <input type="search" id="s-q" maxlength="200" placeholder="Search title or repo" autocomplete="off">
+        <div id="s-count" class="muted" role="status" aria-live="polite"></div>
+        <ul id="s-list" aria-label="Backed up sessions"></ul>
+      </section>
+      <section class="panel" aria-labelledby="s-title">
+        <h2 id="s-title" tabindex="-1">Conversation</h2>
+        <div class="s-head"><span id="s-meta" class="muted">Pick a session on the left.</span> <a id="s-dl" href="#" download hidden>Download JSONL</a></div>
+        <div id="s-status" class="muted" role="status" aria-live="polite"></div>
+        <div id="s-log"></div>
+        <p class="more"><button type="button" id="s-more" hidden>Load more</button></p>
+      </section>
+    </div>
   </div>
 </main>
 

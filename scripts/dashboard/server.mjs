@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as crewDb from "../lib/crew-db.mjs";
 import { loadConfig } from "../hooks/lib.mjs";
+import { ID_RE, MAX_RAW_VIEW_BYTES, listBackups, normalizeEntries, readBackup } from "../lib/backup.mjs";
 import { dashboardDir, liveLeaseCount, portBusyPath, serverInfoPath } from "./lifecycle.mjs";
 
 const { byModel, byRole, chains, daily, dispatches, ingest, listTables, openDb, repos, sessions, summary, tableCsv, tablePage } = crewDb;
@@ -64,6 +65,8 @@ const ROUTES = {
 };
 
 const DATA_ROUTES = new Set(["/api/tables", "/api/table", "/api/table.csv"]);
+// Session backups (brotli transcripts). They live in files, not in the database, so no db is needed.
+const BACKUP_ROUTES = new Set(["/api/backups", "/api/backup", "/api/backup.jsonl"]);
 
 const SECURITY_HEADERS = {
   "Content-Security-Policy":
@@ -114,8 +117,10 @@ function parseQuery(params) {
   return { opts };
 }
 
-export function createDashboardServer({ db }) {
+// maxRawBytes: largest backup the reader will inflate (default 50 MB); tests lower it.
+export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES } = {}) {
   let currentDb = db ?? null;
+  let viewCache = null; // last parsed backup: { key, entries, entry }
   const server = createServer((req, res) => {
     try {
       handle(req, res);
@@ -169,6 +174,48 @@ export function createDashboardServer({ db }) {
     }
   }
 
+  // Session backups: /api/backups (list), /api/backup (paged entries), /api/backup.jsonl (download).
+  // The file is always found through the index by a validated id; no path is built from the request.
+  function handleBackups(res, url) {
+    try {
+      const p = url.searchParams;
+      const num = (key, def, min, max) => {
+        const v = p.get(key);
+        if (v === null || v === "") return def;
+        const n = /^\d{1,9}$/.test(v) ? Number(v) : NaN;
+        if (!Number.isInteger(n) || n < min || n > max) throw new RangeError(`${key} must be an integer from ${min} to ${max}`);
+        return n;
+      };
+      if (url.pathname === "/api/backups") {
+        const q = p.get("q") ?? "";
+        if (q.length > 200) throw new RangeError("q must be at most 200 characters");
+        const limit = num("limit", 200, 1, 1000);
+        const offset = num("offset", 0, 0, 999_999_999);
+        return sendJson(res, 200, { ...listBackups({ q, limit, offset }), limit, offset });
+      }
+      const id = p.get("id") ?? "";
+      if (!ID_RE.test(id)) throw new RangeError("id must be 1-100 characters of A-Z a-z 0-9 _ -");
+      const jsonl = url.pathname === "/api/backup.jsonl";
+      const limit = jsonl ? 1 : num("limit", 200, 1, 1000);
+      const offset = jsonl ? 0 : num("offset", 0, 0, 999_999_999);
+      const { entry, raw } = readBackup(id, { maxBytes: maxRawBytes });
+      if (jsonl) {
+        return send(res, 200, "application/x-ndjson; charset=utf-8", raw, { "Content-Disposition": `attachment; filename="${id}.jsonl"` });
+      }
+      const key = `${id}:${entry.bytes_br}:${entry.source_mtime}`;
+      if (viewCache?.key !== key) viewCache = { key, entries: normalizeEntries(raw.toString("utf8")), entry };
+      const { entries } = viewCache;
+      const { file, source, ...meta } = entry;
+      return sendJson(res, 200, { ...meta, total: entries.length, offset, limit, entries: entries.slice(offset, offset + limit) });
+    } catch (e) {
+      if (e instanceof RangeError) return fail(res, 400, e.message);
+      if (e?.code === "ENOENT") return fail(res, 404, "backup not found");
+      if (e?.code === "E2BIG") return fail(res, 413, "backup too large to open here; use crew-backup show --raw");
+      console.error("backup failed: " + (e?.message ?? String(e)));
+      return fail(res, 500, "backup failed");
+    }
+  }
+
   function handle(req, res) {
     if (!hostAllowed(req)) return fail(res, 403, "forbidden host");
     const site = req.headers["sec-fetch-site"];
@@ -194,6 +241,8 @@ export function createDashboardServer({ db }) {
       }
       return send(res, 200, asset.type, body);
     }
+
+    if (BACKUP_ROUTES.has(url.pathname)) return handleBackups(res, url);
 
     const fn = Object.hasOwn(ROUTES, url.pathname) ? ROUTES[url.pathname] : null;
     if (!fn && !DATA_ROUTES.has(url.pathname)) return fail(res, 404, "not found");

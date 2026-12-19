@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import http from "node:http";
-import { rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { repoUrl, rmTemp, sqliteAvailable, tempDir } from "./helpers.mjs";
@@ -339,5 +339,127 @@ test("dashboard server", async (t) => {
 
   await t.test("data routes left the database unchanged", () => {
     assert.deepEqual(counts(), before);
+  });
+
+  // ---- Sessions tab: brotli transcript backups ----
+  const bk = await import(repoUrl("scripts/lib/backup.mjs"));
+  const projDir = join(dir, "proj");
+  mkdirSync(projDir, { recursive: true });
+  const mkTranscript = (name, start, title, extra = 0) => {
+    let n = Date.parse(start);
+    const rows = [];
+    const row = (o) => rows.push(JSON.stringify({ timestamp: new Date((n += 1000)).toISOString(), cwd: "/work/" + name, ...o }));
+    row({ type: "user", message: { role: "user", content: title } });
+    row({ type: "assistant", message: { role: "assistant", content: [{ type: "thinking", thinking: "plan" }, { type: "text", text: "<b>hi</b>" }, { type: "tool_use", id: "tu1", name: "Bash", input: { command: "ls" } }] } });
+    row({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu1", content: [{ type: "text", text: "a.txt" }] }] } });
+    for (let i = 0; i < extra; i++) row({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "m" + i }] } });
+    const path = join(projDir, name + ".jsonl");
+    writeFileSync(path, rows.join("\n") + "\n");
+    return path;
+  };
+  const settings = { enabled: true, keepDays: 100000, maxMb: 500 };
+  const srcA = mkTranscript("alpha", "2026-12-01T10:00:00Z", "refactor the parser", 9);
+  const srcB = mkTranscript("beta", "2026-12-05T10:00:00Z", "write release notes");
+  bk.runBackup({ settings, current: { path: srcA, id: "sess-alpha" } });
+  bk.runBackup({ settings, current: { path: srcB, id: "sess-beta" } });
+
+  await t.test("/api/backups lists newest first without paths, filters by q, pages", async () => {
+    const j = await (await fetch(base + "/api/backups")).json();
+    assert.equal(j.total, 2);
+    assert.deepEqual(j.items.map((i) => i.id), ["sess-beta", "sess-alpha"]);
+    for (const k of ["bytes_raw", "bytes_br", "first_ts", "last_ts", "cwd", "title", "messages"]) assert.ok(k in j.items[0], k);
+    assert.equal(j.items[0].file, undefined);
+    assert.equal(j.items[0].source, undefined);
+    assert.equal(JSON.stringify(j).includes(projDir.replace(/\\/g, "\\\\")), false, "no source path leaks");
+    const q = await (await fetch(base + "/api/backups?q=PARSER")).json();
+    assert.deepEqual(q.items.map((i) => i.id), ["sess-alpha"]);
+    assert.deepEqual((await (await fetch(base + "/api/backups?q=/work/beta")).json()).items.map((i) => i.id), ["sess-beta"]);
+    const page = await (await fetch(base + "/api/backups?limit=1&offset=1")).json();
+    assert.equal(page.total, 2);
+    assert.deepEqual(page.items.map((i) => i.id), ["sess-alpha"]);
+    for (const bad of ["limit=0", "limit=1001", "limit=x", "offset=-1", "offset=1.5", "q=" + "a".repeat(201)]) {
+      assert.equal((await fetch(base + "/api/backups?" + bad)).status, 400, bad);
+    }
+  });
+
+  await t.test("/api/backup pages normalised entries", async () => {
+    const j = await (await fetch(base + "/api/backup?id=sess-alpha&limit=4")).json();
+    assert.equal(j.id, "sess-alpha");
+    assert.equal(j.total, 14); // user, thinking, text, tool_use, tool_result, 9 more
+    assert.equal(j.offset, 0);
+    assert.equal(j.limit, 4);
+    assert.deepEqual(j.entries.map((e) => [e.i, e.role, e.kind, e.name]), [
+      [0, "user", "text", undefined],
+      [1, "assistant", "thinking", undefined],
+      [1, "assistant", "text", undefined], // i is the JSONL line number; one line can hold several entries
+      [1, "tool", "tool_use", "Bash"],
+    ]);
+    assert.equal(j.entries[0].text, "refactor the parser");
+    assert.equal(j.entries[2].text, "<b>hi</b>", "text is returned verbatim; the UI renders it as text");
+    assert.ok(j.entries[0].ts);
+    assert.equal(j.file, undefined);
+    assert.equal(j.source, undefined);
+    const next = await (await fetch(base + "/api/backup?id=sess-alpha&offset=4&limit=2")).json();
+    assert.deepEqual(next.entries.map((e) => [e.i, e.kind, e.name]), [[2, "tool_result", "Bash"], [3, "text", undefined]]);
+    assert.equal(next.entries[0].text, "a.txt");
+    const dflt = await (await fetch(base + "/api/backup?id=sess-alpha")).json();
+    assert.equal(dflt.limit, 200);
+    assert.equal(dflt.entries.length, 14);
+    assert.equal((await fetch(base + "/api/backup?id=sess-alpha&limit=1001")).status, 400);
+    assert.equal((await fetch(base + "/api/backup?id=sess-alpha&offset=-1")).status, 400);
+  });
+
+  await t.test("/api/backup: unknown id is 404, traversal and bad ids are refused", async () => {
+    assert.equal((await fetch(base + "/api/backup?id=nope")).status, 404);
+    for (const bad of ["../x", "..%2F..%2Fetc%2Fpasswd", "a/b", "a\\b", "x".repeat(101), "", "a%00b", "C%3A%5Cx"]) {
+      const st = (await fetch(base + "/api/backup?id=" + bad)).status;
+      assert.ok(st === 400 || st === 404, bad + " -> " + st);
+      assert.equal((await fetch(base + "/api/backup.jsonl?id=" + bad)).status === 200, false, bad);
+    }
+    assert.equal((await fetch(base + "/api/backup")).status, 400);
+  });
+
+  await t.test("/api/backup.jsonl downloads the decompressed file", async () => {
+    const r = await fetch(base + "/api/backup.jsonl?id=sess-beta");
+    assert.equal(r.status, 200);
+    assert.match(r.headers.get("content-type"), /^application\/x-ndjson/);
+    assert.equal(r.headers.get("content-disposition"), 'attachment; filename="sess-beta.jsonl"');
+    assert.equal(r.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(r.headers.get("cache-control"), "no-store");
+    assert.equal(r.headers.get("access-control-allow-origin"), null);
+    assert.ok(Buffer.from(await r.arrayBuffer()).equals(readFileSync(srcB)));
+  });
+
+  await t.test("backup routes keep the Host and Sec-Fetch-Site checks", async () => {
+    for (const path of ["/api/backups", "/api/backup?id=sess-beta", "/api/backup.jsonl?id=sess-beta"]) {
+      assert.equal((await raw(path, { host: "evil.example" })).status, 403, path);
+      assert.equal((await raw(path, { headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403, path);
+      assert.equal((await raw(path, { method: "POST" })).status, 405, path);
+    }
+  });
+
+  await t.test("a backup above the size limit gets 413", async () => {
+    const small = createDashboardServer({ db, maxRawBytes: 100 });
+    await new Promise((r) => small.listen(0, "127.0.0.1", r));
+    const b2 = "http://127.0.0.1:" + small.address().port;
+    try {
+      assert.equal((await fetch(b2 + "/api/backup?id=sess-alpha")).status, 413);
+      assert.equal((await fetch(b2 + "/api/backup.jsonl?id=sess-alpha")).status, 413);
+      assert.equal((await fetch(b2 + "/api/backups")).status, 200);
+    } finally {
+      await new Promise((res) => {
+        small.close(res);
+        small.closeAllConnections();
+      });
+    }
+  });
+
+  await t.test("a long entry is cut at 20 KB and flagged", async () => {
+    const p = join(projDir, "long.jsonl");
+    writeFileSync(p, JSON.stringify({ type: "assistant", timestamp: "2026-12-06T10:00:00Z", message: { content: [{ type: "text", text: "z".repeat(50000) }] } }) + "\n");
+    bk.runBackup({ settings, current: { path: p, id: "sess-long" } });
+    const j = await (await fetch(base + "/api/backup?id=sess-long")).json();
+    assert.equal(j.entries[0].truncated, true);
+    assert.equal(j.entries[0].text.length, 20 * 1024);
   });
 });

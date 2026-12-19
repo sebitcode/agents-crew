@@ -21,10 +21,11 @@
     "crew:stats": "node scripts/crew-stats.mjs",
     "crew:config": "node scripts/crew-config.mjs",
     "crew:notes": "node scripts/crew-notes.mjs",
+    "crew:backup": "node scripts/crew-backup.mjs",
     "crew:dashboard-status": "node scripts/dashboard/status.mjs",
     "crew:ui": "node scripts/dashboard/server.mjs",
-    "test": "node --test test/lib.test.mjs test/hooks.test.mjs test/crew-db.test.mjs test/pricing.test.mjs test/dashboard.test.mjs test/cli.test.mjs test/config.test.mjs test/notes.test.mjs test/lifecycle.test.mjs",
-    "test:fast": "node --test test/lib.test.mjs test/hooks.test.mjs test/crew-db.test.mjs test/pricing.test.mjs test/dashboard.test.mjs test/cli.test.mjs test/config.test.mjs test/notes.test.mjs",
+    "test": "node --test test/lib.test.mjs test/hooks.test.mjs test/crew-db.test.mjs test/pricing.test.mjs test/dashboard.test.mjs test/cli.test.mjs test/config.test.mjs test/notes.test.mjs test/backup.test.mjs test/lifecycle.test.mjs",
+    "test:fast": "node --test test/lib.test.mjs test/hooks.test.mjs test/crew-db.test.mjs test/pricing.test.mjs test/dashboard.test.mjs test/cli.test.mjs test/config.test.mjs test/notes.test.mjs test/backup.test.mjs",
     "test:lifecycle": "node --test test/lifecycle.test.mjs"
   },
   "homepage": "https://github.com/sebitcode/agents-crew",

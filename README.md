@@ -63,11 +63,12 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
 - `scripts/crew-config.mjs` — prints the effective routes and config files.
 - `scripts/crew-stats.mjs` — stats CLI (tables by role and model) over the SQLite index.
 - `scripts/crew-notes.mjs` — context notes CLI (add, rm, edit, list, prune).
+- `scripts/crew-backup.mjs` — session backup CLI (list, run, show, prune); library in `scripts/lib/backup.mjs`.
 - `scripts/lib/` — shared code, including `crew-db.mjs` (SQLite index of the log).
 - `scripts/dashboard/` — local dashboard server, UI and auto start/stop lifecycle.
 - `hooks/hooks.json` — optional hooks that make the lead orchestrate by default
   (Claude Code, Codex).
-- `scripts/hooks/` — hook scripts; `session-end.mjs` releases the dashboard lease,
+- `scripts/hooks/` — hook scripts; `session-end.mjs` releases the dashboard lease and backs up the transcript,
   `subagent-start.mjs` tells crew roles which tools to use.
 - `.claude-plugin/`, `.codex-plugin/`, `.agents/plugins/` — manifests and marketplaces.
 - `scripts/install-opencode.mjs` — installer for OpenCode.
@@ -298,6 +299,8 @@ and download the current filter as CSV (up to 5000 rows; cells starting with `=`
 `-` or `@` get a leading `'` so spreadsheets do not run them). Auto-refresh pauses
 while this tab is open; Refresh reloads the current page.
 
+The **Sessions** tab reads the transcript backups (see [Session backups](#session-backups)).
+
 How the database stays in sync:
 
 - Only one process writes at a time. The indexer uses a write lock.
@@ -344,6 +347,40 @@ pnpm crew:notes list        # this repo + global; --all for every repo, --json
 pnpm crew:notes rm 12
 pnpm crew:notes edit 12 "new text"
 pnpm crew:notes prune       # drop expired notes, enforce the cap
+```
+
+## Session backups
+
+Chat transcripts are kept by the host (for example `~/.claude/projects/`) and can be
+cleaned up. Agents Crew copies them, compressed with brotli, so you can read old chats later.
+Roughly 10 times smaller than the transcript. Needs Claude Code or Codex hooks;
+OpenCode has no hooks, so run `pnpm crew:backup run` by hand there.
+
+- When: SessionEnd backs up the chat. SessionStart backs up a resumed chat and catches up
+  on up to 5 other transcripts of the same project that changed since their backup
+  (it stops after about 150 ms and continues at the next start). A transcript whose
+  modification time did not change is skipped.
+- Where: `~/.agents-crew/backups/<YYYY-MM>/<session_id>.jsonl.br` and `index.json`
+  (title, first message, counts, sizes). `AGENTS_CREW_LOG_DIR` moves them.
+- What is read: only `*.jsonl` files in the folder of the `transcript_path` the host sends
+  in the hook input, or files recorded in the index from earlier runs. If the host sends no
+  `transcript_path`, nothing is backed up. Backups hold your whole conversation, including
+  tool output; they are plain files in your home folder, so treat them like the transcripts.
+- Retention: `keep_days` (default 90) and `max_mb` (default 500, compressed size). Older
+  backups go first. Settings go in `config.json` or `.agents-crew.json`:
+  `{ "backup": { "enabled": true, "keep_days": 90, "max_mb": 500 } }`.
+- `AGENTS_CREW_BACKUP=off` turns it off. The status summary shows `[on] backups N (X MB)`.
+- Dashboard: the **Sessions** tab lists the backups with search, shows a conversation
+  as text (tool calls and thinking are collapsed; no HTML or markdown is rendered) and
+  downloads the raw JSONL. The dashboard stays on 127.0.0.1 and has no login: it is for the
+  user of this machine. A backup larger than 50 MB is not opened there (413); use the CLI.
+
+```bash
+pnpm crew:backup list [--json]
+pnpm crew:backup run                 # back up every known transcript now, no time limit
+pnpm crew:backup run --dir <folder>  # also scan a folder of *.jsonl transcripts
+pnpm crew:backup show <session_id> [--raw]
+pnpm crew:backup prune               # apply keep_days and max_mb now
 ```
 
 ## Requirements

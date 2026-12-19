@@ -106,9 +106,11 @@ function findUpFile(start, name) {
 //           modelSources: Map tier -> "user"|"repo", sources: [paths], warnings: [], count,
 //           pricing: { "<model id or alias, lowercase>": { in?, out?, cw5m?, cw1h?, cr? } } (USD per MTok),
 //           budget: { session_usd?, daily_usd?, warn_at? } (USD; warn_at is a fraction in (0,1], default 0.8
-//           once a budget is set; repo file wins per field) }.
+//           once a budget is set; repo file wins per field),
+//           backup: { enabled?: boolean, keep_days?: integer >= 1, max_mb?: number > 0 } (session transcript backups;
+//           repo file wins per field) }.
 export function loadConfig(cwd) {
-  const cfg = { routes: new Map(), models: new Map(), modelSources: new Map(), sources: [], warnings: [], count: 0, pricing: {}, budget: {} };
+  const cfg = { routes: new Map(), models: new Map(), modelSources: new Map(), sources: [], warnings: [], count: 0, pricing: {}, budget: {}, backup: {} };
   try {
     const files = [["user", join(logDir(), "config.json")]];
     const repo = findUpFile(String(cwd || process.cwd()), ".agents-crew.json");
@@ -211,6 +213,21 @@ export function loadConfig(cwd) {
             if (typeof v !== "number" || !Number.isFinite(v) || v <= 0 || v > 1) warn(`budget.warn_at ${JSON.stringify(v)} must be a number > 0 and <= 1, skipped`);
             else cfg.budget.warn_at = v;
           } else warn(`budget.${k} unknown key, skipped`);
+        }
+      }
+      if (data.backup !== undefined && !isObj(data.backup)) warn("backup must be an object, ignored");
+      else {
+        for (const [k, v] of Object.entries(data.backup ?? {})) {
+          if (k === "enabled") {
+            if (typeof v !== "boolean") warn(`backup.enabled ${JSON.stringify(v)} must be true or false, skipped`);
+            else cfg.backup.enabled = v;
+          } else if (k === "keep_days") {
+            if (!Number.isInteger(v) || v < 1) warn(`backup.keep_days ${JSON.stringify(v)} must be an integer >= 1, skipped`);
+            else cfg.backup.keep_days = v;
+          } else if (k === "max_mb") {
+            if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) warn(`backup.max_mb ${JSON.stringify(v)} must be a number > 0, skipped`);
+            else cfg.backup.max_mb = v;
+          } else warn(`backup.${k} unknown key, skipped`);
         }
       }
     }
@@ -395,7 +412,8 @@ export function toolkitLines(t, audience) {
 }
 
 // Short status block shown to the user at session start. Plain ASCII marks.
-export function statusSummary({ version, roles, mode, t, ui, config, notes }) {
+// backups: { state: "on"|"off", count, bytes } or undefined (not reported).
+export function statusSummary({ version, roles, mode, t, ui, config, notes, backups }) {
   const mark = (on) => (on ? "[on]" : "[off]");
   const logOn = loggingOn();
   const guardOn = String(process.env.AGENTS_CREW_BG_GUARD ?? "crew").toLowerCase() !== "off";
@@ -406,9 +424,12 @@ export function statusSummary({ version, roles, mode, t, ui, config, notes }) {
   else if (ui?.state === "off") dash = "  [off] dashboard (AGENTS_CREW_UI=off)";
   else if (ui?.state === "busy") dash = `  [--] dashboard (port ${ui.port} busy; set AGENTS_CREW_UI_PORT)`;
   else if (ui?.state === "unsupported") dash = "  [--] dashboard (Node 22.13+ needed)";
+  let bk = "";
+  if (backups?.state === "on") bk = `  [on] backups ${backups.count} (${(backups.bytes / 1048576).toFixed(1)} MB)`;
+  else if (backups?.state === "off") bk = "  [off] backups";
   const lines = [
     `Agents Crew v${version} · ${roles} roles · mode ${mode}`,
-    `Global:  ${tool(t.codegraph, "codegraph")}  ${tool(t.caveman, "caveman")}  ${tool(t.blocks, "caveman-blocks")}  ${mark(logOn)} crew log (${home})  ${mark(guardOn)} bg guard${dash}`,
+    `Global:  ${tool(t.codegraph, "codegraph")}  ${tool(t.caveman, "caveman")}  ${tool(t.blocks, "caveman-blocks")}  ${mark(logOn)} crew log (${home})  ${mark(guardOn)} bg guard${bk}${dash}`,
   ];
   const repo = [];
   const enable = [];
@@ -427,6 +448,7 @@ export function statusSummary({ version, roles, mode, t, ui, config, notes }) {
   if (!guardOn) enable.push("AGENTS_CREW_BG_GUARD=crew (bg guard)");
   if (ui?.state === "off") enable.push("unset AGENTS_CREW_UI (dashboard)");
   if (mode === "off") enable.push("unset AGENTS_CREW_MODE (crew protocol)");
+  if (backups?.state === "off") enable.push("unset AGENTS_CREW_BACKUP / backup.enabled (session backups)");
   if (repo.length) lines.push(`Repo:    ${repo.join("  ")}`);
   // Shown whenever an override file is in use: a cloned repo's .agents-crew.json can raise cost.
   if (config?.sources?.length) {
@@ -437,6 +459,6 @@ export function statusSummary({ version, roles, mode, t, ui, config, notes }) {
     }
   }
   if (enable.length) lines.push(`Enable:  ${enable.join(" · ")}`);
-  lines.push("Toggle:  AGENTS_CREW_MODE / AGENTS_CREW_LOG / AGENTS_CREW_BG_GUARD / AGENTS_CREW_UI = off · AGENTS_CREW_STATUS=off hides this");
+  lines.push("Toggle:  AGENTS_CREW_MODE / AGENTS_CREW_LOG / AGENTS_CREW_BG_GUARD / AGENTS_CREW_UI / AGENTS_CREW_BACKUP = off · AGENTS_CREW_STATUS=off hides this");
   return lines.join("\n");
 }
