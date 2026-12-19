@@ -3,7 +3,7 @@
 //
 //   <logDir>/backups/<YYYY-MM>/<session_id>.jsonl.br   one file per session
 //   <logDir>/backups/index.json                        { [session_id]: { file, source, source_mtime, bytes_raw,
-//                                                         bytes_br, first_ts, last_ts, cwd, title, messages } }
+//                                                         bytes_br, first_ts, last_ts, cwd, title, title_v, messages } }
 //   <logDir>/backups/.lock                             O_EXCL lock; a lock older than 10 s is stale
 //
 // Only *.jsonl files directly inside the directory of a transcript_path the host gave us are ever read.
@@ -24,7 +24,8 @@ export const MAX_RAW_VIEW_BYTES = 50 * 1024 * 1024; // dashboard / show refuse t
 export const ENTRY_TEXT_MAX = 20 * 1024; // chars per normalised entry
 export const LOCK_STALE_MS = 10_000;
 const EST_MS_PER_MB = 12; // parse + compress at quality 3, measured; used only to time-box catch-up
-export const TITLE_MAX = 80;
+export const TITLE_MAX = 120;
+export const TITLE_VERSION = 2; // index entries without title_v 2 get retitled from their .br backup
 const DAY_MS = 86_400_000;
 export const ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
 const FILE_RE = /^(\d{4}-\d{2})\/([A-Za-z0-9_-]{1,100})\.jsonl\.br$/;
@@ -176,8 +177,15 @@ function touchLock(lock) {
 
 // ---- Scanning a transcript (works for Claude Code and, best effort, Codex rollouts) ----
 
-const stripTags = (t) => t.replace(/<[^>]*>/g, " ");
 const oneLine = (t) => t.replace(/\s+/g, " ").trim();
+// Text the harness injects as a user turn; never typed by the human.
+const NOT_TYPED = ["<command-message>", "<local-command-stdout>", "<bash-input>", "<bash-stdout>", "<system-reminder>", "<environment_context>", "Caveat:"];
+
+// Session title: first two real user messages joined with " · ", at most TITLE_MAX chars.
+export function makeTitle(parts) {
+  const t = oneLine(parts.slice(0, 2).join(" · "));
+  return t.length > TITLE_MAX ? t.slice(0, TITLE_MAX - 1) + "…" : t;
+}
 
 function userText(o) {
   const c = o.message?.content ?? o.payload?.content;
@@ -193,8 +201,8 @@ export function scanTranscript(text, fallbackCwd) {
   let first = null;
   let last = null;
   let cwd = null;
-  let title = "";
-  let fallbackTitle = "";
+  const texts = []; // first two real user messages
+  const cmds = []; // slash command names, used only when there is no real message
   let messages = 0;
   let pos = 0;
   while (pos <= text.length) {
@@ -224,14 +232,17 @@ export function scanTranscript(text, fallbackCwd) {
     else if (o.type === "response_item" && o.payload?.type === "message" && (o.payload.role === "user" || o.payload.role === "assistant")) role = o.payload.role;
     if (!role) continue;
     messages++;
-    if (role === "user" && !title && o.isMeta !== true) {
-      const raw = oneLine(userText(o));
+    if (role === "user" && texts.length < 2 && o.isMeta !== true && o.isCompactSummary !== true && o.isVisibleInTranscriptOnly !== true) {
+      const raw = oneLine(userText(o).slice(0, 600)); // tool_result blocks are not text blocks: they give ""
       if (!raw) continue;
-      if (!raw.startsWith("<")) title = raw.slice(0, TITLE_MAX);
-      else if (!fallbackTitle) fallbackTitle = oneLine(stripTags(raw)).slice(0, TITLE_MAX);
+      if (raw.startsWith("<command-name>")) {
+        const m = /^<command-name>\s*([^<]*?)\s*<\/command-name>/.exec(raw);
+        if (m?.[1] && cmds.length < 2) cmds.push(m[1]);
+      } else if (!NOT_TYPED.some((p) => raw.startsWith(p))) texts.push(raw);
     }
   }
-  return { first_ts: first, last_ts: last, cwd: cwd ?? (fallbackCwd ? String(fallbackCwd) : null), title: title || fallbackTitle, messages };
+  const title = makeTitle(texts.length ? texts : cmds);
+  return { first_ts: first, last_ts: last, cwd: cwd ?? (fallbackCwd ? String(fallbackCwd) : null), title, messages };
 }
 
 // ---- Backing up ----
@@ -279,6 +290,7 @@ function backupOne(index, dir, item, { quality, maxBytes }) {
     last_ts: last,
     cwd: meta.cwd,
     title: meta.title,
+    title_v: TITLE_VERSION,
     messages: meta.messages,
   });
   return "backed";
@@ -334,10 +346,10 @@ function listJsonl(dir) {
 //   useIndex: also catch up on the sources recorded in the index
 //   siblings: also scan the folders of the recorded sources (CLI `run`)
 //   limit, budgetMs: at most `limit` extra files, stop starting new ones after budgetMs (hooks); Infinity for none
-// Returns { disabled?, busy?, backed, unchanged, skipped, errors, pruned, ms }.
+// Returns { disabled?, busy?, backed, unchanged, skipped, errors, pruned, retitled, ms }.
 export function runBackup(opts = {}) {
   const t0 = Date.now();
-  const res = { backed: [], unchanged: 0, skipped: 0, errors: 0, pruned: 0, ms: 0 };
+  const res = { backed: [], unchanged: 0, skipped: 0, errors: 0, pruned: 0, retitled: 0, ms: 0 };
   const settings = opts.settings ?? backupSettings(null);
   if (!settings.enabled) return { ...res, disabled: true };
   const quality = opts.quality ?? 5;
@@ -421,8 +433,27 @@ export function runBackup(opts = {}) {
       attempt(item);
     }
 
+    // Old entries (no title_v 2): retitle from the .br backup; same budget and limit as the catch-up.
+    let retitled = 0;
+    const tRe = Date.now();
+    for (const [id, e] of index) {
+      if (e.title_v === TITLE_VERSION) continue;
+      if (retitled >= limit || Date.now() - tRe + ((Number(e.bytes_raw) || 0) / 1e6) * EST_MS_PER_MB > budgetMs) break;
+      try {
+        const file = backupFilePath(id, e);
+        if (!file) continue;
+        const raw = brotliDecompressSync(readFileSync(file), { maxOutputLength: MAX_RAW_VIEW_BYTES });
+        index.set(id, { ...e, title: scanTranscript(raw.toString("utf8")).title, title_v: TITLE_VERSION });
+        retitled++;
+      } catch {
+        res.errors++;
+      }
+      touchLock(lock);
+    }
+    res.retitled = retitled;
+
     res.pruned = pruneIndex(index, dir, settings).length;
-    if (res.backed.length || res.pruned) writeIndex(index, dir); // nothing changed: leave the index alone
+    if (res.backed.length || res.pruned || retitled) writeIndex(index, dir); // nothing changed: leave the index alone
   } catch {
     res.errors++;
   } finally {
