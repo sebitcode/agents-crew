@@ -263,7 +263,7 @@ test("dashboard server", async (t) => {
     assert.equal(r.status, 200);
     const j = await r.json();
     const names = j.map((x) => x.name).sort();
-    assert.deepEqual(names, ["agent_map", "dispatch", "meta", "session"]);
+    assert.deepEqual(names, ["agent_map", "dispatch", "meta", "note", "session"]);
     const d = j.find((x) => x.name === "dispatch");
     assert.equal(d.rows, before.dispatch);
     assert.ok(d.columns.some((c) => c.name === "ts" && typeof c.type === "string"));

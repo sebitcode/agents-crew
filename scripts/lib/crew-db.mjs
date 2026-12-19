@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { logDir, logPath } from "../hooks/lib.mjs";
 import { baselineUsd, costUsd } from "./pricing.mjs";
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 const HEAD_BYTES = 256;
 
 const MIGRATIONS = [
@@ -41,6 +41,23 @@ const MIGRATIONS = [
   (db) => {
     const have = new Set(db.prepare("PRAGMA table_info(dispatch)").all().map((c) => c.name));
     if (!have.has("started_at")) db.exec("ALTER TABLE dispatch ADD COLUMN started_at TEXT");
+  },
+  // v4: context notes (see lib/notes.mjs). Idempotent.
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS note (
+        id INTEGER PRIMARY KEY,
+        scope TEXT NOT NULL CHECK(scope IN ('repo','global')),
+        repo TEXT,
+        kind TEXT NOT NULL,
+        text TEXT NOT NULL,
+        source TEXT NOT NULL CHECK(source IN ('lead','user')),
+        created TEXT, updated TEXT, last_used TEXT,
+        hits INTEGER DEFAULT 0,
+        expires TEXT
+      );
+      CREATE INDEX IF NOT EXISTS note_scope_repo ON note(scope, repo);
+    `);
   },
 ];
 
@@ -695,7 +712,7 @@ export function daily(db, opts = {}) {
 }
 
 // ---- Raw table browser (read-only). Table names come only from this fixed allow-list. ----
-export const DATA_TABLES = ["session", "dispatch", "meta", "agent_map"];
+export const DATA_TABLES = ["session", "dispatch", "meta", "agent_map", "note"];
 const qid = (name) => `"${String(name).replaceAll('"', '""')}"`;
 
 function existingTables(db) {

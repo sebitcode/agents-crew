@@ -395,7 +395,7 @@ export function toolkitLines(t, audience) {
 }
 
 // Short status block shown to the user at session start. Plain ASCII marks.
-export function statusSummary({ version, roles, mode, t, ui, config }) {
+export function statusSummary({ version, roles, mode, t, ui, config, notes }) {
   const mark = (on) => (on ? "[on]" : "[off]");
   const logOn = loggingOn();
   const guardOn = String(process.env.AGENTS_CREW_BG_GUARD ?? "crew").toLowerCase() !== "off";
@@ -420,6 +420,8 @@ export function statusSummary({ version, roles, mode, t, ui, config }) {
     repo.push(`${mark(t.blocksRepo)} Caveman Blocks`);
     if (!t.blocksRepo) enable.push("`caveman-blocks init` (repo blocks)");
   } else enable.push("install caveman-blocks (see caveman docs)");
+  if (notes?.state === "on") repo.push(`[on] notes ${notes.count}`);
+  else if (notes?.state === "unsupported") repo.push("[--] notes (Node 22.13+ needed)");
   if (!t.caveman) enable.push("install caveman (see its docs)");
   if (!logOn) enable.push("AGENTS_CREW_LOG=on (crew log)");
   if (!guardOn) enable.push("AGENTS_CREW_BG_GUARD=crew (bg guard)");

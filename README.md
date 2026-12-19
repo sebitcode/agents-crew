@@ -57,10 +57,12 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
 - `agents/crew-*.md` — one file per role (Claude Code; converted for OpenCode).
 - `commands/` — `crew` (run a task with the crew), `crew-plan` (show the
   dispatch plan only), `crew-roles` (list roles), `crew-log` (what the crew did), `crew-stats` (stats),
-  `crew-dashboard` (dashboard URL), `crew-config` (effective routes).
+  `crew-dashboard` (dashboard URL), `crew-config` (effective routes),
+  `crew-note` (context notes).
 - `scripts/crew-log.mjs` — summarises the activity log.
 - `scripts/crew-config.mjs` — prints the effective routes and config files.
 - `scripts/crew-stats.mjs` — stats CLI (tables by role and model) over the SQLite index.
+- `scripts/crew-notes.mjs` — context notes CLI (add, rm, edit, list, prune).
 - `scripts/lib/` — shared code, including `crew-db.mjs` (SQLite index of the log).
 - `scripts/dashboard/` — local dashboard server, UI and auto start/stop lifecycle.
 - `hooks/hooks.json` — optional hooks that make the lead orchestrate by default
@@ -227,6 +229,7 @@ Commands (from a clone, `pnpm crew:config`, `pnpm crew:stats`, `pnpm crew:dashbo
 - `/agents-crew:crew-stats [--since ISO] [--repo PATH]` - stats per role and model.
 - `/agents-crew:crew-dashboard` - dashboard URL, or why it is not running. It never starts a server.
 - `/agents-crew:crew-config [--json]` - effective routes table, config files and warnings.
+- `/agents-crew:crew-note [add <text> | rm <id> | list]` - context notes (see Context notes).
 
 ### Stats database and dashboard
 
@@ -317,6 +320,32 @@ Security:
 - It refuses cross-site requests. It is read-only.
 - It has no login. On a shared machine, other local users can read it.
 
+## Context notes
+
+A small persistent notebook for durable facts: decisions, conventions, gotchas,
+useful commands. The lead writes notes by itself (rules in the orchestrator
+skill) and removes obsolete ones; you can do the same with `/agents-crew:crew-note`.
+At session start the relevant notes are injected into the lead's context
+(about 400 tokens at most): gotchas first, then conventions, decisions,
+commands, facts, todos.
+
+- Scope: `repo` (the repo root, found by `.git`) or `global` (every repo).
+- Kinds: `decision`, `convention`, `gotcha`, `command`, `fact`, `todo`.
+- A note is 1 to 300 characters. Text that looks like a secret (API keys, tokens, private keys, `password=`) is rejected.
+- Same text twice only refreshes the note. Notes can expire (`--expires 7d`).
+- Cap: 40 per repo and 40 global. Over the cap, the lowest score goes first (kind, recency, use); lead notes go before yours.
+- Stored in the stats database (`crew.db`, table `note`), so they show in the dashboard Data tab (read-only). Needs Node 22.13+.
+- `AGENTS_CREW_NOTES=off` turns the injection off.
+
+```bash
+pnpm crew:notes add --kind gotcha "pnpm test:fast skips the slow lifecycle suite"
+pnpm crew:notes add --scope global --kind convention "answer in Spanish"
+pnpm crew:notes list        # this repo + global; --all for every repo, --json
+pnpm crew:notes rm 12
+pnpm crew:notes edit 12 "new text"
+pnpm crew:notes prune       # drop expired notes, enforce the cap
+```
+
 ## Requirements
 
 - Node.js 18+ on `PATH`. Hooks and the scripts in `scripts/` run with `node`.
@@ -360,7 +389,8 @@ Install from GitHub:
 
 Commands: `/agents-crew:crew <task>`, `/agents-crew:crew-plan <task>`,
 `/agents-crew:crew-roles`, `/agents-crew:crew-log`, `/agents-crew:crew-stats`,
-`/agents-crew:crew-dashboard`, `/agents-crew:crew-config`.
+`/agents-crew:crew-dashboard`, `/agents-crew:crew-config`,
+`/agents-crew:crew-note`.
 
 ## Codex
 

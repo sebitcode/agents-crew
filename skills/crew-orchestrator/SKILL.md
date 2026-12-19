@@ -94,3 +94,10 @@ Still pick effort level per phase where host lets you set one.
 ## 8. Final report
 
 End with: what changed, dispatch table with `Result` column (role, tier, effort, why, result), what verified, what not verified.
+
+## 9. Context notes
+
+Small notebook, injected at session start as `Context notes`; that block also gives the `crew-notes.mjs` command line to add (`add`) and remove (`rm`).
+- Add after a decision, a discovered gotcha or convention, a useful command, or a lasting user preference. Short, one fact, max 3 per task. Repo-specific: default scope. True in every repo (user preference, personal setup): `--scope global`.
+- Remove (`rm <id>`) a note once fixed, obsolete or contradicted. Changed fact: edit or replace; never keep both.
+- Never store secrets, task chatter, progress, or what code or git history already shows.

@@ -65,10 +65,17 @@ if (mode !== "off") {
   } catch {}
 }
 let context = "";
+let notes = null; // context notes: { state, count, shown, lines } or null
 if (mode !== "off") {
   const { lines, models, config: cfg } = roster(input.cwd ?? process.cwd());
   config = cfg;
   const tk = toolkitLines(t, "lead");
+  // Context notes: optional, fail-soft, loaded only when enabled (keeps startup fast when off).
+  if (String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {
+    try {
+      notes = await (await import("../lib/notes.mjs")).sessionNotes(input.cwd ?? process.cwd());
+    } catch {}
+  }
   context = [
     "Agents Crew active. You are LEAD orchestrator.",
     "Multi-step task: load `crew-orchestrator` skill, follow it:",
@@ -84,6 +91,12 @@ if (mode !== "off") {
     ...(tk.length ? ["Toolkit:", ...tk] : []),
     ...(ui && (ui.state === "running" || ui.state === "starting")
       ? [`Dashboard: ${ui.url} (auto, closes when last chat ends).`]
+      : []),
+    ...(notes?.state === "on"
+      ? [
+          ...(notes.shown ? [`Context notes (${notes.shown} of ${notes.count}):`, ...notes.lines] : []),
+          `Notes: keep durable, reusable facts only (decisions, conventions, gotchas, commands, setup facts). Add: node "${join(ROOT, "scripts", "crew-notes.mjs").replace(/\\/g, "/")}" add --source lead --kind <k> [--scope global] "<text>". Remove obsolete or wrong: same script, rm <id>. Never store secrets, task chatter or things obvious from code/git. Update instead of duplicating. At most 3 adds per task.`,
+        ]
       : []),
     `Session source: ${input.source ?? "unknown"}.`,
   ]
@@ -107,7 +120,7 @@ if (showStatus) {
   try {
     roles = readdirSync(join(ROOT, "agents")).filter((f) => f.endsWith(".md")).length;
   } catch {}
-  const summary = statusSummary({ version, roles, mode, t, ui, config });
+  const summary = statusSummary({ version, roles, mode, t, ui, config, notes });
   if (context) out.hookSpecificOutput.additionalContext += "\nUser sees a plugin status summary at start. Its Enable items are suggestions: user decides; never run them yourself.";
   notify(summary, out);
 } else if (context) {
