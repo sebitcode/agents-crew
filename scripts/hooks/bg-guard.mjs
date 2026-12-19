@@ -67,7 +67,8 @@ function startsBackground(input) {
   const tool = input.tool_input ?? {};
   if (input.tool_name === "Monitor") return "Monitor";
   if (tool.run_in_background === true) return "run_in_background";
-  const cmd = String(tool.command ?? "");
+  // Quoted text is data (a grep pattern, an echo), not a command: blank it before matching.
+  const cmd = String(tool.command ?? "").replace(/"[^"]*"|'[^']*'/g, '""');
   const hit = DETACHED.find((re) => re.test(cmd));
   return hit ? `detached command (${shorten(cmd, 40)})` : null;
 }

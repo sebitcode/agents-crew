@@ -8,21 +8,12 @@
 // Optional: the crew-orchestrator skill works without it.
 // Set AGENTS_CREW_MODE=off to disable.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { crewMode, emit, readStdin } from "./lib.mjs";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { ROOT, crewMode, notify, readStdin, readText, routeInfo, statusSummary, toolkit, toolkitLines } from "./lib.mjs";
+import { dashboardEnabled, ensureServer, touchLease } from "../dashboard/lifecycle.mjs";
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const SKILL = join(ROOT, "skills", "crew-orchestrator", "references");
-
-function read(path) {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return "";
-  }
-}
+const read = readText;
 
 function frontmatter(text) {
   const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
@@ -34,33 +25,10 @@ function frontmatter(text) {
   return out;
 }
 
-// Markdown table rows as arrays of trimmed cells (header and divider skipped).
-function tableRows(text, heading) {
-  const start = text.indexOf(heading);
-  if (start === -1) return [];
-  const rows = [];
-  for (const line of text.slice(start).split(/\r?\n/).slice(1)) {
-    if (line.startsWith("#")) break;
-    if (!line.startsWith("|") || /^\|\s*-/.test(line)) continue;
-    rows.push(line.split("|").slice(1, -1).map((c) => c.trim().replace(/`/g, "")));
-  }
-  return rows.slice(1); // drop header
-}
-
 function roster() {
-  // Default route per role: first row per role wins (builder has a fast/low variant).
-  const routes = new Map();
-  const variants = new Map();
-  for (const [role, tier, effort, , when] of tableRows(read(join(SKILL, "routing.md")), "## Default route per role")) {
-    if (!routes.has(role)) routes.set(role, `${tier}/${effort}`);
-    else variants.set(role, `${tier}/${effort} for ${when.toLowerCase()}`);
-  }
-
-  // Tier -> Claude Code model.
-  const models = tableRows(read(join(SKILL, "platforms.md")), "## Claude Code")
-    .filter((r) => r.length >= 2)
-    .map(([tier, model]) => `${tier}=${model}`)
-    .join(", ");
+  const { routes: rawRoutes, variants, tierModel } = routeInfo();
+  const routes = new Map([...rawRoutes].map(([k, v]) => [k, `${v.tier}/${v.effort}`]));
+  const models = [...tierModel].map(([tier, model]) => `${tier}=${model}`).join(", ");
 
   const dir = join(ROOT, "agents");
   const lines = [];
@@ -82,24 +50,63 @@ function roster() {
 
 const input = await readStdin();
 
-if (crewMode() !== "off") {
+const mode = crewMode();
+const t = toolkit(input.cwd ?? process.cwd());
+// Dashboard: this chat holds a lease; the server starts if none runs and stops when no lease is live.
+let ui;
+if (mode !== "off") {
+  try {
+    if (touchLease(input.session_id)) ui = ensureServer();
+    else {
+      const en = dashboardEnabled();
+      if (!en.ok) ui = ensureServer(); // reports off / unsupported, writes nothing
+    }
+  } catch {}
+}
+let context = "";
+if (mode !== "off") {
   const { lines, models } = roster();
-  emit(
-    "SessionStart",
-    [
-      "Agents Crew active. You are LEAD orchestrator.",
-      "Multi-step task: load `crew-orchestrator` skill, follow it:",
-      "triage -> scout -> plan -> route -> dispatch -> integrate -> verify.",
-      "Use cheapest tier+effort that works. Trivial request: answer directly.",
-      "Every crew dispatch sets `model` and `effort`. Final report has dispatch table with Result column.",
-      "",
-      "Crew roles: role | default tier/effort | file access | what, when. Claude Code subagent_type = `agents-crew:<role>`.",
-      ...lines,
-      models ? `Tier -> model (Claude Code): ${models}.` : "",
-      "Failed attempt: retry once with better brief, then raise one step (effort first, then tier). Full rules: crew-orchestrator references/routing.md.",
-      `Session source: ${input.source ?? "unknown"}.`,
-    ]
-      .filter((l) => l !== "")
-      .join("\n"),
-  );
+  const tk = toolkitLines(t, "lead");
+  context = [
+    "Agents Crew active. You are LEAD orchestrator.",
+    "Multi-step task: load `crew-orchestrator` skill, follow it:",
+    "triage -> scout -> plan -> route -> dispatch -> integrate -> verify.",
+    "Use cheapest tier+effort that works. Trivial request: answer directly.",
+    "Every crew dispatch sets `model` and `effort`. Final report has dispatch table with Result column.",
+    "",
+    "Crew roles: role | default tier/effort | file access | what, when. Claude Code subagent_type = `agents-crew:<role>`.",
+    ...lines,
+    models ? `Tier -> model (Claude Code): ${models}.` : "",
+    "Failed attempt: retry once with better brief, then raise one step (effort first, then tier). Full rules: crew-orchestrator references/routing.md.",
+    ...(tk.length ? ["Toolkit:", ...tk] : []),
+    ...(ui && (ui.state === "running" || ui.state === "starting")
+      ? [`Dashboard: ${ui.url} (auto, closes when last chat ends).`]
+      : []),
+    `Session source: ${input.source ?? "unknown"}.`,
+  ]
+    .filter((l) => l !== "")
+    .join("\n");
+}
+
+const out = {};
+if (context) out.hookSpecificOutput = { hookEventName: "SessionStart", additionalContext: context };
+// The status block is shown only on a fresh start or resume (or unknown source): clear and
+// compact re-inject context but do not need to nag the user again.
+const showStatus =
+  String(process.env.AGENTS_CREW_STATUS ?? "on").toLowerCase() !== "off" &&
+  (input.source == null || input.source === "startup" || input.source === "resume");
+if (showStatus) {
+  let version = "?";
+  try {
+    version = JSON.parse(read(join(ROOT, "package.json"))).version ?? "?";
+  } catch {}
+  let roles = 0;
+  try {
+    roles = readdirSync(join(ROOT, "agents")).filter((f) => f.endsWith(".md")).length;
+  } catch {}
+  const summary = statusSummary({ version, roles, mode, t, ui });
+  if (context) out.hookSpecificOutput.additionalContext += "\nUser sees a plugin status summary at start. Its Enable items are suggestions: user decides; never run them yourself.";
+  notify(summary, out);
+} else if (context) {
+  process.stdout.write(JSON.stringify(out));
 }

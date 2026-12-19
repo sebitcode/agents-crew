@@ -1,0 +1,301 @@
+// Local read-only dashboard over the Agents Crew SQLite index. No dependencies.
+// Binds to 127.0.0.1 only. Usage: node scripts/dashboard/server.mjs [--port 4319] [--auto]
+// --auto: started by the hooks; writes server.json and exits when no chat lease is live.
+
+import { createServer, get as httpGet } from "node:http";
+import { mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import * as crewDb from "../lib/crew-db.mjs";
+import { dashboardDir, liveLeaseCount, portBusyPath, serverInfoPath } from "./lifecycle.mjs";
+
+const { byModel, byRole, daily, dispatches, ingest, openDb, repos, sessions, summary } = crewDb;
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+// Fixed allow-list: only these two files are ever served.
+const STATIC = {
+  "/": { file: join(HERE, "index.html"), type: "text/html; charset=utf-8" },
+  "/index.html": { file: join(HERE, "index.html"), type: "text/html; charset=utf-8" },
+  "/app.js": { file: join(HERE, "app.js"), type: "text/javascript; charset=utf-8" },
+};
+const INGEST_MIN_MS = 2000;
+let lastIngestAt = 0;
+let lastIngestFailed = false;
+const DEFAULT_PORT = 4319;
+const WATCHDOG_MS = 15000;
+
+const ROUTES = {
+  "/api/summary": summary,
+  "/api/roles": byRole,
+  "/api/models": byModel,
+  "/api/sessions": sessions,
+  "/api/dispatches": dispatches,
+  "/api/repos": repos,
+  "/api/daily": daily,
+};
+
+const SECURITY_HEADERS = {
+  "Content-Security-Policy":
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  "X-Frame-Options": "DENY",
+  "Cross-Origin-Resource-Policy": "same-origin",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+};
+
+function send(res, status, type, body, extra = {}) {
+  res.writeHead(status, { ...SECURITY_HEADERS, "Content-Type": type, "Cache-Control": "no-store", ...extra });
+  res.end(body);
+}
+
+function sendJson(res, status, obj, extra) {
+  send(res, status, "application/json; charset=utf-8", JSON.stringify(obj), extra);
+}
+
+const fail = (res, status, message, extra) => sendJson(res, status, { error: message }, extra);
+
+// Returns { opts } or { error }.
+function parseQuery(params) {
+  const opts = {};
+  const since = params.get("since");
+  if (since !== null && since !== "") {
+    try {
+      const norm = crewDb.normalizeSince(since);
+      if (norm !== undefined) opts.since = norm;
+    } catch {
+      return { error: "since must be an ISO date" };
+    }
+  }
+  const limit = params.get("limit");
+  if (limit !== null && limit !== "") {
+    const n = Number(limit);
+    if (!/^\d+$/.test(limit) || !Number.isInteger(n) || n < 1 || n > 1000) {
+      return { error: "limit must be an integer from 1 to 1000" };
+    }
+    opts.limit = n;
+  }
+  for (const key of ["repo", "session", "role"]) {
+    const v = params.get(key);
+    if (v === null || v === "") continue;
+    if (v.length > 500) return { error: `${key} must be at most 500 characters` };
+    opts[key] = v;
+  }
+  return { opts };
+}
+
+export function createDashboardServer({ db }) {
+  let currentDb = db ?? null;
+  const server = createServer((req, res) => {
+    try {
+      handle(req, res);
+    } catch {
+      if (!res.headersSent) fail(res, 500, "internal error");
+      else res.end();
+    }
+  });
+
+  server.setDb = (d) => {
+    currentDb = d;
+  };
+
+  function hostAllowed(req) {
+    const port = server.address()?.port;
+    if (!port) return false;
+    const host = String(req.headers.host ?? "").toLowerCase();
+    return host === `127.0.0.1:${port}` || host === `localhost:${port}`;
+  }
+
+  function handle(req, res) {
+    if (!hostAllowed(req)) return fail(res, 403, "forbidden host");
+    const site = req.headers["sec-fetch-site"];
+    if (site !== undefined && site !== "same-origin" && site !== "none") return fail(res, 403, "cross-site request refused");
+    if (req.method !== "GET") return fail(res, 405, "method not allowed", { Allow: "GET" });
+
+    let url;
+    try {
+      url = new URL(req.url ?? "/", "http://localhost");
+    } catch {
+      return fail(res, 400, "bad request");
+    }
+
+    if (url.pathname === "/api/health") return sendJson(res, 200, { ok: true, app: "agents-crew-dashboard", pid: process.pid });
+
+    const asset = Object.hasOwn(STATIC, url.pathname) ? STATIC[url.pathname] : null;
+    if (asset) {
+      let body;
+      try {
+        body = readFileSync(asset.file);
+      } catch {
+        return fail(res, 500, "asset missing");
+      }
+      return send(res, 200, asset.type, body);
+    }
+
+    const fn = Object.hasOwn(ROUTES, url.pathname) ? ROUTES[url.pathname] : null;
+    if (!fn) return fail(res, 404, "not found");
+
+    if (!currentDb) return fail(res, 503, "starting", { "Retry-After": "1" });
+
+    const parsed = parseQuery(url.searchParams);
+    if (parsed.error) return fail(res, 400, parsed.error);
+
+    // Throttled: at most one ingest per INGEST_MIN_MS. On failure keep serving indexed data.
+    const now = Date.now();
+    if (now - lastIngestAt >= INGEST_MIN_MS) {
+      lastIngestAt = now;
+      try {
+        ingest(currentDb);
+        lastIngestFailed = false;
+      } catch (e) {
+        lastIngestFailed = true;
+        console.error("ingest failed: " + (e?.message ?? String(e)));
+      }
+    }
+    const extra = lastIngestFailed ? { "X-Ingest-Error": "1" } : undefined;
+    try {
+      return sendJson(res, 200, fn(currentDb, parsed.opts), extra);
+    } catch (e) {
+      console.error("query failed: " + (e?.message ?? String(e)));
+      return fail(res, 500, "query failed", extra);
+    }
+  }
+
+  return server;
+}
+
+function parsePort(argv) {
+  const i = argv.indexOf("--port");
+  if (i === -1) return DEFAULT_PORT;
+  const n = Number(argv[i + 1]);
+  if (!Number.isInteger(n) || n < 0 || n > 65535) {
+    console.error("--port needs an integer from 0 to 65535");
+    process.exit(1);
+  }
+  return n;
+}
+
+// Owns server.json: only deletes it when it still holds our pid.
+function writeServerInfo(port) {
+  try {
+    mkdirSync(dashboardDir(), { recursive: true });
+    writeFileSync(serverInfoPath(), JSON.stringify({ pid: process.pid, port, startedAt: new Date().toISOString() }));
+  } catch {}
+}
+
+// True when our own dashboard answers /api/health on the port.
+async function isOurDashboard(port) {
+  if (await probeDashboard(port)) return true;
+  await new Promise((r) => setTimeout(r, 300));
+  return probeDashboard(port);
+}
+
+function probeDashboard(port) {
+  return new Promise((resolve) => {
+    try {
+      const req = httpGet({ host: "127.0.0.1", port, path: "/api/health", timeout: 1000 }, (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => (body += c));
+        res.on("end", () => {
+          try {
+            resolve(JSON.parse(body)?.app === "agents-crew-dashboard");
+          } catch {
+            resolve(false);
+          }
+        });
+        res.on("error", () => resolve(false));
+      });
+      req.on("timeout", () => req.destroy());
+      req.on("error", () => resolve(false));
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+function removeServerInfo() {
+  try {
+    const info = JSON.parse(readFileSync(serverInfoPath(), "utf8"));
+    if (info?.pid === process.pid) unlinkSync(serverInfoPath());
+  } catch {}
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const auto = argv.includes("--auto");
+  const port = parsePort(argv);
+  let db = null;
+  const openOrExit = async () => {
+    try {
+      db = await openDb();
+    } catch (e) {
+      console.error(e?.message ?? String(e));
+      process.exit(1);
+    }
+  };
+  // Manual mode opens the db first. Auto mode opens it after a successful listen.
+  if (!auto) await openOrExit();
+  const server = createDashboardServer({ db });
+  server.on("error", (e) => {
+    // Auto mode: another chat's server (or another program) holds the port. Stay quiet.
+    if (auto && e.code === "EADDRINUSE") {
+      isOurDashboard(port).then((ours) => {
+        let holderIsAuto = false;
+        try {
+          holderIsAuto = Number.isInteger(JSON.parse(readFileSync(serverInfoPath(), "utf8"))?.pid);
+        } catch {}
+        // Foreign holder: busy. Our dashboard without server.json (manual): ours.
+        if (!ours || !holderIsAuto) {
+          try {
+            mkdirSync(dashboardDir(), { recursive: true });
+            const marker = { port, at: new Date().toISOString() };
+            if (ours) marker.ours = true;
+            writeFileSync(portBusyPath(), JSON.stringify(marker));
+          } catch {}
+        }
+        process.exit(0);
+      });
+      return;
+    }
+    if (e.code === "EADDRINUSE") console.error(`Port ${port} is already in use. Try: --port <other>`);
+    else console.error(`Server error: ${e.message}`);
+    process.exit(1);
+  });
+  let closing = false;
+  const shutdown = () => {
+    if (closing) return;
+    closing = true;
+    server.close(() => {
+      try {
+        db.close();
+      } catch {}
+      process.exit(0);
+    });
+    server.closeAllConnections?.();
+  };
+  server.listen(port, "127.0.0.1", () => {
+    if (auto) {
+      openOrExit().then(() => server.setDb(db));
+      writeServerInfo(server.address().port);
+      try {
+        unlinkSync(portBusyPath());
+      } catch {}
+      process.on("exit", removeServerInfo);
+      // Stop when no chat holds a live lease.
+      setInterval(() => {
+        // Heartbeat: hooks treat a server.json older than 45s as dead.
+        try {
+          const now = new Date();
+          utimesSync(serverInfoPath(), now, now);
+        } catch {}
+        if (liveLeaseCount({ prune: true }) === 0) shutdown();
+      }, WATCHDOG_MS);
+    } else {
+      console.log(`Agents Crew dashboard: http://127.0.0.1:${server.address().port}/  (Ctrl+C to stop)`);
+    }
+  });
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

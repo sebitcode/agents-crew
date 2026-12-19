@@ -1,0 +1,305 @@
+"use strict";
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var state = { session: null, timer: null, running: false, pending: false, seq: 0, ingestError: false };
+
+  // All data is untrusted: build nodes with createElement/textContent only.
+  function el(tag, attrs) {
+    var n = document.createElement(tag);
+    if (attrs) for (var k in attrs) {
+      if (k === "text") n.textContent = attrs[k];
+      else if (k === "class") n.className = attrs[k];
+      else n.setAttribute(k, attrs[k]);
+    }
+    for (var i = 2; i < arguments.length; i++) if (arguments[i]) n.appendChild(arguments[i]);
+    return n;
+  }
+  function svg(tag, attrs) {
+    var n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (var k in attrs) n.setAttribute(k, attrs[k]);
+    return n;
+  }
+  function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
+  function cell(text, cls) { return el("td", { text: text, class: cls || "" }); }
+
+  function fmtNum(n) { return Number(n || 0).toLocaleString("en-US"); }
+  function fmtTokens(n) {
+    n = Number(n || 0);
+    if (n >= 1e9) return (n / 1e9).toFixed(1).replace(/\.0$/, "") + "B";
+    if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
+    if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "k";
+    return String(n);
+  }
+  function fmtDur(ms) {
+    if (ms === null || ms === undefined) return "–";
+    var s = Math.round(Number(ms) / 1000);
+    if (s < 60) return s + "s";
+    var m = Math.floor(s / 60);
+    if (m < 60) return m + "m " + String(s % 60).padStart(2, "0") + "s";
+    return Math.floor(m / 60) + "h " + String(m % 60).padStart(2, "0") + "m";
+  }
+  function fmtTime(iso) {
+    if (!iso) return "–";
+    var d = new Date(iso);
+    return isNaN(d) ? String(iso) : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+  function repoName(r) {
+    if (!r) return "(unknown)";
+    var parts = String(r).split(/[\\/]/).filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : String(r);
+  }
+
+  function sinceValue() {
+    var v = $("since").value;
+    var hours = { "24h": 24, "7d": 168, "30d": 720 }[v];
+    return hours ? new Date(Date.now() - hours * 3600e3).toISOString() : "";
+  }
+  // Filter values are read once per refresh and reused for every request in it.
+  function snap() { return { since: sinceValue(), repo: $("repo").value }; }
+  function query(extra, sn) {
+    sn = sn || snap();
+    var p = new URLSearchParams();
+    if (sn.since) p.set("since", sn.since);
+    if (sn.repo) p.set("repo", sn.repo);
+    if (extra) for (var k in extra) p.set(k, extra[k]);
+    var q = p.toString();
+    return q ? "?" + q : "";
+  }
+  function get(path, extra, sn) {
+    return fetch(path + query(extra, sn), { headers: { Accept: "application/json" } }).then(function (res) {
+      if (res.headers.get("X-Ingest-Error")) state.ingestError = true;
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        if (!res.ok) throw new Error(path + ": " + (body && body.error ? body.error : "HTTP " + res.status));
+        return body;
+      });
+    });
+  }
+
+  function badge(status) {
+    var s = status || "unknown";
+    var cls = s === "done" || s === "blocked" || s === "running" || s === "stale" ? s : "other";
+    var icon = { done: "✓", blocked: "✕", running: "●", stale: "◌" }[cls] || "?";
+    return el("span", { class: "badge " + cls }, el("span", { "aria-hidden": "true", text: icon }), el("span", { text: s }));
+  }
+
+  function head(table, cols) {
+    var tr = el("tr");
+    cols.forEach(function (c) {
+      var th = el("th", { scope: "col", text: c[0], class: c[1] || "" });
+      tr.appendChild(th);
+    });
+    table.appendChild(el("thead", null, tr));
+  }
+  function share(pct) {
+    var fill = el("span", { class: "fill" });
+    fill.style.width = Math.max(0, Math.min(100, pct)) + "%";
+    return el("td", null, el("div", { class: "share" },
+      el("span", { class: "track", "aria-hidden": "true" }, fill),
+      el("span", { class: "pct", text: Math.round(pct) + "%" })));
+  }
+
+  function renderKpis(s) {
+    var items = [
+      ["Sessions", fmtNum(s.sessions)], ["Dispatches", fmtNum(s.dispatches)], ["Done", fmtNum(s.done)],
+      ["Blocked", fmtNum(s.blocked)], ["Running", fmtNum(s.running)], ["Stale", fmtNum(s.stale)], ["Tokens", fmtTokens(s.tokens)],
+      ["Total time", fmtDur(s.duration_ms)]
+    ];
+    var dl = $("kpis"); clear(dl);
+    items.forEach(function (i) {
+      dl.appendChild(el("div", { class: "kpi" }, el("dt", { text: i[0] }), el("dd", { text: i[1] })));
+    });
+  }
+
+  function barChart(rows, key, cls, label, fmt) {
+    var W = 720, H = 140, padL = 40, padB = 20, padT = 8;
+    var max = Math.max.apply(null, rows.map(function (r) { return Number(r[key]) || 0; }).concat([1]));
+    var s = svg("svg", { "class": "chart", viewBox: "0 0 " + W + " " + H, role: "img",
+      "aria-label": label + " per day, " + rows.length + " days; values in the table below the chart." });
+    var plotW = W - padL - 8, plotH = H - padB - padT;
+    s.appendChild(svg("line", { x1: padL, y1: padT + plotH, x2: W - 8, y2: padT + plotH }));
+    var top = svg("text", { x: padL - 4, y: padT + 8, "text-anchor": "end" }); top.textContent = fmt(max); s.appendChild(top);
+    var zero = svg("text", { x: padL - 4, y: padT + plotH, "text-anchor": "end" }); zero.textContent = "0"; s.appendChild(zero);
+    var slot = plotW / Math.max(rows.length, 1), bw = Math.max(2, Math.min(28, slot * 0.7));
+    var every = Math.ceil(rows.length / 8);
+    rows.forEach(function (r, i) {
+      var v = Number(r[key]) || 0, h = Math.round((v / max) * plotH);
+      var x = padL + i * slot + (slot - bw) / 2;
+      var rect = svg("rect", { "class": cls, x: x, y: padT + plotH - h, width: bw, height: Math.max(h, v > 0 ? 1 : 0), rx: 2 });
+      var t = svg("title", {}); t.textContent = r.day + ": " + fmt(v) + " " + label.toLowerCase(); rect.appendChild(t);
+      s.appendChild(rect);
+      if (i % every === 0) {
+        var tx = svg("text", { x: x + bw / 2, y: H - 6, "text-anchor": "middle" });
+        tx.textContent = String(r.day).slice(5); s.appendChild(tx);
+      }
+    });
+    return s;
+  }
+  function renderDaily(rows) {
+    var box = $("charts"), t = $("daily-table");
+    clear(box); clear(t);
+    if (!rows.length) { box.appendChild(el("p", { class: "state", text: "No daily data in the last 30 days." })); return; }
+    box.appendChild(barChart(rows, "dispatches", "bar-d", "Dispatches", fmtNum));
+    box.appendChild(barChart(rows, "tokens", "bar-t", "Tokens", fmtTokens));
+    head(t, [["Day"], ["Dispatches", "num"], ["Tokens", "num"]]);
+    var tb = el("tbody");
+    rows.forEach(function (r) {
+      tb.appendChild(el("tr", null, cell(r.day), cell(fmtNum(r.dispatches), "num"), cell(fmtNum(r.tokens), "num")));
+    });
+    t.appendChild(tb);
+  }
+
+  function renderRoles(rows) {
+    var t = $("role-table"); clear(t);
+    head(t, [["Role"], ["Runs", "num"], ["Done", "num"], ["Blocked", "num"], ["Tokens", "num"], ["Avg", "num"], ["Share"]]);
+    var total = rows.reduce(function (a, r) { return a + (r.runs || 0); }, 0) || 1;
+    var tb = el("tbody");
+    rows.forEach(function (r) {
+      tb.appendChild(el("tr", null, cell(r.role || "(none)"), cell(fmtNum(r.runs), "num"), cell(fmtNum(r.done), "num"),
+        cell(fmtNum(r.blocked), "num"), cell(fmtTokens(r.tokens), "num"), cell(fmtDur(r.avg_ms), "num"), share(100 * r.runs / total)));
+    });
+    t.appendChild(tb);
+  }
+  function renderModels(rows) {
+    var t = $("model-table"); clear(t);
+    head(t, [["Model"], ["Runs", "num"], ["Tokens", "num"], ["Avg", "num"], ["Share"]]);
+    var total = rows.reduce(function (a, r) { return a + (r.runs || 0); }, 0) || 1;
+    var tb = el("tbody");
+    rows.forEach(function (r) {
+      var names = Array.isArray(r.resolved) ? r.resolved.filter(Boolean).join(", ") : "";
+      var mc = el("td", null, el("span", { text: r.model }));
+      if (names) mc.appendChild(el("span", { class: "sub", text: names }));
+      tb.appendChild(el("tr", null, mc, cell(fmtNum(r.runs), "num"), cell(fmtTokens(r.tokens), "num"),
+        cell(fmtDur(r.avg_ms), "num"), share(100 * r.runs / total)));
+    });
+    t.appendChild(tb);
+  }
+
+  function renderSessions(rows) {
+    var t = $("session-table"); clear(t);
+    if (!rows.length) { t.appendChild(el("caption", { text: "No sessions in this range." })); return; }
+    head(t, [["Session"], ["Repo"], ["Started"], ["Dispatches", "num"], ["Tokens", "num"]]);
+    var tb = el("tbody");
+    rows.forEach(function (r) {
+      var btn = el("button", { type: "button", class: "link", "aria-controls": "detail",
+        "aria-pressed": r.id === state.session ? "true" : "false",
+        "aria-label": "Show dispatches of session " + r.id, text: String(r.id).slice(0, 8) });
+      btn.addEventListener("click", function () {
+        state.session = r.id; renderSessionsSelection();
+        loadDetail(snap()).catch(function (e) { showError(e && e.message ? e.message : "Unknown error"); });
+      });
+      var tr = el("tr", r.id === state.session ? { class: "sel", "data-id": r.id } : { "data-id": r.id }, el("td", null, btn),
+        cell(repoName(r.repo)), cell(fmtTime(r.started)), cell(fmtNum(r.dispatches), "num"), cell(fmtTokens(r.tokens), "num"));
+      tr.cells[1].title = r.repo || "";
+      tb.appendChild(tr);
+    });
+    t.appendChild(tb);
+  }
+  function renderSessionsSelection() {
+    var rows = $("session-table").querySelectorAll("tbody tr");
+    for (var i = 0; i < rows.length; i++) {
+      var on = rows[i].getAttribute("data-id") === state.session;
+      rows[i].className = on ? "sel" : "";
+      rows[i].querySelector("button").setAttribute("aria-pressed", on ? "true" : "false");
+    }
+  }
+
+  function loadDetail(sn) {
+    var box = $("detail"), body = $("detail-body");
+    if (!state.session) { box.hidden = true; return Promise.resolve(); }
+    box.hidden = false;
+    var sid = state.session;
+    return get("/api/dispatches", { session: sid, limit: 200 }, sn).then(function (rows) {
+      if (state.session !== sid) return;
+      clear(body);
+      body.appendChild(el("p", { class: "muted mono", text: "Session " + sid }));
+      if (!rows.length) { body.appendChild(el("p", { class: "state", text: "No dispatches recorded for this session." })); return; }
+      var t = el("table");
+      head(t, [["Time"], ["Role"], ["Model"], ["Effort"], ["Status"], ["Duration", "num"], ["Tokens", "num"], ["Task"]]);
+      var tb = el("tbody");
+      rows.forEach(function (r) {
+        var task = el("td", { class: "task", text: r.task || "–" });
+        if (r.status === "blocked" && r.reason) task.appendChild(el("span", { class: "reason", text: "Reason: " + r.reason }));
+        tb.appendChild(el("tr", null, cell(fmtTime(r.ts)), cell(r.role || "–"), cell(r.resolved_model || r.model || "inherit"),
+          cell(r.effort || "–"), el("td", null, badge(r.status)), cell(fmtDur(r.duration_ms), "num"), cell(fmtTokens(r.tokens), "num"), task));
+      });
+      t.appendChild(tb);
+      body.appendChild(el("div", { class: "scroll", tabindex: "0", role: "region", "aria-label": "Session dispatches table" }, t));
+    });
+  }
+
+  function showError(msg) {
+    var box = $("error"); clear(box);
+    if (msg) box.appendChild(el("div", { class: "banner" }, el("strong", { text: "Could not load data. " }), el("span", { text: msg })));
+  }
+
+  function loadRepos(sn) {
+    var sel = $("repo"), cur = sn.repo;
+    // Repo list ignores the repo filter itself so the select stays complete.
+    var p = new URLSearchParams(); if (sn.since) p.set("since", sn.since);
+    var q = p.toString();
+    return fetch("/api/repos" + (q ? "?" + q : "")).then(function (r) { return r.ok ? r.json() : []; }).then(function (rows) {
+      clear(sel);
+      sel.appendChild(el("option", { value: "", text: "All repos" }));
+      var found = false;
+      rows.forEach(function (r) {
+        if (!r.repo) return;
+        if (r.repo === cur) found = true;
+        sel.appendChild(el("option", { value: r.repo, text: repoName(r.repo) + " (" + r.dispatches + ")", title: r.repo }));
+      });
+      if (cur && !found) sel.appendChild(el("option", { value: cur, text: repoName(cur) }));
+      sel.value = cur;
+    }).catch(function () {});
+  }
+
+  function showStale() {
+    var box = $("stale-note"); clear(box);
+    if (state.ingestError) box.appendChild(el("div", { class: "banner note" }, el("strong", { text: "Data may be stale. " }),
+      el("span", { text: "The latest log import failed; showing what was already indexed." })));
+  }
+
+  function refreshOnce() {
+    var seq = ++state.seq, sn = snap();
+    state.ingestError = false;
+    return loadRepos(sn).then(function () {
+      return Promise.all([get("/api/summary", null, sn), get("/api/daily", null, sn), get("/api/roles", null, sn),
+        get("/api/models", null, sn), get("/api/sessions", { limit: 50 }, sn)]);
+    }).then(function (r) {
+      if (seq !== state.seq) return;
+      showError("");
+      var empty = !r[0].dispatches && !r[4].length;
+      $("empty").hidden = !empty;
+      $("content").hidden = empty;
+      renderKpis(r[0]); renderDaily(r[1]); renderRoles(r[2]); renderModels(r[3]); renderSessions(r[4]);
+      showStale();
+      $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+      return loadDetail(sn);
+    }).catch(function (e) {
+      if (seq === state.seq) showError(e && e.message ? e.message : "Unknown error");
+    });
+  }
+
+  // Never drops a request: a call while busy sets pending, re-run once afterwards.
+  function refresh() {
+    if (state.running) { state.pending = true; return Promise.resolve(); }
+    state.running = true;
+    $("refresh").disabled = true;
+    function loop() {
+      state.pending = false;
+      return refreshOnce().then(function () { if (state.pending) return loop(); });
+    }
+    return loop().then(function () {
+      state.running = false; $("refresh").disabled = false;
+    });
+  }
+
+  function setAuto(on) {
+    if (state.timer) { clearInterval(state.timer); state.timer = null; }
+    if (on) state.timer = setInterval(function () { if (!document.hidden) refresh(); }, 15000);
+  }
+
+  $("refresh").addEventListener("click", refresh);
+  $("auto").addEventListener("change", function (e) { setAuto(e.target.checked); });
+  $("repo").addEventListener("change", function () { state.session = null; refresh(); });
+  $("since").addEventListener("change", function () { state.session = null; refresh(); });
+  refresh();
+})();

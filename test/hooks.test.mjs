@@ -1,0 +1,233 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { REPO, crewEnv, rmTemp, runHook, tempDir } from "./helpers.mjs";
+
+let logDir;
+let env;
+before(() => {
+  logDir = tempDir("crew-hooks-");
+  env = crewEnv(logDir);
+});
+after(() => rmTemp(logDir));
+
+describe("dispatch-gate", () => {
+  const gate = (tool_input, tool_name = "Agent") =>
+    runHook("dispatch-gate.mjs", { tool_name, tool_input, session_id: "s1", cwd: REPO }, env);
+  const deny = (r) => r.json?.hookSpecificOutput?.permissionDecision === "deny";
+  const reason = (r) => r.json.hookSpecificOutput.permissionDecisionReason;
+
+  test("missing model denies, names field and default route", () => {
+    const r = gate({ subagent_type: "agents-crew:crew-scout", effort: "low", description: "find x" });
+    assert.equal(r.status, 0);
+    assert.ok(deny(r));
+    assert.match(reason(r), /missing model/);
+    assert.match(reason(r), /Default: fast\/low = model haiku, effort low/);
+    assert.doesNotMatch(reason(r), /missing effort/);
+  });
+  test("missing effort denies", () => {
+    const r = gate({ subagent_type: "agents-crew:crew-scout", model: "haiku", description: "x" });
+    assert.ok(deny(r));
+    assert.match(reason(r), /missing effort/);
+  });
+  test("missing both names both", () => {
+    const r = gate({ subagent_type: "agents-crew:crew-builder", description: "x" });
+    assert.ok(deny(r));
+    assert.match(reason(r), /missing model.*missing effort/);
+    assert.match(reason(r), /Default: balanced\/medium = model sonnet, effort medium/);
+  });
+  test("model banana denies as invalid", () => {
+    const r = gate({ subagent_type: "agents-crew:crew-scout", model: "banana", effort: "low", description: "x" });
+    assert.ok(deny(r));
+    assert.match(reason(r), /invalid model "banana"/);
+    assert.match(reason(r), /haiku\|sonnet\|opus/);
+  });
+  test("invalid effort denies", () => {
+    const r = gate({ subagent_type: "agents-crew:crew-scout", model: "haiku", effort: "turbo", description: "x" });
+    assert.ok(deny(r));
+    assert.match(reason(r), /invalid effort "turbo"/);
+  });
+  test("valid dispatch is allowed with a notice", () => {
+    const r = gate({ subagent_type: "agents-crew:crew-scout", model: "haiku", effort: "low", description: "find x" });
+    assert.equal(r.status, 0);
+    assert.ok(!deny(r));
+    assert.match(r.json.systemMessage, /crew → crew-scout · haiku\/low · find x/);
+  });
+  test("Task tool name is gated too", () => {
+    assert.ok(deny(gate({ subagent_type: "agents-crew:crew-scout", description: "x" }, "Task")));
+  });
+  test("non-crew agent: empty output", () => {
+    const r = gate({ subagent_type: "caveman:cavecrew-reviewer", description: "x" });
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, "");
+  });
+  test("non-Agent tool: empty output", () => {
+    assert.equal(gate({ command: "ls" }, "Bash").stdout, "");
+  });
+  test("AGENTS_CREW_MODE=off does not deny", () => {
+    const r = runHook(
+      "dispatch-gate.mjs",
+      { tool_name: "Agent", tool_input: { subagent_type: "agents-crew:crew-scout", description: "x" } },
+      crewEnv(logDir, { AGENTS_CREW_MODE: "off" }),
+    );
+    assert.ok(!deny(r));
+  });
+  test("garbage stdin fails open", () => {
+    const r = runHook("dispatch-gate.mjs", "not an object", env);
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, "");
+  });
+  test("events are logged to the temp log dir only", () => {
+    const text = readFileSync(join(logDir, "log.jsonl"), "utf8");
+    const events = text.trim().split("\n").map((l) => JSON.parse(l));
+    assert.ok(events.some((e) => e.event === "blocked" && e.role === "crew-scout"));
+    assert.ok(events.some((e) => e.event === "dispatch" && e.model === "haiku"));
+  });
+});
+
+describe("bg-guard", () => {
+  const BUILDER = "agents-crew:crew-builder";
+  const run = (command, agent_type = BUILDER, extra = {}) =>
+    runHook("bg-guard.mjs", { hook_event_name: "PreToolUse", tool_name: "Bash", agent_type, tool_input: { command, ...extra } }, env);
+  const denied = (r) => r.json?.hookSpecificOutput?.permissionDecision === "deny";
+  // Built from parts so this file never contains a literal trailing ampersand command.
+  const AMP = String.fromCharCode(38);
+
+  const table = [
+    ['grep -r "start /b" docs', false],
+    ["grep -r 'nohup x " + AMP + "' .", false],
+    ['echo "a ' + AMP + ' b"', false],
+    ["ls " + AMP + AMP + " ls", false],
+    ["cmd 2>" + AMP + "1", false],
+    ["start /b foo", true],
+    ["nohup x " + AMP, true],
+    ["Start-Process foo", true],
+    ["sleep 5 " + AMP, true],
+    ["echo 'a' " + AMP + AMP + " nohup y", true],
+    ["setsid y", true],
+    ["x; disown", true],
+  ];
+  for (const [cmd, shouldDeny] of table) {
+    test(`${shouldDeny ? "deny " : "allow"} ${cmd}`, () => {
+      const r = run(cmd);
+      assert.equal(r.status, 0);
+      assert.equal(denied(r), shouldDeny, r.stdout);
+      if (!shouldDeny) assert.equal(r.stdout, "");
+    });
+  }
+  test("run_in_background is denied", () => assert.ok(denied(run("ls", BUILDER, { run_in_background: true }))));
+  test("Monitor tool is denied", () => {
+    const r = runHook("bg-guard.mjs", { hook_event_name: "PreToolUse", tool_name: "Monitor", agent_type: BUILDER, tool_input: {} }, env);
+    assert.ok(denied(r));
+  });
+  test("non-crew agent is out of scope", () => assert.equal(run("nohup x " + AMP, "caveman:cavecrew-reviewer").stdout, ""));
+  test("no agent_type (the lead) is out of scope", () => {
+    const r = runHook("bg-guard.mjs", { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "nohup x" } }, env);
+    assert.equal(r.stdout, "");
+  });
+  test("AGENTS_CREW_BG_GUARD=off disables", () => {
+    const r = runHook(
+      "bg-guard.mjs",
+      { hook_event_name: "PreToolUse", tool_name: "Bash", agent_type: BUILDER, tool_input: { command: "nohup x" } },
+      crewEnv(logDir, { AGENTS_CREW_BG_GUARD: "off" }),
+    );
+    assert.equal(r.stdout, "");
+  });
+});
+
+describe("session-start", () => {
+  const start = (input, extra = {}) =>
+    runHook("session-start.mjs", { session_id: "ss1", cwd: REPO, ...input }, crewEnv(logDir, extra));
+  const ctx = (r) => r.json?.hookSpecificOutput?.additionalContext;
+
+  test("startup: systemMessage and additionalContext, one JSON object", () => {
+    const r = start({ source: "startup" });
+    assert.equal(r.status, 0);
+    assert.ok(r.json && typeof r.json === "object", r.stdout);
+    assert.match(r.json.systemMessage, /^Agents Crew v/);
+    assert.match(ctx(r), /Agents Crew active/);
+    assert.match(ctx(r), /agents-crew:<role>/);
+    assert.match(ctx(r), /Session source: startup/);
+    assert.match(ctx(r), /- crew-scout \| fast\/low \| read-only/);
+    assert.match(ctx(r), /- crew-builder \| balanced\/medium \(fast\/low for/);
+  });
+  test("resume and unknown source also show status", () => {
+    assert.ok(start({ source: "resume" }).json.systemMessage);
+    assert.ok(start({}).json.systemMessage);
+  });
+  test("clear: additionalContext but no systemMessage", () => {
+    const r = start({ source: "clear" });
+    assert.ok(r.json);
+    assert.equal(r.json.systemMessage, undefined);
+    assert.match(ctx(r), /Agents Crew active/);
+  });
+  test("compact: additionalContext but no systemMessage", () => {
+    const r = start({ source: "compact" });
+    assert.equal(r.json.systemMessage, undefined);
+    assert.ok(ctx(r));
+  });
+  test("AGENTS_CREW_MODE=off: systemMessage only", () => {
+    const r = start({ source: "startup" }, { AGENTS_CREW_MODE: "off" });
+    assert.ok(r.json.systemMessage);
+    assert.equal(r.json.hookSpecificOutput, undefined);
+    assert.match(r.json.systemMessage, /mode off/);
+  });
+  test("AGENTS_CREW_STATUS=off: no systemMessage, context stays", () => {
+    const r = start({ source: "startup" }, { AGENTS_CREW_STATUS: "off" });
+    assert.equal(r.json.systemMessage, undefined);
+    assert.ok(ctx(r));
+  });
+  test("mode off with status off prints nothing", () => {
+    const r = start({ source: "startup" }, { AGENTS_CREW_MODE: "off", AGENTS_CREW_STATUS: "off" });
+    assert.equal(r.stdout, "");
+  });
+  test("every case prints at most one JSON object", () => {
+    for (const source of ["startup", "resume", "clear", "compact", undefined]) {
+      for (const extra of [{}, { AGENTS_CREW_STATUS: "off" }, { AGENTS_CREW_MODE: "off" }]) {
+        const r = start({ source }, extra);
+        assert.notEqual(r.json, undefined, `not one JSON object: ${r.stdout}`);
+        if (r.stdout) assert.equal(JSON.stringify(r.json), r.stdout.trim());
+      }
+    }
+  });
+  test("dashboard off: reported, no dashboard dir created", () => {
+    const r = start({ source: "startup" });
+    assert.match(r.json.systemMessage, /\[off\] dashboard \(AGENTS_CREW_UI=off\)/);
+    assert.ok(!existsSync(join(logDir, "dashboard")));
+  });
+  test("empty stdin object does not crash", () => {
+    const r = runHook("session-start.mjs", {}, env);
+    assert.equal(r.status, 0);
+    assert.notEqual(r.json, undefined);
+  });
+});
+
+describe("user-prompt", () => {
+  const prompt = (p) => runHook("user-prompt.mjs", { prompt: p, session_id: "up1" }, env);
+  const long = "implement a new feature for the auth module please";
+
+  for (const p of ["/solo do it please", "solo: fix all the things", "No Crew: fix all the things", "/other command here ok"]) {
+    test(`quiet: ${p}`, () => assert.equal(prompt(p).stdout, ""));
+  }
+  test("quiet: short question", () => assert.equal(prompt("what does this function do really?").stdout, ""));
+  test("quiet: very short prompt", () => assert.equal(prompt("continue").stdout, ""));
+  test("nag: long prompt", () => {
+    const r = prompt(long);
+    assert.equal(r.status, 0);
+    assert.equal(r.json.hookSpecificOutput.hookEventName, "UserPromptSubmit");
+    assert.match(r.json.hookSpecificOutput.additionalContext, /crew-orchestrator/);
+  });
+  test("nag: opt-out words mid-sentence do not count", () => {
+    assert.ok(prompt("please fix the thing, no crew needed").stdout);
+    assert.ok(prompt("solo project of mine needs refactor").stdout);
+  });
+  test("nag: long question (over 80 chars)", () => {
+    assert.ok(prompt("how should we restructure the whole authentication module to support multiple tenants?").stdout);
+  });
+  test("quiet: AGENTS_CREW_MODE=off", () => {
+    const r = runHook("user-prompt.mjs", { prompt: long }, crewEnv(logDir, { AGENTS_CREW_MODE: "off" }));
+    assert.equal(r.stdout, "");
+  });
+  test("no dashboard dir with UI off", () => assert.ok(!existsSync(join(logDir, "dashboard"))));
+});

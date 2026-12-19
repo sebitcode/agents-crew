@@ -7,6 +7,7 @@
 // Set AGENTS_CREW_LOG=off to stop logging.
 
 import { readFileSync, statSync } from "node:fs";
+import { touchLease } from "../dashboard/lifecycle.mjs";
 import { logEvent, notify, readRecentEvents, readStdin, roleOf } from "./lib.mjs";
 
 const MAX_TRANSCRIPT_BYTES = 20 * 1024 * 1024;
@@ -59,6 +60,9 @@ function formatTokens(n) {
 
 try {
   const input = await readStdin();
+  try {
+    touchLease(input.session_id); // heartbeat only; no-op when the dashboard is off
+  } catch {}
 
   // Two orders exist:
   // - Foreground agent: SubagentStop fires first (no launch logged yet), then

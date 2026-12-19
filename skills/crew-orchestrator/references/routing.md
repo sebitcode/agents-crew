@@ -25,6 +25,9 @@ Read when filling dispatch table.
 |`crew-architect`|deep|high|frontier / high|Irreversible decisions, many trade-offs|
 |`crew-builder`|balanced|medium|deep / high|Concurrency, perf-critical, subtle invariants|
 |`crew-builder`|fast|low|–|Mechanical: renames, codemods, boilerplate|
+|`crew-ui`|balanced|medium|deep / high|Complex interaction, design-system work, hard accessibility (custom widgets, focus management)|
+|`crew-ui-reviewer`|balanced|high|deep / high|Whole-app audit, design-system consistency, complex accessibility|
+|`crew-idiotic`|balanced|medium|deep / high|Whole product or release critique, broad backlog brainstorm|
 |`crew-tester`|balanced|medium|deep / medium|Flaky tests, complex fixtures|
 |`crew-debugger`|deep|high|frontier / xhigh|Root cause unknown after one pass|
 |`crew-reviewer`|balanced|high|deep / high|Diff > 300 lines or touches core logic|
@@ -48,6 +51,9 @@ Read when filling dispatch table.
 |"It crashes / wrong output / flaky, cause unknown"|debugger · deep · high|
 |"Review this diff"|reviewer · balanced · high|
 |"Is this safe?"|security · deep · high|
+|"Build or fix UI: component, layout, styling, accessibility"|ui · balanced · medium|
+|"Analyse a UI / recommend UX and accessibility changes"|ui-reviewer · balanced · high|
+|"Tear it apart / what else to improve / demanding client view"|idiotic · balanced · medium|
 |"Write README / changelog / comments"|docs · fast · low|
 
 ## Web search

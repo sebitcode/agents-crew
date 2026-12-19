@@ -12,11 +12,31 @@
 // made them skip the crew entirely. The skill asks for the table in the
 // final report instead.
 
-import { crewMode, logEvent, notify, readStdin, roleOf, shorten } from "./lib.mjs";
+import { VALID_EFFORTS, VALID_MODELS, crewMode, logEvent, notify, readStdin, roleOf, routeInfo, shorten } from "./lib.mjs";
 
-const NO_ROUTE =
-  "Agents Crew: set both `model` and `effort` from routing table, then dispatch again. " +
-  "Do not do specialist work yourself.";
+// Default route for a role, from routing.md + platforms.md: "fast/low = model haiku, effort low".
+function defaultRoute(role) {
+  try {
+    const { routes, tierModel } = routeInfo();
+    const r = routes.get(role);
+    if (!r) return "";
+    const model = tierModel.get(r.tier);
+    return ` Default: ${r.tier}/${r.effort} = model ${model ?? "?"}, effort ${r.effort}.`;
+  } catch {
+    return "";
+  }
+}
+
+// Problems with model/effort, or [] when both are valid.
+function problems(tool) {
+  const out = [];
+  for (const [field, valid] of [["model", VALID_MODELS], ["effort", VALID_EFFORTS]]) {
+    const v = tool[field];
+    if (v == null || v === "") out.push(`missing ${field} (use ${valid.join("|")})`);
+    else if (!valid.includes(v)) out.push(`invalid ${field} ${JSON.stringify(v)} (use ${valid.join("|")})`);
+  }
+  return out;
+}
 
 try {
   const input = await readStdin();
@@ -34,15 +54,16 @@ try {
       effort: tool.effort ?? null,
       task: shorten(tool.description, 120),
     };
-    const missing = ["model", "effort"].filter((k) => !tool[k]);
+    const bad = problems(tool);
 
-    if (crewMode() !== "off" && missing.length) {
-      logEvent({ ...base, event: "blocked", reason: `missing ${missing.join(" and ")}` });
-      notify(`crew ✗ ${role} blocked: missing ${missing.join(" and ")}`, {
+    if (crewMode() !== "off" && bad.length) {
+      const reason = `${role}: ${bad.join("; ")}.${defaultRoute(role)}`;
+      logEvent({ ...base, event: "blocked", reason: bad.join("; ") });
+      notify(`crew ✗ ${role} blocked: ${bad.join("; ")}`, {
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
           permissionDecision: "deny",
-          permissionDecisionReason: NO_ROUTE,
+          permissionDecisionReason: `Agents Crew: ${reason} Set both from routing table, then dispatch again. Do not do specialist work yourself.`,
         },
       });
     } else {

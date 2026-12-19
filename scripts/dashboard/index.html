@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Agents Crew dashboard</title>
+<style>
+/* Style: Linear / Vercel dark SaaS (dark-first, light variant via prefers-color-scheme). */
+:root{
+  --bg:#0b0b0d;--panel:#111114;--raised:#16161a;
+  --line:rgba(255,255,255,.08);--line-control:#74747e;
+  --fg:#ededef;--muted:#9b9ba6;--accent:#9aa2ff;--btn:#5e6ad2;--btn-fg:#fff;
+  --done:#4ade80;--blocked:#f87171;--running:#fbbf24;--stale:#c4b5fd;--tokens:#5eead4;
+  --glow:rgba(94,106,210,.16);
+  --r:8px;--r-sm:6px;--gap:16px;
+  --font:Inter,Geist,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:light){
+  :root{
+    --bg:#f6f6f8;--panel:#ffffff;--raised:#f0f0f4;
+    --line:rgba(0,0,0,.1);--line-control:#84848f;
+    --fg:#14141a;--muted:#585863;--accent:#3f49b8;--btn:#4650c4;--btn-fg:#fff;
+    --done:#166534;--blocked:#b91c1c;--running:#92400e;--stale:#6d28d9;--tokens:#0f766e;
+    --glow:rgba(70,80,196,.08);
+  }
+}
+@media (prefers-contrast:more){:root{--line:rgba(128,128,128,.6)}}
+*{box-sizing:border-box}
+html{background:var(--bg)}
+body{margin:0;background:radial-gradient(900px 300px at 50% -80px,var(--glow),transparent) no-repeat,var(--bg);
+  color:var(--fg);font:14px/1.5 var(--font);letter-spacing:-.011em;-webkit-font-smoothing:antialiased}
+main{max-width:1200px;margin:0 auto;padding:16px}
+h1{font-size:18px;margin:0;font-weight:600}
+h2{font-size:13px;margin:0 0 12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.muted{color:var(--muted)}
+.mono{font-family:var(--mono);font-size:12px}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:16px}
+.head-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:var(--gap);min-width:0}
+button,select{font:inherit;color:var(--fg);background:var(--raised);border:1px solid var(--line-control);border-radius:var(--r-sm);
+  min-height:36px;padding:4px 12px;cursor:pointer;transition:background-color .15s,border-color .15s}
+@media (pointer:coarse){button,select{min-height:44px}}
+button:hover,select:hover{border-color:var(--accent)}
+button:active{background:var(--panel)}
+button:disabled{opacity:.6;cursor:not-allowed}
+button.primary{background:var(--btn);color:var(--btn-fg);border-color:var(--btn)}
+button.link{background:none;border:0;padding:2px 4px;min-height:24px;color:var(--accent);text-decoration:underline;text-underline-offset:2px;text-align:left;font-family:var(--mono);font-size:12px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+label{display:inline-flex;align-items:center;gap:8px}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--btn)}
+.filters{display:flex;flex-wrap:wrap;gap:16px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-bottom:var(--gap)}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;margin:0}
+.kpi dt{color:var(--muted);font-size:12px}
+.kpi dd{margin:2px 0 0;font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:var(--gap)}
+@media (max-width:820px){.grid2{grid-template-columns:1fr}}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+caption{text-align:left;color:var(--muted);padding-bottom:8px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:500;color:var(--muted);font-size:12px;white-space:nowrap}
+td.num,th.num{text-align:right}
+tr.sel td{background:var(--raised)}
+.badge{display:inline-flex;gap:4px;align-items:center;border:1px solid currentColor;border-radius:999px;padding:0 8px;font-size:12px;font-weight:500;white-space:nowrap}
+.badge.done{color:var(--done)}.badge.blocked{color:var(--blocked)}.badge.running{color:var(--running)}.badge.stale{color:var(--stale)}.badge.other{color:var(--muted)}
+.reason{color:var(--blocked);display:block;margin-top:2px}
+.task{max-width:46ch;overflow-wrap:anywhere}
+.share{display:flex;align-items:center;gap:8px;min-width:110px}
+.share .track{flex:1;height:8px;background:var(--raised);border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.share .fill{display:block;height:100%;background:var(--btn)}
+.share .pct{width:4ch;text-align:right}
+.chart{width:100%;height:auto;display:block}
+.chart .bar-d{fill:var(--accent)}.chart .bar-t{fill:var(--tokens)}
+.chart text{fill:var(--muted);font:10px var(--font)}
+.chart line{stroke:var(--line-control);stroke-width:1}
+.legend{display:flex;gap:16px;flex-wrap:wrap;margin:0 0 8px}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+details{margin-top:12px}
+summary{cursor:pointer;color:var(--accent);min-height:24px}
+.state{padding:24px 8px;text-align:center;color:var(--muted)}
+.banner{border:1px solid var(--blocked);color:var(--fg);background:var(--panel);border-radius:var(--r);padding:12px 14px;margin-bottom:var(--gap)}
+.banner strong{color:var(--blocked)}
+.banner.note{border-color:var(--running)}.banner.note strong{color:var(--running)}
+.sub{display:block;color:var(--muted);font-size:11px;overflow-wrap:anywhere}
+code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px 5px;border-radius:4px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>Agents Crew</h1>
+      <div class="muted" id="updated" aria-live="polite">Not loaded yet</div>
+    </div>
+    <div class="head-actions">
+      <button type="button" class="primary" id="refresh">Refresh</button>
+      <label><input type="checkbox" id="auto"> Auto-refresh (15s)</label>
+    </div>
+  </header>
+
+  <div id="error" role="alert"></div>
+  <div id="stale-note" role="status"></div>
+
+  <section class="panel" aria-label="Filters">
+    <div class="filters">
+      <label for="repo">Repo
+        <select id="repo"><option value="">All repos</option></select>
+      </label>
+      <label for="since">Since
+        <select id="since">
+          <option value="24h">Last 24h</option>
+          <option value="7d" selected>Last 7 days</option>
+          <option value="30d">Last 30 days</option>
+          <option value="all">All time</option>
+        </select>
+      </label>
+    </div>
+  </section>
+
+  <div id="empty" class="panel state" hidden>
+    <p>No crew activity in this range.</p>
+    <p>The log fills while the crew runs: dispatch a subagent through the crew orchestrator (for example <code>/agents-crew:crew</code>), then press Refresh. Try a wider "Since" range or all repos.</p>
+  </div>
+
+  <div id="content">
+    <section aria-label="Totals">
+      <dl class="kpis" id="kpis"></dl>
+    </section>
+
+    <section class="panel" aria-labelledby="h-daily">
+      <h2 id="h-daily">Daily activity (last 30 days, local time)</h2>
+      <div class="legend">
+        <span><span class="sw" style="background:var(--accent)"></span>Dispatches</span>
+        <span><span class="sw" style="background:var(--tokens)"></span>Tokens</span>
+      </div>
+      <div id="charts"></div>
+      <details>
+        <summary>Show chart data as table</summary>
+        <div class="scroll" tabindex="0" role="region" aria-label="Daily data table"><table id="daily-table"></table></div>
+      </details>
+    </section>
+
+    <div class="grid2">
+      <section class="panel" aria-labelledby="h-role">
+        <h2 id="h-role">By role</h2>
+        <div class="scroll" tabindex="0" role="region" aria-label="By role table"><table id="role-table"></table></div>
+      </section>
+      <section class="panel" aria-labelledby="h-model">
+        <h2 id="h-model">By model</h2>
+        <div class="scroll" tabindex="0" role="region" aria-label="By model table"><table id="model-table"></table></div>
+      </section>
+    </div>
+
+    <section class="panel" aria-labelledby="h-sessions">
+      <h2 id="h-sessions">Sessions (newest first)</h2>
+      <div class="scroll" tabindex="0" role="region" aria-label="Sessions table"><table id="session-table"></table></div>
+    </section>
+
+    <section class="panel" aria-labelledby="h-detail" id="detail" hidden>
+      <h2 id="h-detail">Session dispatches</h2>
+      <div id="detail-body" aria-live="polite"></div>
+    </section>
+  </div>
+</main>
+
+<script src="/app.js"></script>
+</body>
+</html>

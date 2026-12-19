@@ -34,6 +34,9 @@ Works in Claude Code, OpenAI Codex and OpenCode.
 | `crew-researcher` | External docs, APIs, comparisons        | balanced / medium     | No             |
 | `crew-architect`  | Designs the approach, splits the work   | deep / high           | No             |
 | `crew-builder`    | Implements a clear spec                 | balanced / medium (fast / low if mechanical) | Only listed files |
+| `crew-ui`         | Builds and polishes UI, accessibility   | balanced / medium     | Only listed files |
+| `crew-ui-reviewer` | Analyses UI, recommends changes        | balanced / high       | No             |
+| `crew-idiotic`    | Never-satisfied client, broad complaints | balanced / medium   | No             |
 | `crew-tester`     | Writes and runs tests                   | balanced / medium     | Test files only |
 | `crew-debugger`   | Finds the root cause of bugs            | deep / high           | Temporary only  |
 | `crew-reviewer`   | Reviews the diff                        | balanced / high       | No             |
@@ -49,7 +52,9 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
 
 - `skills/crew-orchestrator/` — the orchestration protocol, routing table and
   model mapping. Loaded on every platform.
-- `agents/crew-*.md` — the nine roles (Claude Code; converted for OpenCode).
+- `skills/ui-styles/` — catalogue of popular UI styles and design-system
+  tokens with CSS recipes; `crew-ui` loads it. Loaded on every platform.
+- `agents/crew-*.md` — the twelve roles (Claude Code; converted for OpenCode).
 - `commands/` — `crew` (run a task with the crew), `crew-plan` (show the
   dispatch plan only), `crew-roles` (list roles), `crew-log` (what the crew did).
 - `scripts/crew-log.mjs` — summarises the activity log.
@@ -75,15 +80,15 @@ in one thread, switching role and reasoning effort per phase.
 The hooks inject the protocol and the full role roster at the start of every
 chat, resume, `/clear` and compaction: each role with what it does, when to use
 it, its default tier and effort, and whether it edits files, plus the tier to
-model mapping (about 640 tokens). The roster is built at run time from
+model mapping (about 950 tokens). The roster is built at run time from
 `agents/*.md` and the skill's `routing.md` and `platforms.md`, so it always
 matches them. A short reminder is also added on each prompt, so the lead keeps
 delegating after long sessions. In Claude Code a
-`PreToolUse` gate blocks any crew dispatch that does not set both `model`
-and `effort`, so every specialist runs on a deliberate route. The hooks are optional: without them, the
+`PreToolUse` gate blocks any crew dispatch whose `model` or `effort` is
+missing or not a valid value, so every specialist runs on a deliberate route. The hooks are optional: without them, the
 skill still triggers from its description and from the commands.
 
-- Skip the crew for one prompt: start it with `solo` or write `no crew`.
+- Skip the crew for one prompt: start it with `/solo`, `solo:` or `no crew:`. Short questions (under 80 characters, ending in `?`) get no reminder either.
 - Turn the hooks off: set the environment variable `AGENTS_CREW_MODE=off`.
 - Codex runs plugin hooks only after you trust the plugin.
 
@@ -106,6 +111,38 @@ Crew roles must not leave processes running after they finish. The
 
 - Cover every subagent, not only crew roles: `AGENTS_CREW_BG_GUARD=all`.
 - Turn the guard off: `AGENTS_CREW_BG_GUARD=off`.
+
+## Optional companion tools: CodeGraph and Caveman
+
+The crew works without these tools. When they are installed, it uses them by
+default:
+
+- **CodeGraph** (`codegraph` on `PATH` and a `.codegraph/` index in the
+  repo): scout, debugger, reviewer and security locate code and callers with
+  `codegraph explore` before Grep/Glob. Grep/Glob still cover literal strings,
+  non-code files and anything CodeGraph misses. If the repo is not indexed,
+  the lead suggests `codegraph init`; it never runs it.
+- **Caveman** (`caveman` on `PATH`): noisy commands such as test suites run
+  through `caveman shrink -- <cmd>`, and compacted output is recovered with the
+  `caveman_retrieve` tool.
+- **Caveman Blocks** (`caveman-blocks`, on `PATH` or in `~/.caveman/bin/`):
+  in a repo with `.blocks/`, agents check `.blocks/INDEX.md` before writing a
+  throwaway script. If the repo has no `.blocks/`, the lead suggests
+  `caveman-blocks init`; it never runs it.
+
+Detection happens in the `SessionStart` hook (for the lead) and the
+`SubagentStart` hook (for crew roles), in Claude Code and Codex. It only checks
+the file system, adds about 130 ms per session, and never installs or
+initialises anything. The agent prompts also tell agents to check for
+`.codegraph/` themselves, so OpenCode, which has no hooks, gets the CodeGraph
+behaviour too.
+
+### Status summary at session start
+
+On every new chat or resume the `SessionStart` hook shows the user a short status block:
+what is active in this repo and on this machine (CodeGraph, Caveman, Caveman
+Blocks, crew log, background guard) and what could still be enabled, with the
+exact command. It is not repeated on `/clear` or compaction. Set `AGENTS_CREW_STATUS=off` to hide it.
 
 ## Seeing what the crew did (Claude Code)
 
@@ -137,9 +174,80 @@ number of blocked dispatches.
 - The log rotates at 5 MB and keeps one old file (`log.1.jsonl`).
 - Codex and OpenCode have no crew subagents, so nothing is logged there.
 
+### Stats database and dashboard
+
+The hooks only append to the JSONL log. A separate SQLite database,
+`~/.agents-crew/crew.db`, indexes that log for reporting. The stats CLI or the
+dashboard builds it. Run both from a clone of this repo.
+
+Print a summary with tables by role and by model:
+
+```bash
+pnpm crew:stats                                  # all dispatches
+pnpm crew:stats --since 2026-12-01T00:00:00Z     # from an ISO date
+pnpm crew:stats --repo /path/to/repo             # one repo
+pnpm crew:stats --json                           # machine-readable output
+```
+
+The dashboard starts by itself with your chat (needs the hooks and Node.js
+22.13+) and stops when the last chat ends. The start-up summary shows its URL,
+by default http://127.0.0.1:4319/.
+
+- Each chat keeps a lease file, `~/.agents-crew/dashboard/leases/s-<session_id>`.
+  The hooks refresh it on every session start and every prompt, and the
+  SessionEnd hook removes it.
+- The server checks the leases every 15 seconds and exits when none is live.
+  A lease older than 2 hours counts as dead (for example after a crash). The
+  next prompt in a live chat starts the server again.
+- One server serves all chats. If the port is taken, the extra server exits
+  quietly.
+- The server touches `server.json` every 15 seconds. The hooks treat it as dead
+  when it is older than 45 seconds and start a new one.
+- After a plugin update, the running dashboard keeps the old code until the
+  last chat closes.
+- `AGENTS_CREW_UI=off` turns the auto start off.
+  `AGENTS_CREW_UI_PORT` sets the port (default 4319).
+- `AGENTS_CREW_LOG_DIR` moves the leases, `server.json` and the database.
+
+You can still start it yourself. It then runs until you stop it:
+
+```bash
+pnpm crew:ui                 # http://127.0.0.1:4319/
+pnpm crew:ui --port 4320     # another port
+```
+
+Press Ctrl+C to stop it. The dashboard shows sessions, dispatches, tokens and
+time. It has a daily chart (local time, last 30 days) and tables by role and by
+model. Pick a session to see its dispatches. It refreshes every 15 seconds. You
+can filter by repo and time range.
+
+How the database stays in sync:
+
+- Only one process writes at a time. The indexer uses a write lock.
+- Each run reads only the new lines in the log. It handles log rotation, but
+  only one old log is kept: if the log rotates twice between two runs, the
+  events in the first rotated file are lost. Run the stats or dashboard now
+  and then to avoid this.
+- It is safe to run again at any time.
+
+What is stored: role, model, effort, status, duration, tokens, repo path and
+the short task description. This is the same data as the log. Prompts, code
+and agent output are not stored.
+
+A dispatch that still shows "running" after 6 hours is shown as "stale".
+
+Security:
+
+- The dashboard listens on 127.0.0.1 only. It checks the Host header.
+- It refuses cross-site requests. It is read-only.
+- It has no login. On a shared machine, other local users can read it.
+
 ## Requirements
 
 - Node.js 18+ on `PATH`. Hooks and the scripts in `scripts/` run with `node`.
+- Node.js 22.13+ is needed only for `pnpm crew:stats` and the dashboard
+  (`pnpm crew:ui` and the auto start). They use the built-in `node:sqlite`. On
+  older Node the scripts print a message and stop, and the hooks skip the dashboard.
 - [pnpm](https://pnpm.io) for scripts. Do not use npm or yarn.
 
 Check the plugin with:
@@ -147,6 +255,18 @@ Check the plugin with:
 ```bash
 pnpm validate
 ```
+
+## Tests
+
+```bash
+pnpm test            # everything (about 70 s)
+pnpm test:fast       # without the slow dashboard lifecycle suite
+pnpm test:lifecycle  # only the lifecycle suite
+```
+
+Built-in `node:test`, no dependencies. Tests use a temp `AGENTS_CREW_LOG_DIR`
+and never touch `~/.agents-crew`. The SQLite, dashboard and lifecycle suites
+skip themselves on Node older than 22.13.
 
 ## Claude Code
 
