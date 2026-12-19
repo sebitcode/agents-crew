@@ -85,14 +85,14 @@ describe("backup library", () => {
     assert.ok(brotliDecompressSync(packed).equals(original));
   });
 
-  test("title is the first user text, cut to 120 chars; session id is sanitised", () => {
+  test("title is the first user text, cut to 48 chars; session id is sanitised", () => {
     const src = transcript(join(projDir, "x.jsonl"), { title: "t".repeat(200) });
     bk.runBackup({ settings: SETTINGS, current: { path: src, id: "../../evil id" } });
     const [[id, e]] = [...bk.readIndex()];
     assert.equal(id, "______evil_id");
-    assert.equal(e.title.length, 120);
+    assert.equal(e.title.length, 48);
     assert.ok(e.title.endsWith("…"));
-    assert.equal(e.title_v, 2);
+    assert.equal(e.title_v, 3);
     assert.ok(existsSync(join(logDir, "backups", "2026-12", `${id}.jsonl.br`)));
     assert.equal(bk.safeId("a".repeat(150)).length, 100);
     assert.equal(bk.safeId(""), null);
@@ -134,14 +134,19 @@ describe("backup library", () => {
     assert.equal(titled("t5", ["<command-name>/caveman:ultracave</command-name><command-message>c</command-message><command-args></command-args>"]).title, "/caveman:ultracave");
   });
 
-  test("title: capped at 120 chars with an ellipsis", () => {
+  test("title: capped at 48 chars with an ellipsis; one long word is cut hard", () => {
     const e = titled("t6", ["a".repeat(100), "b".repeat(100)]);
-    assert.equal(e.title.length, 120);
-    assert.ok(e.title.startsWith("a".repeat(100) + " · b"));
-    assert.ok(e.title.endsWith("…"));
+    assert.equal(e.title, "a".repeat(47) + "…");
+    assert.equal(e.title.length, 48);
   });
 
-  test("an index entry without title_v 2 is retitled from its backup, source not needed", () => {
+  test("title: each message keeps 5 words, a leading /command is dropped, the cap cuts at a word", () => {
+    assert.equal(titled("t7", ["one two three four five six seven", "/caveman:ultracave alpha beta gamma delta epsilon"]).title, "one two three four five · alpha beta gamma …");
+    assert.equal(titled("t8", ["quiero un plugin que fuerce la cosa", "otra cosa muy larga aqui y mas"]).title, "quiero un plugin que fuerce · otra cosa muy …");
+    assert.equal(titled("t9", ["/caveman:ultracave", "hola"]).title, "/caveman:ultracave · hola");
+  });
+
+  test("an index entry without title_v 3 is retitled from its backup, source not needed", () => {
     const p = join(projDir, "old.jsonl");
     writeFileSync(p, [JSON.stringify({ type: "user", timestamp: "2026-12-01T10:00:00.000Z", message: { content: "alpha" } }), JSON.stringify({ type: "user", timestamp: "2026-12-01T10:00:01.000Z", message: { content: "beta" } })].join("\n") + "\n");
     bk.runBackup({ settings: SETTINGS, current: { path: p, id: "old" } });
@@ -155,7 +160,7 @@ describe("backup library", () => {
     assert.equal(r.retitled, 1);
     const e = bk.readIndex().get("old");
     assert.equal(e.title, "alpha · beta");
-    assert.equal(e.title_v, 2);
+    assert.equal(e.title_v, 3);
     assert.equal(bk.runBackup({ settings: SETTINGS }).retitled, 0);
   });
 

@@ -24,8 +24,9 @@ export const MAX_RAW_VIEW_BYTES = 50 * 1024 * 1024; // dashboard / show refuse t
 export const ENTRY_TEXT_MAX = 20 * 1024; // chars per normalised entry
 export const LOCK_STALE_MS = 10_000;
 const EST_MS_PER_MB = 12; // parse + compress at quality 3, measured; used only to time-box catch-up
-export const TITLE_MAX = 120;
-export const TITLE_VERSION = 2; // index entries without title_v 2 get retitled from their .br backup
+export const TITLE_MAX = 48;
+export const TITLE_WORDS = 5; // words kept from each of the two user messages
+export const TITLE_VERSION = 3; // index entries without title_v 3 get retitled from their .br backup
 const DAY_MS = 86_400_000;
 export const ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
 const FILE_RE = /^(\d{4}-\d{2})\/([A-Za-z0-9_-]{1,100})\.jsonl\.br$/;
@@ -181,10 +182,20 @@ const oneLine = (t) => t.replace(/\s+/g, " ").trim();
 // Text the harness injects as a user turn; never typed by the human.
 const NOT_TYPED = ["<command-message>", "<local-command-stdout>", "<bash-input>", "<bash-stdout>", "<system-reminder>", "<environment_context>", "Caveat:"];
 
-// Session title: first two real user messages joined with " · ", at most TITLE_MAX chars.
+// Session title: first two real user messages, each cut to TITLE_WORDS words (a leading /command is dropped
+// unless it is all there is), joined with " · ", at most TITLE_MAX chars. Longer cuts at a word boundary, adds "…".
 export function makeTitle(parts) {
-  const t = oneLine(parts.slice(0, 2).join(" · "));
-  return t.length > TITLE_MAX ? t.slice(0, TITLE_MAX - 1) + "…" : t;
+  const words = parts.slice(0, 2).map((p) => {
+    const w = String(p).split(/\s+/).filter(Boolean);
+    if (w.length > 1 && w[0].startsWith("/")) w.shift();
+    return w.slice(0, TITLE_WORDS).join(" ");
+  });
+  const t = oneLine(words.join(" · "));
+  if (t.length <= TITLE_MAX) return t;
+  let cut = t.slice(0, TITLE_MAX - 1);
+  const sp = cut.lastIndexOf(" ");
+  if (sp > 0) cut = cut.slice(0, sp + 1);
+  return cut + "…";
 }
 
 function userText(o) {
