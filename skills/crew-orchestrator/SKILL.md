@@ -97,7 +97,8 @@ End with: what changed, dispatch table with `Result` column (role, tier, effort,
 
 ## 9. Context notes
 
-Small notebook, injected at session start as `Context notes`; that block also gives the `crew-notes.mjs` command line to add (`add`) and remove (`rm`).
-- Add after a decision, a discovered gotcha or convention, a useful command, or a lasting user preference. Short, one fact, max 3 per task. Repo-specific: default scope. True in every repo (user preference, personal setup): `--scope global`.
-- Remove (`rm <id>`) a note once fixed, obsolete or contradicted. Changed fact: edit or replace; never keep both.
-- Never store secrets, task chatter, progress, or what code or git history already shows.
+Notebook injected at session start (`Context notes`, plus `Categories here`); relevant notes also arrive per prompt. The block gives the `crew-notes.mjs` line for `add`, `edit`, `rm`, `search`, `categories`.
+- Add a decision, gotcha, convention, useful command, lasting user preference/complaint, or open todo. One short fact, max 3 changes per task. Always set `--keywords`, `--category` (reuse a listed one; free slug) and `--importance` (5 critical, 3 useful, 1 minor; re-rate with `edit` when priorities change). Preferences/complaints: `--kind preference|complaint --scope global` unless repo-specific.
+- `rm` notes that are fixed, stale or contradicted; edit a changed fact, never keep both. Never store secrets, chatter, or what code/git shows.
+- Manage notes silently: do not ask the user or mention notes unless asked.
+

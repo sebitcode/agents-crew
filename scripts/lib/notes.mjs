@@ -1,22 +1,29 @@
-// Context notes: a small persistent notebook in the crew DB (table `note`, schema v4).
+// Context notes: a small persistent notebook in the crew DB (table `note`, schema v5).
 // The lead and the user add durable facts; obsolete ones are removed; the relevant ones are
 // injected at session start. No dependencies (node:sqlite, Node 22.13+, through crew-db.mjs).
 // Callers pass an open DB from openDb(); every write runs in BEGIN IMMEDIATE with bound parameters.
 
-import { existsSync, statSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { logDir } from "../hooks/lib.mjs";
+import { logDir, logPath } from "../hooks/lib.mjs";
 
-export const KINDS = ["decision", "convention", "gotcha", "command", "fact", "todo"];
+// Kinds are a fixed set (they do not change between repos). Categories are free-form slugs per repo.
+export const KINDS = ["decision", "convention", "gotcha", "command", "fact", "todo", "complaint", "preference"];
 export const SCOPES = ["repo", "global"];
 export const SOURCES = ["lead", "user"];
 export const MAX_TEXT = 300;
 export const CAP = 40; // per repo and for global
-export const DEFAULT_CONTEXT_CHARS = 1600; // about 400 tokens
+export const DEFAULT_CONTEXT_CHARS = 1200; // about 300 tokens
+export const DEFAULT_CONTEXT_NOTES = 8;
+export const MAX_TODOS = 3; // open todos always shown at session start, even beyond the note cap
+export const DEFAULT_CATEGORY = "general";
+export const DEFAULT_IMPORTANCE = 3;
+export const MAX_KEYWORDS = 8;
+export const NUDGE_EVERY = 15; // prompts
 
 // Kind weight for the keep score, and the order notes are injected in (index = priority).
-const KIND_WEIGHT = { gotcha: 6, convention: 5, decision: 4, command: 3, fact: 2, todo: 1 };
-const KIND_ORDER = ["gotcha", "convention", "decision", "command", "fact", "todo"];
+const KIND_WEIGHT = { preference: 8, complaint: 8, gotcha: 6, convention: 5, decision: 4, todo: 4, command: 3, fact: 2 };
+const KIND_ORDER = ["preference", "complaint", "gotcha", "convention", "decision", "todo", "command", "fact"];
 const DAY_MS = 86_400_000;
 
 const nowIso = () => new Date().toISOString();
@@ -93,6 +100,155 @@ function check(name, value, allowed) {
   return value;
 }
 
+// ---- keywords ----
+
+const STOP = new Set(
+  (
+    "the and for with that this from have has had are was were not but you your can will would should could into onto over under then than them they their there here when where what which who how why use used using also just only any all each more most some such own same too very via per out off our its about after before because been being both does done even get got make made many may might much must need new now one other see set still take through while without yet " +
+    "el la los las un una unos unas del al y o u en con por para que como pero sin sobre entre hasta desde esta este esto estos estas ese esa eso son ser fue era hay muy mas ya no si se su sus lo le les mi tu nos tambien cuando donde cual cuales porque aunque cada todo todos toda todas otro otra otros otras siempre nunca solo hacer tiene tienen debe deben puede pueden"
+  ).split(/\s+/),
+);
+const FILE_EXT = "mjs|cjs|js|jsx|ts|tsx|json|md|py|sql|html|css|yml|yaml|sh|toml|db|env";
+
+const plain = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+// One keyword candidate: lowercase, invalid chars become "-". Null when it does not fit.
+function kwForm(raw) {
+  const k = plain(raw).replace(/[^a-z0-9._/-]+/g, "-").replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "");
+  return /^[a-z0-9._/-]{2,32}$/.test(k) ? k : null;
+}
+
+// Light singular form, used only to compare words.
+const stem = (w) => (w.length > 4 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w);
+
+// Tokens of a text: specials (backticked, path-like, file-like) and plain words (3+ chars, no stopwords,
+// most frequent and longest first). Same tokenizer for notes and for search queries.
+export function tokenize(text) {
+  const src = String(text ?? "");
+  const specials = [];
+  const addSpecial = (raw) => {
+    const k = kwForm(raw);
+    if (k && !specials.includes(k)) specials.push(k);
+  };
+  for (const m of src.matchAll(/`([^`\n]+)`/g)) for (const piece of m[1].split(/\s+/)) addSpecial(piece);
+  for (const m of src.matchAll(/(?:[\w.-]+\/)+[\w.-]+/g)) addSpecial(m[0]);
+  for (const m of src.matchAll(new RegExp(`\\b[\\w-]+\\.(?:${FILE_EXT})\\b`, "gi"))) addSpecial(m[0]);
+  const count = new Map();
+  plain(src)
+    .split(/[^a-z0-9]+/)
+    .forEach((w, i) => {
+      if (w.length < 3 || /^\d+$/.test(w) || STOP.has(w)) return;
+      const c = count.get(w);
+      if (c) c.n++;
+      else count.set(w, { w, n: 1, i });
+    });
+  const words = [...count.values()].sort((a, b) => b.n - a.n || b.w.length - a.w.length || a.i - b.i).map((c) => c.w);
+  return { specials, words };
+}
+
+// 1-8 keywords from a text: up to 3 specials, then top words up to 5.
+export function extractKeywords(text) {
+  const { specials, words } = tokenize(text);
+  const out = specials.slice(0, 3);
+  for (const w of words) {
+    if (out.length >= 3 + 5 || out.length >= MAX_KEYWORDS) break;
+    if (!out.includes(w) && kwForm(w) === w) out.push(w);
+  }
+  if (!out.length) out.push("misc");
+  return out.slice(0, MAX_KEYWORDS);
+}
+
+// Validates a user-supplied list (array or "a,b,c"). Empty -> null. Invalid -> RangeError.
+export function normalizeKeywords(value) {
+  if (value == null) return null;
+  const items = (Array.isArray(value) ? value : String(value).split(","))
+    .map((k) => String(k).trim().toLowerCase())
+    .filter(Boolean);
+  if (!items.length) return null;
+  const out = [];
+  for (const k of items) {
+    if (!/^[a-z0-9._/-]{2,32}$/.test(k)) throw new RangeError(`invalid keyword "${k}" (use 2-32 chars of a-z 0-9 . _ / -)`);
+    if (!out.includes(k)) out.push(k);
+  }
+  if (out.length > MAX_KEYWORDS) throw new RangeError(`too many keywords (${out.length}); max ${MAX_KEYWORDS}`);
+  return out;
+}
+
+const kwList = (s) => (s ? String(s).split(",").filter(Boolean) : []);
+
+export function parseImportance(value) {
+  const n = typeof value === "string" && /^\s*\d+\s*$/.test(value) ? Number(value) : value;
+  if (!Number.isInteger(n) || n < 1 || n > 5) throw new RangeError("importance must be an integer from 1 to 5");
+  return n;
+}
+
+// ---- categories: free-form slugs, reused when a new one is a near-duplicate ----
+
+export function normalizeCategory(value) {
+  const c = String(value ?? "").trim().toLowerCase();
+  if (!/^[a-z0-9-]{2,24}$/.test(c)) throw new RangeError("category must be 2-24 chars of a-z 0-9 - (a short slug)");
+  return c;
+}
+
+function editDistanceOne(a, b) {
+  if (a === b) return false;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1);
+  const [s, l] = a.length < b.length ? [a, b] : [b, a];
+  return s.slice(i) === l.slice(i + 1);
+}
+
+const singular = (w) => (w.endsWith("ies") && w.length > 4 ? w.slice(0, -3) + "y" : w.endsWith("es") && w.length > 4 ? w.slice(0, -2) : w.endsWith("s") && w.length > 2 ? w.slice(0, -1) : w);
+
+// Existing category (most used first) that `cat` duplicates: same singular/plural form, or edit
+// distance 1 when both are 4+ chars (shorter slugs such as api/app stay apart).
+function similarCategory(cat, existing) {
+  for (const e of existing) {
+    if (e === cat) return null;
+  }
+  for (const e of existing) {
+    if (singular(e) === singular(cat)) return e;
+    if (e.length >= 4 && cat.length >= 4 && editDistanceOne(e, cat)) return e;
+  }
+  return null;
+}
+
+// Categories in use for this repo plus global (not expired): [{ category, count }], most used first.
+export function listCategories(db, repo) {
+  return db
+    .prepare(
+      `SELECT category, COUNT(*) AS n FROM note
+        WHERE (scope='global' OR (scope='repo' AND repo IS ?)) AND (expires IS NULL OR expires >= ?)
+        GROUP BY category ORDER BY n DESC, category`,
+    )
+    .all(repo ? canonRepo(repo) : null, nowIso())
+    .map((r) => ({ category: r.category, count: Number(r.n) }));
+}
+
+// Validates `value` and maps it to an existing near-duplicate. Returns { category, from } (from: the
+// requested slug when it was mapped, else null).
+export function resolveCategory(db, repo, value) {
+  const cat = normalizeCategory(value);
+  const existing = listCategories(db, repo).map((c) => c.category);
+  const hit = similarCategory(cat, existing);
+  return hit ? { category: hit, from: cat } : { category: cat, from: null };
+}
+
+// ---- importance ----
+
+// Stored importance (the lead's rating) adjusted by use: touched or edited in the last 7 days +1,
+// untouched for 60 days -1; clamped to 1-5.
+export function effectiveImportance(row, now = Date.now()) {
+  const base = Number(row.importance ?? DEFAULT_IMPORTANCE);
+  const seen = [row.updated, row.last_used, row.created].filter(Boolean).sort().pop();
+  const age = seen ? (now - Date.parse(seen)) / DAY_MS : Infinity;
+  const recent = [row.updated, row.last_used].filter(Boolean).some((t) => (now - Date.parse(t)) / DAY_MS < 7);
+  const adj = recent ? 1 : age >= 60 ? -1 : 0;
+  return Math.max(1, Math.min(5, base + adj));
+}
+
 function tx(db, fn) {
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -109,14 +265,19 @@ function tx(db, fn) {
   }
 }
 
-// Adds a note. Same normalised text in the same scope+repo: touches `updated` instead.
-// Returns { id, existed }.
+// Adds a note. Same normalised text in the same scope+repo: touches `updated`, merges keywords and
+// keeps the higher importance instead. Keywords default to an extraction from the text, importance
+// to 3, category to "general" (a near-duplicate of a category in use maps to it).
+// Returns { id, existed, category, categoryFrom }.
 export function addNoteResult(db, o = {}) {
   const scope = check("scope", o.scope ?? "repo", SCOPES);
   const kind = check("kind", o.kind ?? "fact", KINDS);
   const source = check("source", o.source ?? "user", SOURCES);
   const text = normalizeText(o.text);
   const expires = parseExpires(o.expires);
+  const given = normalizeKeywords(o.keywords);
+  const importance = o.importance != null ? parseImportance(o.importance) : null;
+  const wantCat = o.category != null ? normalizeCategory(o.category) : null;
   let repo = null;
   if (scope === "repo") {
     if (!o.repo) throw new RangeError("repo scope needs a repo");
@@ -124,46 +285,64 @@ export function addNoteResult(db, o = {}) {
   }
   const now = nowIso();
   return tx(db, () => {
+    const cat = wantCat ? resolveCategory(db, o.repo ?? null, wantCat) : null;
     const same = db
-      .prepare("SELECT id FROM note WHERE scope=? AND repo IS ? AND text=?")
+      .prepare("SELECT id, keywords, importance, category FROM note WHERE scope=? AND repo IS ? AND text=?")
       .get(scope, repo, text);
     if (same) {
-      db.prepare("UPDATE note SET updated=?, expires=COALESCE(?,expires) WHERE id=?").run(now, expires, same.id);
-      return { id: Number(same.id), existed: true };
+      const merged = [...new Set([...kwList(same.keywords), ...(given ?? [])])].slice(0, MAX_KEYWORDS);
+      const imp = Math.max(Number(same.importance ?? DEFAULT_IMPORTANCE), importance ?? 0);
+      const category = cat?.category ?? same.category;
+      db.prepare("UPDATE note SET updated=?, expires=COALESCE(?,expires), keywords=?, importance=?, category=? WHERE id=?").run(
+        now,
+        expires,
+        (merged.length ? merged : extractKeywords(text)).join(","),
+        imp,
+        category,
+        same.id,
+      );
+      return { id: Number(same.id), existed: true, category, categoryFrom: cat?.from ?? null };
     }
+    const category = cat?.category ?? DEFAULT_CATEGORY;
     const r = db
-      .prepare("INSERT INTO note(scope,repo,kind,text,source,created,updated,hits,expires) VALUES(?,?,?,?,?,?,?,0,?)")
-      .run(scope, repo, kind, text, source, now, now, expires);
-    return { id: Number(r.lastInsertRowid), existed: false };
+      .prepare(
+        "INSERT INTO note(scope,repo,kind,text,source,created,updated,hits,expires,keywords,importance,category) VALUES(?,?,?,?,?,?,?,0,?,?,?,?)",
+      )
+      .run(scope, repo, kind, text, source, now, now, expires, (given ?? extractKeywords(text)).join(","), importance ?? DEFAULT_IMPORTANCE, category);
+    return { id: Number(r.lastInsertRowid), existed: false, category, categoryFrom: cat?.from ?? null };
   });
 }
 
 export const addNote = (db, o) => addNoteResult(db, o).id;
 
-// Edits text, kind or expires. Returns false when the id does not exist.
-export function updateNote(db, id, o = {}) {
+// Edits text, kind, expires, keywords, importance or category (any subset). Keywords replace the old
+// ones; when the text changes and none are given, the old ones stay. Returns { ok, category, categoryFrom }.
+export function updateNoteResult(db, id, o = {}) {
   const nid = Number(id);
   if (!Number.isInteger(nid) || nid < 1) throw new RangeError("invalid note id");
   const text = o.text != null ? normalizeText(o.text) : null;
   const kind = o.kind != null ? check("kind", o.kind, KINDS) : null;
   const expires = o.expires != null ? parseExpires(o.expires) : null;
+  const kws = normalizeKeywords(o.keywords);
+  const importance = o.importance != null ? parseImportance(o.importance) : null;
+  const wantCat = o.category != null ? normalizeCategory(o.category) : null;
   return tx(db, () => {
-    const cur = db.prepare("SELECT id, scope, repo FROM note WHERE id=?").get(nid);
-    if (!cur) return false;
+    const cur = db.prepare("SELECT id, scope, repo, keywords FROM note WHERE id=?").get(nid);
+    if (!cur) return { ok: false };
     if (text != null) {
       const dup = db.prepare("SELECT id FROM note WHERE scope=? AND repo IS ? AND text=? AND id<>?").get(cur.scope, cur.repo, text, nid);
       if (dup) throw new RangeError(`same text already in note #${dup.id}`);
     }
-    db.prepare("UPDATE note SET text=COALESCE(?,text), kind=COALESCE(?,kind), expires=COALESCE(?,expires), updated=? WHERE id=?").run(
-      text,
-      kind,
-      expires,
-      nowIso(),
-      nid,
-    );
-    return true;
+    const cat = wantCat ? resolveCategory(db, cur.repo, wantCat) : null;
+    const keywords = kws ? kws.join(",") : cur.keywords || (text != null ? extractKeywords(text).join(",") : null);
+    db.prepare(
+      "UPDATE note SET text=COALESCE(?,text), kind=COALESCE(?,kind), expires=COALESCE(?,expires), keywords=COALESCE(?,keywords), importance=COALESCE(?,importance), category=COALESCE(?,category), updated=? WHERE id=?",
+    ).run(text, kind, expires, keywords, importance, cat?.category ?? null, nowIso(), nid);
+    return { ok: true, category: cat?.category ?? null, categoryFrom: cat?.from ?? null };
   });
 }
+
+export const updateNote = (db, id, o) => updateNoteResult(db, id, o).ok;
 
 export function removeNote(db, id) {
   const nid = Number(id);
@@ -171,10 +350,27 @@ export function removeNote(db, id) {
   return tx(db, () => Number(db.prepare("DELETE FROM note WHERE id=?").run(nid).changes) > 0);
 }
 
-const KIND_SQL = `CASE kind ${KIND_ORDER.map((k, i) => `WHEN '${k}' THEN ${i}`).join(" ")} ELSE ${KIND_ORDER.length} END`;
+const KIND_RANK = Object.fromEntries(KIND_ORDER.map((k, i) => [k, i]));
+const kindRank = (k) => KIND_RANK[k] ?? KIND_ORDER.length;
 
-// Notes for this repo plus global ones (all: every repo too). Ordered by kind priority, newest first.
-// Does not bump hits.
+const rowOut = (r, now) => ({
+  ...r,
+  id: Number(r.id),
+  hits: Number(r.hits ?? 0),
+  importance: Number(r.importance ?? DEFAULT_IMPORTANCE),
+  effective_importance: effectiveImportance(r, now),
+  keywords: kwList(r.keywords),
+});
+
+// Context order: effective importance desc, kind priority, newest first.
+const byContext = (a, b) =>
+  b.effective_importance - a.effective_importance || kindRank(a.kind) - kindRank(b.kind) || String(b.updated ?? "").localeCompare(String(a.updated ?? "")) || b.id - a.id;
+
+const COLS = "id, scope, repo, kind, text, source, created, updated, last_used, hits, expires, keywords, importance, category";
+
+// Notes for this repo plus global ones (all: every repo too). Ordered like the injected context
+// (effective importance, kind priority, newest). Does not bump hits. `importance` is the stored
+// rating, `effective_importance` the one used for ranking; `keywords` is an array.
 export function listNotes(db, { repo, scope, kind, all } = {}) {
   const where = [];
   const params = [];
@@ -190,21 +386,22 @@ export function listNotes(db, { repo, scope, kind, all } = {}) {
     where.push("kind=?");
     params.push(check("kind", kind, KINDS));
   }
-  const sql = `SELECT id, scope, repo, kind, text, source, created, updated, last_used, hits, expires FROM note
-    ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY ${KIND_SQL}, updated DESC, id DESC`;
-  return db.prepare(sql).all(...params).map((r) => ({ ...r, id: Number(r.id), hits: Number(r.hits ?? 0) }));
+  const now = Date.now();
+  const sql = `SELECT ${COLS} FROM note ${where.length ? "WHERE " + where.join(" AND ") : ""}`;
+  return db.prepare(sql).all(...params).map((r) => rowOut(r, now)).sort(byContext);
 }
 
-// Keep score: kind weight + recency (0-3) + hits (0-5).
+// Keep score: importance (dominant) + kind weight + recency (0-3) + hits (0-5).
 export function noteScore(row, now = Date.now()) {
   const seen = [row.updated, row.last_used].filter(Boolean).sort().pop();
   const age = seen ? (now - Date.parse(seen)) / DAY_MS : Infinity;
   const recency = age < 7 ? 3 : age < 30 ? 2 : age < 90 ? 1 : 0;
-  return (KIND_WEIGHT[row.kind] ?? 0) + recency + Math.min(Number(row.hits ?? 0), 5);
+  return effectiveImportance(row, now) * 20 + (KIND_WEIGHT[row.kind] ?? 0) + recency + Math.min(Number(row.hits ?? 0), 5);
 }
 
 // Deletes expired notes, then enforces CAP per group (global, and each repo; only `repo` when given).
-// Lowest score goes first, and lead notes always go before user notes. Returns { expired, dropped }.
+// Lowest score goes first, and lead notes always go before user notes. Notes with effective importance 5
+// are never dropped (a group of them can exceed the cap). Returns { expired, dropped }.
 export function pruneNotes(db, { repo, now = Date.now() } = {}) {
   return tx(db, () => {
     const expired = Number(db.prepare("DELETE FROM note WHERE expires IS NOT NULL AND expires < ?").run(new Date(now).toISOString()).changes);
@@ -217,17 +414,18 @@ export function pruneNotes(db, { repo, now = Date.now() } = {}) {
     let dropped = 0;
     for (const g of groups) {
       const rows = db
-        .prepare("SELECT id, kind, source, updated, last_used, hits FROM note WHERE scope=? AND repo IS ?")
+        .prepare("SELECT id, kind, source, created, updated, last_used, hits, importance FROM note WHERE scope=? AND repo IS ?")
         .all(g.scope, g.repo);
       if (rows.length <= CAP) continue;
       const rank = (r) => [r.source === "user" ? 1 : 0, noteScore(r, now), String(r.updated ?? ""), Number(r.id)];
-      rows.sort((a, b) => {
+      const candidates = rows.filter((r) => effectiveImportance(r, now) < 5);
+      candidates.sort((a, b) => {
         const x = rank(a);
         const y = rank(b);
         for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
         return 0;
       });
-      for (const r of rows.slice(0, rows.length - CAP)) {
+      for (const r of candidates.slice(0, Math.min(candidates.length, rows.length - CAP))) {
         del.run(r.id);
         dropped++;
       }
@@ -236,33 +434,197 @@ export function pruneNotes(db, { repo, now = Date.now() } = {}) {
   });
 }
 
-// Notes to inject for this repo: repo + global, not expired, kind priority then newest first,
-// filled until maxChars (a note that does not fit ends the list). Bumps last_used and hits of the
-// shown notes in one statement. Returns { lines, count, shown, ids }.
-export function contextNotes(db, repo, maxChars = DEFAULT_CONTEXT_CHARS, { touch = true } = {}) {
+// Marks notes as used (last_used, hits) in one statement.
+export function touchNotes(db, ids, now = nowIso()) {
+  if (!ids.length) return;
+  tx(db, () => db.prepare(`UPDATE note SET last_used=?, hits=COALESCE(hits,0)+1 WHERE id IN (${ids.map(() => "?").join(",")})`).run(now, ...ids));
+}
+
+const lineOf = (r) => `- #${r.id} [${r.kind}/${r.category} ★${r.effective_importance}${r.scope === "global" ? " global" : ""}] ${r.text}`;
+
+// Notes to inject for this repo: repo + global, not expired, effective importance then kind priority
+// then newest first, filled until maxNotes or maxChars (a note that does not fit ends the list). Up to
+// MAX_TODOS open todos are always added, even beyond those caps. Bumps last_used and hits of the shown
+// notes in one statement. Returns { lines, count, shown, ids }.
+export function contextNotes(db, repo, maxChars = DEFAULT_CONTEXT_CHARS, { touch = true, maxNotes = DEFAULT_CONTEXT_NOTES } = {}) {
   const now = nowIso();
+  const t = Date.now();
   const rows = db
-    .prepare(
-      `SELECT id, scope, kind, text FROM note
-        WHERE (scope='global' OR (scope='repo' AND repo IS ?)) AND (expires IS NULL OR expires >= ?)
-        ORDER BY ${KIND_SQL}, updated DESC, id DESC`,
-    )
-    .all(repo ? canonRepo(repo) : null, now);
-  const lines = [];
-  const ids = [];
+    .prepare(`SELECT ${COLS} FROM note WHERE (scope='global' OR (scope='repo' AND repo IS ?)) AND (expires IS NULL OR expires >= ?)`)
+    .all(repo ? canonRepo(repo) : null, now)
+    .map((r) => rowOut(r, t))
+    .sort(byContext);
+  const picked = new Set();
   let used = 0;
   for (const r of rows) {
-    const line = `- #${r.id} [${r.kind}/${r.scope}] ${r.text}`;
-    const cost = line.length + (lines.length ? 1 : 0);
+    if (picked.size >= maxNotes) break;
+    const cost = lineOf(r).length + (picked.size ? 1 : 0);
     if (used + cost > maxChars) break;
-    lines.push(line);
-    ids.push(Number(r.id));
+    picked.add(r);
     used += cost;
   }
-  if (touch && ids.length) {
-    tx(db, () => db.prepare(`UPDATE note SET last_used=?, hits=COALESCE(hits,0)+1 WHERE id IN (${ids.map(() => "?").join(",")})`).run(now, ...ids));
+  for (const r of rows.filter((x) => x.kind === "todo").slice(0, MAX_TODOS)) picked.add(r);
+  const shown = rows.filter((r) => picked.has(r));
+  const ids = shown.map((r) => r.id);
+  if (touch) touchNotes(db, ids, now);
+  return { lines: shown.map(lineOf), count: rows.length, shown: shown.length, ids };
+}
+
+// Notes that match a free-text query (prompt, words, paths): repo + global, not expired. Score =
+// 3 per keyword hit + 1 per text-word hit + effective importance + small recency (0-1); ties by hit
+// count, then newest. Only notes with at least one hit. Returns rows with `score` and `matched`.
+export function searchNotes(db, { repo, query, limit = 10 } = {}) {
+  const q = tokenize(query);
+  const terms = [...new Set([...q.specials, ...q.words].map(stem))];
+  if (!terms.length) return [];
+  const t = Date.now();
+  const rows = db
+    .prepare(`SELECT ${COLS} FROM note WHERE (scope='global' OR (scope='repo' AND repo IS ?)) AND (expires IS NULL OR expires >= ?)`)
+    .all(repo ? canonRepo(repo) : null, nowIso());
+  const out = [];
+  for (const r of rows) {
+    const kw = new Set(kwList(r.keywords).map(stem));
+    const tk = tokenize(r.text);
+    const tw = new Set([...tk.specials, ...tk.words].map(stem));
+    let kwHits = 0;
+    let textHits = 0;
+    for (const w of terms) {
+      if (kw.has(w)) kwHits++;
+      if (tw.has(w)) textHits++;
+    }
+    if (!kwHits && !textHits) continue;
+    const o = rowOut(r, t);
+    const seen = [r.updated, r.last_used].filter(Boolean).sort().pop();
+    const age = seen ? (t - Date.parse(seen)) / DAY_MS : Infinity;
+    const recency = age < 7 ? 1 : age < 30 ? 0.5 : 0;
+    out.push({ ...o, matched: kwHits + textHits, score: 3 * kwHits + textHits + o.effective_importance + recency });
   }
-  return { lines, count: rows.length, shown: lines.length, ids };
+  out.sort((a, b) => b.score - a.score || b.matched - a.matched || b.id - a.id);
+  return out.slice(0, Math.max(1, limit));
+}
+
+// ---- per-session state for the prompt hook (ids already injected, prompt counter, nudge timing) ----
+
+const STATE_TTL_MS = 7 * DAY_MS;
+const stateDir = () => join(logDir(), "notes-state");
+const stateName = (session) => String(session || "default").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "default";
+
+export function readNoteState(session) {
+  const fresh = { injected: [], prompts: 0, nudgeAt: null, changeSeen: null, changeAt: 0, mark: nowIso() };
+  try {
+    const st = JSON.parse(readFileSync(join(stateDir(), stateName(session) + ".json"), "utf8"));
+    return { ...fresh, ...st, injected: Array.isArray(st.injected) ? st.injected : [] };
+  } catch {
+    return fresh;
+  }
+}
+
+// Writes the state; the first write of a session also deletes state files older than 7 days.
+export function writeNoteState(session, st) {
+  try {
+    const dir = stateDir();
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, stateName(session) + ".json");
+    const isNew = !existsSync(file);
+    writeFileSync(file, JSON.stringify(st));
+    if (isNew) {
+      for (const n of readdirSync(dir)) {
+        try {
+          const p = join(dir, n);
+          if (Date.now() - statSync(p).mtimeMs > STATE_TTL_MS) unlinkSync(p);
+        } catch {
+          // Ignore.
+        }
+      }
+    }
+  } catch {
+    // Fail soft.
+  }
+}
+
+// Crew dispatches of this session logged after `sinceIso`; reads only the tail of the JSONL log.
+function dispatchesSince(session, sinceIso) {
+  try {
+    const file = logPath();
+    const size = statSync(file).size;
+    const len = Math.min(size, 131072);
+    const buf = Buffer.alloc(len);
+    const fd = openSync(file, "r");
+    try {
+      readSync(fd, buf, 0, len, size - len);
+    } finally {
+      closeSync(fd);
+    }
+    let n = 0;
+    for (const line of buf.toString("utf8").split("\n")) {
+      if (!line.includes('"dispatch"')) continue;
+      try {
+        const e = JSON.parse(line);
+        if (e.event === "dispatch" && e.session_id === session && String(e.ts) > sinceIso) n++;
+      } catch {
+        // Partial first line or junk.
+      }
+    }
+    return n;
+  } catch {
+    return 0;
+  }
+}
+
+export const NUDGE_TEXT =
+  "Notes check: record durable facts learned (with keywords/category/importance), remove wrong or stale ones (crew-notes rm), re-rate importance if priorities changed. Silent, max 3 changes.";
+
+// For UserPromptSubmit. Fail-soft: never throws, returns "" when there is nothing to say. Needs an
+// existing DB (never creates one). Adds up to 3 relevant notes not yet injected in this session, and a
+// maintenance nudge at most once every NUDGE_EVERY prompts when crew dispatches happened or
+// NUDGE_EVERY prompts passed without a note change. Returns the text for additionalContext.
+export async function promptNotes({ cwd, session, prompt } = {}) {
+  try {
+    if (!sqliteVersionOk()) return "";
+    const file = join(logDir(), "crew.db");
+    if (!existsSync(file)) return "";
+    const st = readNoteState(session);
+    st.prompts++;
+    const { openDb } = await import("./crew-db.mjs");
+    const db = await openDb(file);
+    const parts = [];
+    try {
+      db.exec("PRAGMA busy_timeout=300");
+      const repo = repoRoot(cwd);
+      const found = searchNotes(db, { repo, query: prompt, limit: 8 })
+        .filter((n) => !st.injected.includes(n.id))
+        .slice(0, 3);
+      if (found.length) {
+        parts.push("Relevant notes:", ...found.map((n) => `- #${n.id} [${n.category} ★${n.effective_importance}] ${n.text}`));
+        st.injected.push(...found.map((n) => n.id));
+        touchNotes(db, found.map((n) => n.id));
+      }
+      const sig = db
+        .prepare("SELECT MAX(updated) AS m, COUNT(*) AS c FROM note WHERE scope='global' OR (scope='repo' AND repo IS ?)")
+        .get(repo);
+      const signature = `${sig.m ?? ""}|${sig.c}`;
+      if (signature !== st.changeSeen) {
+        st.changeSeen = signature;
+        st.changeAt = st.prompts;
+        st.mark = nowIso();
+      }
+      if ((st.nudgeAt == null || st.prompts - st.nudgeAt >= NUDGE_EVERY) && (st.prompts - st.changeAt >= NUDGE_EVERY || dispatchesSince(session, st.mark) > 0)) {
+        parts.push(NUDGE_TEXT);
+        st.nudgeAt = st.prompts;
+        st.mark = nowIso();
+      }
+    } finally {
+      try {
+        db.close();
+      } catch {
+        // Ignore.
+      }
+    }
+    writeNoteState(session, st);
+    return parts.join("\n");
+  } catch {
+    return "";
+  }
 }
 
 function sqliteVersionOk() {
@@ -271,8 +633,8 @@ function sqliteVersionOk() {
 }
 
 // For session start. Fail-soft: never throws. Does not create the DB: with no DB file there are
-// no notes. Returns { state: "on", count, shown, lines } or { state: "unsupported" } or null.
-export async function sessionNotes(cwd, maxChars = DEFAULT_CONTEXT_CHARS) {
+// no notes. Returns { state: "on", count, shown, lines, categories } or { state: "unsupported" } or null.
+export async function sessionNotes(cwd, maxChars = DEFAULT_CONTEXT_CHARS, session) {
   try {
     if (!sqliteVersionOk()) return { state: "unsupported" };
     const file = join(logDir(), "crew.db");
@@ -288,7 +650,13 @@ export async function sessionNotes(cwd, maxChars = DEFAULT_CONTEXT_CHARS) {
       const repo = repoRoot(cwd);
       pruneNotes(db, { repo });
       const c = contextNotes(db, repo, maxChars);
-      return { state: "on", count: c.count, shown: c.shown, lines: c.lines };
+      if (session && c.ids.length) {
+        const st = readNoteState(session);
+        st.injected = [...new Set([...st.injected, ...c.ids])];
+        writeNoteState(session, st);
+      }
+      const categories = listCategories(db, repo).slice(0, 10).map((x) => `${x.category}(${x.count})`);
+      return { state: "on", count: c.count, shown: c.shown, lines: c.lines, categories };
     } finally {
       try {
         db.close();

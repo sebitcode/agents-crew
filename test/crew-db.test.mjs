@@ -283,7 +283,7 @@ test("crew-db", async (t) => {
     copyFileSync(v1, copy);
     const d = await db.openDb(copy);
     open.push(d);
-    assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 4);
+    assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 5);
     const cols = d.prepare("PRAGMA table_info(dispatch)").all().map((c) => c.name);
     assert.ok(cols.includes("started_at"), "started_at");
     for (const c of ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_5m_tokens", "cache_write_1h_tokens", "escalated"]) assert.ok(cols.includes(c), c);
@@ -298,14 +298,14 @@ test("crew-db", async (t) => {
     d.close();
     const again = await db.openDb(copy); // second open: no migration, no error
     open.push(again);
-    assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 4);
+    assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 5);
     assert.equal(db.summary(again).retries, 1);
     // Re-running the migration body on a v2 schema must not fail either.
     again.exec("PRAGMA user_version=1");
     again.close();
     const third = await db.openDb(copy);
     open.push(third);
-    assert.equal(Number(third.prepare("PRAGMA user_version").get().user_version), 4);
+    assert.equal(Number(third.prepare("PRAGMA user_version").get().user_version), 5);
   });
 
   // Dispatch + done events for the cost and retry tests.
@@ -581,18 +581,18 @@ test("crew-db", async (t) => {
     raw.close();
     const d = await db.openDb(file);
     open.push(d);
-    assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 4);
+    assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 5);
     assert.ok(d.prepare("PRAGMA table_info(dispatch)").all().some((c) => c.name === "started_at"));
     assert.equal(db.dispatches(d, { since: "2020-01-01" })[0].status, "stale"); // old row keeps stale logic
     d.close();
     const again = await db.openDb(file);
     open.push(again);
-    assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 4);
+    assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 5);
   });
 
   await t.test("startup creates the db file and sets user_version", async () => {
     const { file, d } = await mk();
     assert.ok(existsSync(file));
-    assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 4);
+    assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 5);
   });
 });

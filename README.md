@@ -62,7 +62,7 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
 - `scripts/crew-log.mjs` — summarises the activity log.
 - `scripts/crew-config.mjs` — prints the effective routes and config files.
 - `scripts/crew-stats.mjs` — stats CLI (tables by role and model) over the SQLite index.
-- `scripts/crew-notes.mjs` — context notes CLI (add, rm, edit, list, prune).
+- `scripts/crew-notes.mjs` — context notes CLI (add, rm, edit, search, categories, list, prune).
 - `scripts/crew-backup.mjs` — session backup CLI (list, run, show, prune); library in `scripts/lib/backup.mjs`.
 - `scripts/lib/` — shared code, including `crew-db.mjs` (SQLite index of the log).
 - `scripts/dashboard/` — local dashboard server, UI and auto start/stop lifecycle.
@@ -230,7 +230,7 @@ Commands (from a clone, `pnpm crew:config`, `pnpm crew:stats`, `pnpm crew:dashbo
 - `/agents-crew:crew-stats [--since ISO] [--repo PATH]` - stats per role and model.
 - `/agents-crew:crew-dashboard` - dashboard URL, or why it is not running. It never starts a server.
 - `/agents-crew:crew-config [--json]` - effective routes table, config files and warnings.
-- `/agents-crew:crew-note [add <text> | rm <id> | list]` - context notes (see Context notes).
+- `/agents-crew:crew-note [add <text> | rm <id> | edit <id> | search <query> | categories | list]` - context notes (see Context notes).
 
 ### Stats database and dashboard
 
@@ -326,23 +326,35 @@ Security:
 ## Context notes
 
 A small persistent notebook for durable facts: decisions, conventions, gotchas,
-useful commands. The lead writes notes by itself (rules in the orchestrator
-skill) and removes obsolete ones; you can do the same with `/agents-crew:crew-note`.
-At session start the relevant notes are injected into the lead's context
-(about 400 tokens at most): gotchas first, then conventions, decisions,
-commands, facts, todos.
+useful commands, your preferences and complaints, open todos. The lead manages it
+by itself and silently (it never asks you and does not mention notes unless you ask);
+you can do the same with `/agents-crew:crew-note`.
 
+- At session start the most important notes are injected into the lead's context
+  (8 notes or about 1200 characters, most important first; up to 3 open todos always come on top).
+  On each prompt, up to 3 notes that match the prompt (keywords, words) are added
+  once per session. About every 15 prompts the lead gets a short reminder to record
+  or clean up notes. All of it goes to the model only; you see nothing.
 - Scope: `repo` (the repo root, found by `.git`) or `global` (every repo).
-- Kinds: `decision`, `convention`, `gotcha`, `command`, `fact`, `todo`.
+- Kinds (fixed): `decision`, `convention`, `gotcha`, `command`, `fact`, `todo`, `complaint`, `preference`.
+  Preferences and complaints come first in the context, and are usually global.
+- Keywords (`--keywords a,b`, 1 to 8, lowercase) make search work. If missing they are taken from the text.
+- Category: a free slug per repo (`--category deploy`, default `general`). The lead reuses the ones
+  already in use (`categories` lists them); a near-duplicate (`tests` for `test`) maps to the existing one.
+- Importance 1 to 5 (`--importance`, default 3): 5 critical, 3 useful, 1 minor. The lead re-rates with `edit`.
+  Ranking uses the effective value: +1 when the note was edited or used in the last 7 days, -1 after 60 idle days.
 - A note is 1 to 300 characters. Text that looks like a secret (API keys, tokens, private keys, `password=`) is rejected.
-- Same text twice only refreshes the note. Notes can expire (`--expires 7d`).
-- Cap: 40 per repo and 40 global. Over the cap, the lowest score goes first (kind, recency, use); lead notes go before yours.
+- Same text twice only refreshes the note (keywords merge, the higher importance stays). Notes can expire (`--expires 7d`).
+- Cap: 40 per repo and 40 global. Over the cap, the lowest score goes first (importance, kind, recency, use); lead notes go before yours. Notes with effective importance 5 are never dropped.
 - Stored in the stats database (`crew.db`, table `note`), so they show in the dashboard Data tab (read-only). Needs Node 22.13+.
-- `AGENTS_CREW_NOTES=off` turns the injection off.
+- `AGENTS_CREW_NOTES=off` turns all of it off (injection, retrieval, reminders).
 
 ```bash
-pnpm crew:notes add --kind gotcha "pnpm test:fast skips the slow lifecycle suite"
-pnpm crew:notes add --scope global --kind convention "answer in Spanish"
+pnpm crew:notes add --kind gotcha --keywords pnpm,tests --category test --importance 4 "pnpm test:fast skips the slow lifecycle suite"
+pnpm crew:notes add --scope global --kind preference "answer in Spanish"
+pnpm crew:notes search deploy staging   # best matches first
+pnpm crew:notes edit 3 --importance 5   # re-rate; text is optional
+pnpm crew:notes categories              # categories in use, with counts
 pnpm crew:notes list        # this repo + global; --all for every repo, --json
 pnpm crew:notes rm 12
 pnpm crew:notes edit 12 "new text"

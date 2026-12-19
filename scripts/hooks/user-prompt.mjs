@@ -21,10 +21,28 @@ const prompt = String(input.prompt ?? "").trim();
 const optedOut = /^(\/solo\b|solo:|no crew:)/i.test(prompt);
 const tooShort = prompt.length < 12 || (prompt.endsWith("?") && prompt.length < 80); // "ok", "continue", short questions
 
-if (crewMode() !== "off" && !optedOut && !tooShort && !prompt.startsWith("/")) {
+const crewOn = crewMode() !== "off";
+const nag = crewOn && !optedOut && !tooShort && !prompt.startsWith("/");
+
+// Context notes (silent, additionalContext only): relevant notes for this prompt and a maintenance nudge.
+// Lazy import, and only when a notes DB exists. AGENTS_CREW_NOTES=off disables it.
+let noteText = "";
+if (crewOn && !optedOut && !prompt.startsWith("/") && prompt.length >= 12 && String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {
+  try {
+    noteText = await (await import("../lib/notes.mjs")).promptNotes({ cwd: input.cwd ?? process.cwd(), session: input.session_id, prompt });
+  } catch {}
+}
+
+if (nag || noteText) {
   emit(
     "UserPromptSubmit",
-    "Agents Crew: triage. If not trivial, follow `crew-orchestrator`: " +
-      "set role, tier, effort per task. Delegate; do not do it yourself.",
+    [
+      nag &&
+        "Agents Crew: triage. If not trivial, follow `crew-orchestrator`: " +
+          "set role, tier, effort per task. Delegate; do not do it yourself.",
+      noteText,
+    ]
+      .filter(Boolean)
+      .join("\n"),
   );
 }

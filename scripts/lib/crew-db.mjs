@@ -6,8 +6,9 @@ import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { logDir, logPath } from "../hooks/lib.mjs";
 import { baselineUsd, costUsd } from "./pricing.mjs";
+import { extractKeywords } from "./notes.mjs";
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 const HEAD_BYTES = 256;
 
 const MIGRATIONS = [
@@ -58,6 +59,16 @@ const MIGRATIONS = [
       );
       CREATE INDEX IF NOT EXISTS note_scope_repo ON note(scope, repo);
     `);
+  },
+  // v5: note keywords (comma list), importance 1-5 and a free-form category. Existing rows get
+  // keywords extracted from their text and category 'general'. Idempotent.
+  (db) => {
+    const have = new Set(db.prepare("PRAGMA table_info(note)").all().map((c) => c.name));
+    if (!have.has("keywords")) db.exec("ALTER TABLE note ADD COLUMN keywords TEXT");
+    if (!have.has("importance")) db.exec("ALTER TABLE note ADD COLUMN importance INTEGER NOT NULL DEFAULT 3");
+    if (!have.has("category")) db.exec("ALTER TABLE note ADD COLUMN category TEXT NOT NULL DEFAULT 'general'");
+    const upd = db.prepare("UPDATE note SET keywords=? WHERE id=?");
+    for (const r of db.prepare("SELECT id, text FROM note WHERE keywords IS NULL OR keywords=''").all()) upd.run(extractKeywords(r.text).join(","), r.id);
   },
 ];
 

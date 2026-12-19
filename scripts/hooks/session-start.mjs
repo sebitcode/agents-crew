@@ -75,7 +75,7 @@ if (mode !== "off") {
   // Context notes: optional, fail-soft, loaded only when enabled (keeps startup fast when off).
   if (String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {
     try {
-      notes = await (await import("../lib/notes.mjs")).sessionNotes(input.cwd ?? process.cwd());
+      notes = await (await import("../lib/notes.mjs")).sessionNotes(input.cwd ?? process.cwd(), undefined, input.session_id);
     } catch {}
   }
   context = [
@@ -97,7 +97,8 @@ if (mode !== "off") {
     ...(notes?.state === "on"
       ? [
           ...(notes.shown ? [`Context notes (${notes.shown} of ${notes.count}):`, ...notes.lines] : []),
-          `Notes: keep durable, reusable facts only (decisions, conventions, gotchas, commands, setup facts). Add: node "${join(ROOT, "scripts", "crew-notes.mjs").replace(/\\/g, "/")}" add --source lead --kind <k> [--scope global] "<text>". Remove obsolete or wrong: same script, rm <id>. Never store secrets, task chatter or things obvious from code/git. Update instead of duplicating. At most 3 adds per task.`,
+          `Notes (durable facts only, no secrets/chatter/obvious-from-code): node "${join(ROOT, "scripts", "crew-notes.mjs").replace(/\\/g, "/")}" add --source lead --kind <decision|convention|gotcha|command|fact|todo|complaint|preference> --keywords a,b --category <slug> --importance 1-5 [--scope global] "<text>"; rm <id>; edit <id> --importance N; search <q>; categories. Always set --keywords, --category (reuse one below) and --importance (5 critical, never forget; 3 useful; 1 minor; re-rate when priorities change). User preferences/complaints -> --kind preference|complaint --scope global unless repo-specific. Manage notes yourself silently; don't ask the user or mention notes unless asked. Max 3 changes per task.`,
+          ...(notes.categories?.length ? [`Categories here: ${notes.categories.join(", ")}`] : []),
         ]
       : []),
     `Session source: ${input.source ?? "unknown"}.`,

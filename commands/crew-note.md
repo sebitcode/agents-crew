@@ -1,6 +1,6 @@
 ---
-description: Add, remove or list context notes - durable facts the crew injects at session start
-argument-hint: [add <text> | rm <id> | list]
+description: Add, remove, search or list context notes - durable facts the crew injects at session start
+argument-hint: [add <text> | rm <id> | edit <id> | search <query> | categories | list]
 ---
 
 Run this command and show its output to the user as is, with no extra commentary. With no arguments, run it with `list`. Quote the note text if it has shell special characters.
