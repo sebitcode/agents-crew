@@ -228,6 +228,17 @@ pnpm crew:stats --repo /path/to/repo             # one repo
 pnpm crew:stats --json                           # machine-readable output
 ```
 
+Cost: the stats show cost in USD, an "all-opus equivalent" (the same tokens priced as
+Opus) and the savings between them, plus retries and escalations. Cost needs the token
+breakdown that the hooks log from this version on; older runs show a dash and are counted
+as "unknown". Prices come from a built-in table (USD per million tokens). To override
+them, add a `pricing` object to `~/.agents-crew/config.json`, keyed by model id or alias
+(`in`, `out`, `cw5m`, `cw1h`, `cr`; numbers >= 0; invalid entries are skipped with a warning):
+
+```json
+{ "pricing": { "sonnet": { "in": 3, "out": 15, "cw5m": 3.75, "cw1h": 6, "cr": 0.3 } } }
+```
+
 The dashboard starts by itself with your chat (needs the hooks and Node.js
 22.13+) and stops when the last chat ends. The start-up summary shows its URL,
 by default http://127.0.0.1:4319/.

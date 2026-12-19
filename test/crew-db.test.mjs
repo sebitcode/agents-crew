@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { repoUrl, rmTemp, runNode, sqliteAvailable, tempDir } from "./helpers.mjs";
+import { crewEnv, repoUrl, rmTemp, runHook, runNode, sqliteAvailable, tempDir } from "./helpers.mjs";
 
 const HAS_SQLITE = await sqliteAvailable();
 
@@ -122,6 +122,8 @@ test("crew-db", async (t) => {
   await t.test("summary", () => {
     assert.deepEqual(db.summary(fx.d), {
       sessions: 2, dispatches: 5, done: 2, blocked: 1, running: 1, stale: 1, tokens: 6000, duration_ms: 25000,
+      // no token breakdown in the fixture: cost unknown
+      cost_usd: 0, cost_known_runs: 0, cost_unknown_runs: 2, opus_equiv_usd: 0, savings_usd: 0, retries: 0, escalations: 0,
     });
   });
 
@@ -252,9 +254,249 @@ test("crew-db", async (t) => {
     check.close();
   });
 
+  await t.test("migration v1 -> v2 on a copy of a v1 fixture, idempotent", async () => {
+    const dir = tempDir("crew-db-v1-");
+    dirs.push(dir);
+    const v1 = join(dir, "v1.db");
+    const { DatabaseSync } = await import("node:sqlite");
+    const raw = new DatabaseSync(v1);
+    raw.exec(`
+      CREATE TABLE session (id TEXT PRIMARY KEY, repo TEXT, started TEXT, ended TEXT);
+      CREATE TABLE dispatch (
+        id TEXT PRIMARY KEY, session_id TEXT, repo TEXT, role TEXT, model TEXT, effort TEXT,
+        resolved_model TEXT, status TEXT, reason TEXT, task TEXT, ts TEXT,
+        duration_ms INTEGER, tokens INTEGER, outcome TEXT, retry_of TEXT
+      );
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+      CREATE TABLE agent_map (agent_id TEXT PRIMARY KEY, dispatch_id TEXT);
+      CREATE INDEX dispatch_session ON dispatch(session_id);
+      CREATE INDEX dispatch_role ON dispatch(role);
+      CREATE INDEX dispatch_ts ON dispatch(ts);
+      INSERT INTO session VALUES ('V', '/r/v', '2026-12-01T10:00:00.000Z', '2026-12-01T10:30:00.000Z');
+      INSERT INTO dispatch(id,session_id,repo,role,model,effort,resolved_model,status,ts,duration_ms,tokens,outcome)
+        VALUES ('v1', 'V', '/r/v', 'crew-scout', 'haiku', 'low', 'claude-haiku-5-5', 'done', '2026-12-01T10:00:00.000Z', 60000, 1000, 'failed'),
+               ('v2', 'V', '/r/v', 'crew-scout', 'haiku', 'low', 'claude-haiku-5-5', 'done', '2026-12-01T10:05:00.000Z', 1000, 2000, NULL);
+      PRAGMA user_version=1;
+    `);
+    raw.close();
+    const copy = join(dir, "copy.db");
+    copyFileSync(v1, copy);
+    const d = await db.openDb(copy);
+    open.push(d);
+    assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 2);
+    const cols = d.prepare("PRAGMA table_info(dispatch)").all().map((c) => c.name);
+    for (const c of ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_5m_tokens", "cache_write_1h_tokens", "escalated"]) assert.ok(cols.includes(c), c);
+    const rows = db.dispatches(d, { since: "2020-01-01" });
+    assert.equal(rows.length, 2);
+    assert.ok(rows.every((r) => r.input_tokens === null && r.cost_usd === null), "old rows: cost unknown");
+    assert.equal(rows.find((r) => r.id === "v2").retry_of, "v1"); // v1 failed, same role, within 30 min: linked by the migration
+    const s = db.summary(d);
+    assert.equal(s.cost_unknown_runs, 2);
+    assert.equal(s.cost_known_runs, 0);
+    assert.equal(s.retries, 1);
+    d.close();
+    const again = await db.openDb(copy); // second open: no migration, no error
+    open.push(again);
+    assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 2);
+    assert.equal(db.summary(again).retries, 1);
+    // Re-running the migration body on a v2 schema must not fail either.
+    again.exec("PRAGMA user_version=1");
+    again.close();
+    const third = await db.openDb(copy);
+    open.push(third);
+    assert.equal(Number(third.prepare("PRAGMA user_version").get().user_version), 2);
+  });
+
+  // Dispatch + done events for the cost and retry tests.
+  const D = (id, role, model, effort, mins, sid = "R") => ({ ts: ago(mins * MIN), event: "dispatch", session_id: sid, cwd: "/r/x", tool_use_id: id, role, model, effort, task: id });
+  const DONE = (id, mins, ms, extra = {}, sid = "R") => ({ ts: ago(mins * MIN), event: "done", session_id: sid, tool_use_id: id, duration_ms: ms, tokens: 1, ...extra });
+  const BD = { input_tokens: 100_000, output_tokens: 20_000, cache_read_tokens: 500_000, cache_write_5m_tokens: 40_000, cache_write_1h_tokens: 10_000 };
+
+  await t.test("breakdown ingest gives the hand-computed cost, savings and opus baseline", async () => {
+    const { d, log } = await mk();
+    writeFileSync(log, [
+      D("c1", "crew-builder", "sonnet", "medium", 50, "K"),
+      DONE("c1", 49, 5000, { ...BD, resolved_model: "claude-sonnet-5-5", outcome: "ok" }, "K"),
+      D("c2", "crew-scout", "haiku", "low", 40, "K"),
+      DONE("c2", 39, 1000, { tokens: 777 }, "K"), // no breakdown: unknown
+      D("c3", "crew-builder", "sonnet", "medium", 5, "K"), // running
+      // cache_write_tokens without a split counts as 5m
+      D("c4", "crew-docs", "haiku", "low", 20, "K"),
+      DONE("c4", 19, 1000, { input_tokens: 1_000_000, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 1_000_000 }, "K"),
+    ].map(line).join(""));
+    db.ingest(d, log);
+    const r = db.dispatches(d, { session: "K" });
+    const c1 = r.find((x) => x.id === "c1");
+    assert.equal(c1.input_tokens, 100_000);
+    assert.equal(c1.cache_write_1h_tokens, 10_000);
+    assert.equal(c1.outcome, "ok");
+    assert.ok(Math.abs(c1.cost_usd - 0.59) < 1e-6, String(c1.cost_usd));
+    assert.equal(r.find((x) => x.id === "c2").cost_usd, null);
+    const c4 = r.find((x) => x.id === "c4");
+    assert.equal(c4.cache_write_5m_tokens, 1_000_000);
+    assert.equal(c4.cache_write_1h_tokens, 0);
+    assert.ok(Math.abs(c4.cost_usd - (0.1 + 0.125)) < 1e-6);
+    const s = db.summary(d, { repo: "/r/x" });
+    assert.equal(s.cost_known_runs, 2);
+    assert.equal(s.cost_unknown_runs, 1); // c2; c3 is running
+    assert.ok(Math.abs(s.cost_usd - (0.59 + 0.225)) < 1e-6);
+    // opus baseline: c1 1.18; c4 1M input at 4 + 1M... (1M input only, 1M cw5m in this row's breakdown): 4 + 5? no, input 1M + cw5m 1M
+    const base = 1.18 + (1 * 4 + 1 * 5);
+    assert.ok(Math.abs(s.opus_equiv_usd - base) < 1e-6, String(s.opus_equiv_usd));
+    assert.ok(Math.abs(s.savings_usd - (base - s.cost_usd)) < 1e-6);
+    assert.ok(db.byRole(d).find((x) => x.role === "crew-builder").cost_usd > 0.58);
+    assert.equal(db.byRole(d).find((x) => x.role === "crew-scout").cost_usd, null);
+    assert.ok(db.byModel(d).find((x) => x.model === "sonnet").cost_usd > 0.58);
+    assert.ok(Math.abs(db.sessions(d)[0].cost_usd - s.cost_usd) < 1e-6);
+    // overrides: free sonnet and haiku
+    const free = { sonnet: { in: 0, out: 0, cw5m: 0, cw1h: 0, cr: 0 }, haiku: { in: 0, out: 0, cw5m: 0, cw1h: 0, cr: 0 } };
+    assert.equal(db.summary(d, { pricing: free }).cost_usd, 0);
+    assert.ok(db.summary(d, { pricing: free }).savings_usd > 10);
+  });
+
+  await t.test("retry linking: failed same role, escalation, window, other role", async () => {
+    const { d, log } = await mk();
+    writeFileSync(log, [
+      // scout chain: t1 failed -> t2 failed -> t3 higher effort
+      D("t1", "crew-scout", "haiku", "low", 100), DONE("t1", 99, 1000, { outcome: "failed" }),
+      D("t2", "crew-scout", "haiku", "low", 95), DONE("t2", 94, 1000, { outcome: "failed" }),
+      D("t3", "crew-scout", "haiku", "medium", 90), DONE("t3", 89, 1000, { outcome: "ok" }),
+      // builder: ok, then a higher tier within 30 min: escalation
+      D("b1", "crew-builder", "sonnet", "medium", 80), DONE("b1", 79, 60_000, { ...BD, resolved_model: "claude-sonnet-5-5", outcome: "ok" }),
+      D("b2", "crew-builder", "opus", "high", 75),
+      // reviewer: failed, but the next one starts 3 hours later: no link
+      D("r1", "crew-reviewer", "opus", "high", 300), DONE("r1", 299, 1000, { outcome: "failed" }),
+      D("r2", "crew-reviewer", "opus", "high", 100),
+      // different role right after a failure: no link
+      D("d1", "crew-docs", "haiku", "low", 60), DONE("d1", 59, 1000, { outcome: "failed" }),
+      D("x1", "crew-researcher", "haiku", "low", 58),
+      // ok then same model/effort, same role: plain repeat, no link
+      D("s1", "crew-tester", "sonnet", "low", 50), DONE("s1", 49, 1000, { outcome: "ok" }),
+      D("s2", "crew-tester", "sonnet", "low", 45),
+      // ok then a different model, same effort: linked, not escalated (lower tier)
+      D("m1", "crew-planner", "opus", "low", 40), DONE("m1", 39, 1000, { outcome: "ok" }),
+      D("m2", "crew-planner", "sonnet", "low", 35),
+      // blocked then retry
+      { ts: ago(30 * MIN), event: "blocked", session_id: "R", cwd: "/r/x", role: "crew-explorer", model: null, effort: "low", reason: "missing model", task: "k1" },
+      D("k2", "crew-explorer", "haiku", "low", 28),
+      // a running dispatch is not an ended one: nothing links to it
+      D("p1", "crew-fixer", "haiku", "low", 20), D("p2", "crew-fixer", "sonnet", "high", 15),
+    ].map(line).join(""));
+    db.ingest(d, log);
+    const by = Object.fromEntries(db.dispatches(d, { session: "R" }).map((r) => [r.id, r]));
+    assert.equal(by.t1.retry_of, null);
+    assert.equal(by.t2.retry_of, "t1");
+    assert.equal(by.t2.escalated, 0);
+    assert.equal(by.t3.retry_of, "t2");
+    assert.equal(by.t3.escalated, 1); // effort up
+    assert.equal(by.b2.retry_of, "b1");
+    assert.equal(by.b2.escalated, 1); // tier up (b1 done ok, so the link is by escalation only)
+    assert.equal(by.r2.retry_of, null);
+    assert.equal(by.x1.retry_of, null);
+    assert.equal(by.s2.retry_of, null);
+    assert.equal(by.m2.retry_of, "m1");
+    assert.equal(by.m2.escalated, 0);
+    const k2 = db.dispatches(d, { session: "R" }).find((r) => r.id === "k2");
+    assert.ok(k2.retry_of && k2.retry_of.startsWith("blocked:R:"), String(k2.retry_of));
+    assert.equal(by.p2.retry_of, null);
+    const s = db.summary(d);
+    assert.equal(s.retries, 5); // t2 t3 b2 m2 k2
+    assert.equal(s.escalations, 2); // t3 b2
+    // Idempotent: a second ingest and a manual re-link change nothing.
+    db.ingest(d, log);
+    db.linkRetries(d, "R");
+    assert.equal(db.summary(d).retries, 5);
+  });
+
+  await t.test("a session boundary stops the link (same role, other session)", async () => {
+    const { d, log } = await mk();
+    writeFileSync(log, [
+      D("o1", "crew-scout", "haiku", "low", 20, "A1"), DONE("o1", 19, 1000, { outcome: "failed" }, "A1"),
+      D("o2", "crew-scout", "haiku", "low", 10, "A2"),
+    ].map(line).join(""));
+    db.ingest(d, log);
+    assert.equal(db.summary(d).retries, 0);
+  });
+
+  await t.test("chains() returns steps, newest first, with limit", async () => {
+    const { d, log } = await mk();
+    writeFileSync(log, [
+      D("t1", "crew-scout", "haiku", "low", 100), DONE("t1", 99, 1000, { outcome: "failed" }),
+      D("t2", "crew-scout", "haiku", "low", 95), DONE("t2", 94, 1000, { outcome: "failed" }),
+      D("t3", "crew-scout", "haiku", "medium", 90), DONE("t3", 89, 1000, { outcome: "ok" }),
+      D("b1", "crew-builder", "sonnet", "medium", 80), DONE("b1", 79, 60_000, { ...BD, resolved_model: "claude-sonnet-5-5", outcome: "ok" }),
+      D("b2", "crew-builder", "opus", "high", 75),
+      D("n1", "crew-docs", "haiku", "low", 70), DONE("n1", 69, 1000, { outcome: "ok" }), // not part of a chain
+    ].map(line).join(""));
+    db.ingest(d, log);
+    const c = db.chains(d);
+    assert.equal(c.length, 2);
+    assert.equal(c[0].role, "crew-builder"); // newest first
+    assert.deepEqual(c[0].steps.map((x) => x.id), ["b1", "b2"]);
+    assert.deepEqual(c[1].steps.map((x) => x.id), ["t1", "t2", "t3"]);
+    assert.equal(c[1].session_id, "R");
+    assert.deepEqual(Object.keys(c[0].steps[0]).sort(), ["cost_usd", "effort", "id", "model", "outcome", "status"]);
+    assert.ok(Math.abs(c[0].steps[0].cost_usd - 0.59) < 1e-6);
+    assert.equal(c[0].steps[1].cost_usd, null);
+    assert.equal(c[0].steps[1].status, "running");
+    assert.equal(c[1].steps[0].outcome, "failed");
+    assert.equal(db.chains(d, { limit: 1 }).length, 1);
+    assert.equal(db.chains(d, { limit: 1 })[0].role, "crew-builder");
+    assert.equal(db.chains(d, { role: "crew-scout" }).length, 1);
+    assert.equal(db.chains(d, { repo: "/nope" }).length, 0);
+  });
+
+  await t.test("crew-track logs the token breakdown (5m/1h split, duplicate message ids) and the outcome", async () => {
+    const dir = tempDir("crew-track-");
+    dirs.push(dir);
+    const tp = join(dir, "agent.jsonl");
+    const u = (id, usage) => JSON.stringify({ type: "assistant", message: { id, usage } });
+    writeFileSync(tp, [
+      u("m1", { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 300, cache_creation_input_tokens: 100, cache_creation: { ephemeral_5m_input_tokens: 60, ephemeral_1h_input_tokens: 40 } }),
+      u("m1", { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 300, cache_creation_input_tokens: 100 }), // duplicate id: not counted
+      u("m2", { input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 50 }), // no split: 5m
+      "not json",
+    ].join("\n") + "\n");
+    const env = crewEnv(dir);
+    const events = () => readFileSync(join(dir, "log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    // Foreground: SubagentStop (stop event), then PostToolUse (done event).
+    runHook("crew-track.mjs", { hook_event_name: "SubagentStop", session_id: "T", agent_id: "ag1", agent_type: "agents-crew:crew-scout", agent_transcript_path: tp }, env);
+    const stop = events().find((e) => e.event === "stop");
+    const want = { tokens: 10 + 20 + 300 + 100 + 1 + 2 + 3 + 50, input_tokens: 11, output_tokens: 22, cache_read_tokens: 303, cache_write_tokens: 150, cache_write_5m_tokens: 110, cache_write_1h_tokens: 40 };
+    assert.deepEqual(Object.fromEntries(Object.keys(want).map((k) => [k, stop[k]])), want);
+    runHook("crew-track.mjs", { hook_event_name: "PostToolUse", session_id: "T", tool_use_id: "tu1", tool_name: "Agent", tool_input: { subagent_type: "agents-crew:crew-scout" }, tool_response: { status: "completed", agentId: "ag1", totalDurationMs: 1234, totalTokens: 5 } }, env);
+    const done = events().find((e) => e.event === "done");
+    assert.deepEqual(Object.fromEntries(Object.keys(want).map((k) => [k, done[k]])), want);
+    assert.equal(done.outcome, "ok");
+    assert.equal(done.duration_ms, 1234);
+    // Failed status: outcome failed; unknown status: null.
+    runHook("crew-track.mjs", { hook_event_name: "PostToolUse", session_id: "T", tool_use_id: "tu2", tool_name: "Agent", tool_input: { subagent_type: "agents-crew:crew-scout" }, tool_response: { status: "failed", agentId: "ag2" } }, env);
+    runHook("crew-track.mjs", { hook_event_name: "PostToolUse", session_id: "T", tool_use_id: "tu3", tool_name: "Agent", tool_input: { subagent_type: "agents-crew:crew-scout" }, tool_response: { status: "weird", agentId: "ag3" } }, env);
+    const all = events().filter((e) => e.event === "done");
+    assert.equal(all.find((e) => e.tool_use_id === "tu2").outcome, "failed");
+    assert.equal(all.find((e) => e.tool_use_id === "tu3").outcome, null);
+    assert.equal(all.find((e) => e.tool_use_id === "tu3").input_tokens, null); // no stop event: breakdown unknown
+    // Background: launched, then SubagentStop writes done with the breakdown and no outcome.
+    runHook("crew-track.mjs", { hook_event_name: "PostToolUse", session_id: "T", tool_use_id: "tu4", tool_name: "Agent", tool_input: { subagent_type: "agents-crew:crew-scout" }, tool_response: { status: "async_launched", isAsync: true, agentId: "ag4" } }, env);
+    runHook("crew-track.mjs", { hook_event_name: "SubagentStop", session_id: "T", agent_id: "ag4", agent_type: "agents-crew:crew-scout", agent_transcript_path: tp }, env);
+    const bg = events().filter((e) => e.event === "done").find((e) => e.tool_use_id === "tu4");
+    assert.equal(bg.input_tokens, 11);
+    assert.equal(bg.cache_write_1h_tokens, 40);
+    assert.equal(bg.outcome, null);
+    // Ingest gives the cost: scout is haiku -> alias missing here, so unknown model is null; with a resolved model it is priced.
+    const dbfile = join(dir, "crew.db");
+    const d = await db.openDb(dbfile);
+    open.push(d);
+    db.ingest(d, join(dir, "log.jsonl"));
+    const row = db.dispatches(d, { session: "T" }).find((r) => r.id === "tu1");
+    assert.equal(row.input_tokens, 11);
+    assert.equal(row.outcome, "ok");
+    assert.equal(row.cost_usd, null); // no model on the row: unknown, not guessed
+  });
+
   await t.test("startup creates the db file and sets user_version", async () => {
     const { file, d } = await mk();
     assert.ok(existsSync(file));
-    assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 1);
+    assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 2);
   });
 });

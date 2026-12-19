@@ -103,9 +103,10 @@ function findUpFile(start, name) {
 // Optional route overrides: user file <logDir>/config.json, then repo file
 // .agents-crew.json (nearest to cwd). Repo wins. Invalid entries are skipped with a warning.
 // Returns { routes: Map role -> {tier?, effort?, source: {tier?, effort?}}, models: Map tier -> model,
-//           modelSources: Map tier -> "user"|"repo", sources: [paths], warnings: [], count }.
+//           modelSources: Map tier -> "user"|"repo", sources: [paths], warnings: [], count,
+//           pricing: { "<model id or alias, lowercase>": { in?, out?, cw5m?, cw1h?, cr? } } (USD per MTok) }.
 export function loadConfig(cwd) {
-  const cfg = { routes: new Map(), models: new Map(), modelSources: new Map(), sources: [], warnings: [], count: 0 };
+  const cfg = { routes: new Map(), models: new Map(), modelSources: new Map(), sources: [], warnings: [], count: 0, pricing: {} };
   try {
     const files = [["user", join(logDir(), "config.json")]];
     const repo = findUpFile(String(cwd || process.cwd()), ".agents-crew.json");
@@ -171,6 +172,31 @@ export function loadConfig(cwd) {
           cfg.models.set(tier, model);
           cfg.modelSources.set(tier, kind);
           cfg.count++;
+        }
+      }
+      if (data.pricing !== undefined && !isObj(data.pricing)) warn("pricing must be an object, ignored");
+      else {
+        for (const [model, entry] of Object.entries(data.pricing ?? {})) {
+          if (!isObj(entry)) {
+            warn(`pricing.${model} must be an object, skipped`);
+            continue;
+          }
+          const clean = {};
+          let bad = false;
+          for (const [k, v] of Object.entries(entry)) {
+            if (!["in", "out", "cw5m", "cw1h", "cr"].includes(k)) warn(`pricing.${model}.${k} unknown key, skipped`);
+            else if (typeof v !== "number" || !Number.isFinite(v) || v < 0) {
+              warn(`pricing.${model}.${k} ${JSON.stringify(v)} must be a number >= 0, entry skipped`);
+              bad = true;
+            } else clean[k] = v;
+          }
+          if (bad) continue;
+          if (!Object.keys(clean).length) {
+            warn(`pricing.${model} has no prices, skipped`);
+            continue;
+          }
+          const key = model.toLowerCase();
+          cfg.pricing[key] = { ...cfg.pricing[key], ...clean };
         }
       }
     }

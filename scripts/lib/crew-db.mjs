@@ -5,8 +5,9 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readSync, statSy
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { logDir, logPath } from "../hooks/lib.mjs";
+import { baselineUsd, costUsd } from "./pricing.mjs";
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const HEAD_BYTES = 256;
 
 const MIGRATIONS = [
@@ -24,6 +25,18 @@ const MIGRATIONS = [
   CREATE INDEX dispatch_role ON dispatch(role);
   CREATE INDEX dispatch_ts ON dispatch(ts);
   `,
+  // v2: token breakdown (null on older rows, so their cost is unknown) and escalation flag;
+  // then the retry links for the existing rows. Idempotent: a column that exists is skipped.
+  (db) => {
+    const have = new Set(db.prepare("PRAGMA table_info(dispatch)").all().map((c) => c.name));
+    for (const col of ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_5m_tokens", "cache_write_1h_tokens"]) {
+      if (!have.has(col)) db.exec(`ALTER TABLE dispatch ADD COLUMN ${col} INTEGER`);
+    }
+    if (!have.has("escalated")) db.exec("ALTER TABLE dispatch ADD COLUMN escalated INTEGER NOT NULL DEFAULT 0");
+    for (const { session_id } of db.prepare("SELECT DISTINCT session_id FROM dispatch WHERE session_id IS NOT NULL").all()) {
+      linkRetries(db, session_id);
+    }
+  },
 ];
 
 // Normalises a user-supplied time to UTC ISO (...Z). Empty -> undefined; bad -> RangeError("invalid since").
@@ -39,7 +52,9 @@ const STALE_MS = 6 * 3600_000;
 const staleCut = () => new Date(Date.now() - STALE_MS).toISOString();
 const effStatus = () => `CASE WHEN status='running' AND ts < '${staleCut()}' THEN 'stale' ELSE status END`;
 
-export async function openDb(file = join(logDir(), "crew.db")) {
+// opts.pricing: price overrides (loadConfig(cwd).pricing) used by the query functions that
+// take this db. A query's own opts.pricing wins.
+export async function openDb(file = join(logDir(), "crew.db"), opts = {}) {
   let DatabaseSync;
   // Drop only the node:sqlite ExperimentalWarning; every other warning passes through.
   const original = process.emitWarning;
@@ -73,7 +88,8 @@ export async function openDb(file = join(logDir(), "crew.db")) {
     for (let v = current; v < SCHEMA_VERSION; v++) {
       db.exec("BEGIN");
       try {
-        db.exec(MIGRATIONS[v]);
+        if (typeof MIGRATIONS[v] === "function") MIGRATIONS[v](db);
+        else db.exec(MIGRATIONS[v]);
         db.exec(`PRAGMA user_version=${v + 1}`);
         db.exec("COMMIT");
       } catch (e) {
@@ -85,9 +101,77 @@ export async function openDb(file = join(logDir(), "crew.db")) {
         throw e;
       }
     }
+    db.crewPricing = opts?.pricing;
     return db;
   } finally {
     process.emitWarning = original;
+  }
+}
+
+// ---- retry links ----
+
+const RETRY_WINDOW_MS = 30 * 60_000;
+// Dispatch events carry the model alias and effort, not the tier; the tier follows the model
+// (fast=haiku, balanced=sonnet, deep=opus, frontier=fable), so a higher model rank is a higher tier.
+const MODEL_RANK = { haiku: 0, sonnet: 1, opus: 2, fable: 3 };
+const EFFORT_RANK = { low: 0, medium: 1, high: 2, xhigh: 3, max: 4 };
+const modelRank = (r) => {
+  const m = String(r.model ?? r.resolved_model ?? "").toLowerCase();
+  const fam = Object.keys(MODEL_RANK).find((k) => m.includes(k));
+  return fam === undefined ? null : MODEL_RANK[fam];
+};
+const effortRank = (r) => EFFORT_RANK[String(r.effort ?? "").toLowerCase()] ?? null;
+const modelKey = (r) => String(r.model ?? r.resolved_model ?? "").toLowerCase() || null;
+
+// Retry rule, the one place it lives. Sets dispatch.retry_of and dispatch.escalated for every
+// dispatch of the session (recomputed from scratch, so it is idempotent).
+// A dispatch B is retry_of the previous dispatch A when A has the same role, is the nearest
+// earlier one in the session, has ended, and B started 0..30 minutes after A's end
+// (A.ts + A.duration_ms, or A.ts when the duration is unknown), and either
+//   - A ended failed (outcome 'failed'), blocked, or stale (running for over 6 hours), or
+//   - B has a higher tier (model rank), a higher effort, or a different model than A.
+// escalated = 1 when B's tier or effort is higher than A's.
+// A still running (not stale) never has a retry. Parallel dispatches (B starts before A ends)
+// are not retries.
+export function linkRetries(db, sessionId) {
+  if (!sessionId) return;
+  const rows = db
+    .prepare(
+      `SELECT id, role, model, resolved_model, effort, status, outcome, ts, duration_ms
+       FROM dispatch WHERE session_id=? ORDER BY ts, rowid`,
+    )
+    .all(sessionId);
+  const cut = staleCut();
+  const last = new Map(); // role -> previous row
+  const set = db.prepare("UPDATE dispatch SET retry_of=?, escalated=? WHERE id=? AND (retry_of IS NOT ? OR escalated IS NOT ?)");
+  for (const b of rows) {
+    const a = b.role ? last.get(b.role) : null;
+    if (b.role) last.set(b.role, b);
+    let retry = null;
+    let esc = 0;
+    const bStart = Date.parse(b.ts ?? "");
+    if (a && !Number.isNaN(bStart)) {
+      const stale = a.status === "running" && a.ts < cut;
+      const ended = a.status === "done" || a.status === "blocked" || stale;
+      const aStart = Date.parse(a.ts ?? "");
+      const aEnd = aStart + (a.status === "done" ? a.duration_ms ?? 0 : 0);
+      const gap = bStart - aEnd;
+      if (ended && !Number.isNaN(aStart) && gap >= 0 && gap <= RETRY_WINDOW_MS) {
+        const failed = a.outcome === "failed" || a.status === "blocked" || stale;
+        const ra = modelRank(a);
+        const rb = modelRank(b);
+        const ea = effortRank(a);
+        const eb = effortRank(b);
+        const tierUp = ra != null && rb != null && rb > ra;
+        const effortUp = ea != null && eb != null && eb > ea;
+        const modelDiff = modelKey(a) != null && modelKey(b) != null && modelKey(a) !== modelKey(b);
+        if (failed || tierUp || effortUp || modelDiff) {
+          retry = a.id;
+          esc = tierUp || effortUp ? 1 : 0;
+        }
+      }
+    }
+    set.run(retry, esc, b.id, retry, esc);
   }
 }
 
@@ -138,6 +222,7 @@ function apply(db, st, e, counts) {
     case "blocked": {
       const id = txt(e.tool_use_id) ?? `${e.event}:${sid}:${ts}`;
       const existed = st.exists.get(id);
+      st.touched.add(sid);
       st.upsert.run(
         id, sid, txt(e.cwd), txt(e.role), txt(e.model), txt(e.effort), null,
         e.event === "blocked" ? "blocked" : "running", txt(e.reason), txt(e.task), ts,
@@ -162,7 +247,15 @@ function apply(db, st, e, counts) {
       if (!existed) {
         st.upsert.run(id, sid, txt(e.cwd), txt(e.role), null, null, null, "running", null, null, ts);
       }
-      st.done.run(txt(e.resolved_model), num(e.duration_ms), num(e.tokens), id);
+      const split = e.cache_write_5m_tokens != null || e.cache_write_1h_tokens != null;
+      // Cache writes without a 5m/1h split count as 5m.
+      const w5 = split ? num(e.cache_write_5m_tokens) ?? 0 : num(e.cache_write_tokens);
+      const w1 = split ? num(e.cache_write_1h_tokens) ?? 0 : num(e.cache_write_tokens) == null ? null : 0;
+      st.done.run(
+        txt(e.resolved_model), num(e.duration_ms), num(e.tokens),
+        num(e.input_tokens), num(e.output_tokens), num(e.cache_read_tokens), w5, w1, txt(e.outcome), id,
+      );
+      st.touched.add(sid ?? st.lookupSession.get(id)?.session_id);
       existed ? counts.updated++ : counts.added++;
       break;
     }
@@ -217,8 +310,13 @@ function statements(db) {
     launch: db.prepare("UPDATE dispatch SET resolved_model=COALESCE(?,resolved_model) WHERE id=?"),
     done: db.prepare(
       `UPDATE dispatch SET status='done', resolved_model=COALESCE(?,resolved_model),
-         duration_ms=COALESCE(?,duration_ms), tokens=COALESCE(?,tokens) WHERE id=?`,
+         duration_ms=COALESCE(?,duration_ms), tokens=COALESCE(?,tokens),
+         input_tokens=COALESCE(?,input_tokens), output_tokens=COALESCE(?,output_tokens),
+         cache_read_tokens=COALESCE(?,cache_read_tokens), cache_write_5m_tokens=COALESCE(?,cache_write_5m_tokens),
+         cache_write_1h_tokens=COALESCE(?,cache_write_1h_tokens), outcome=COALESCE(?,outcome) WHERE id=?`,
     ),
+    lookupSession: db.prepare("SELECT session_id FROM dispatch WHERE id=?"),
+    touched: new Set(),
   };
 }
 
@@ -270,6 +368,7 @@ export function ingest(db, file = logPath()) {
       setMeta(db, "log_head_hash", headHash(file, len));
     }
     setMeta(db, "log_offset", offset);
+    for (const sid of st.touched) if (sid) linkRetries(db, sid);
     db.exec("COMMIT");
   } catch (e) {
     try {
@@ -306,6 +405,48 @@ function where(opts, tsCol, repoCol, extra = []) {
 }
 
 const plain = (rows) => rows.map((r) => ({ ...r }));
+
+// ---- cost (computed in JS: SQLite has no price table) ----
+
+const BREAKDOWN_COLS = "input_tokens, output_tokens, cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens";
+const round6 = (n) => Math.round(n * 1e6) / 1e6;
+const pricingOf = (db, opts) => opts?.pricing ?? db.crewPricing;
+
+// Sum of the known costs of rows (null costs are skipped). null total when none is known.
+function addCosts(rows, pricing) {
+  let cost = 0;
+  let opus = 0;
+  let known = 0;
+  for (const r of rows) {
+    const c = costUsd(r, pricing);
+    const o = baselineUsd(r, pricing);
+    if (c == null || o == null) continue;
+    cost += c;
+    opus += o;
+    known++;
+  }
+  return { cost, opus, known };
+}
+
+// Map group key -> summed known cost, for the dispatches matching the filter.
+// keyOf(row) picks the group; rows without a breakdown are not read at all.
+function costByGroup(db, opts, keyOf, extraSql = "") {
+  const w = where(opts, "ts", "repo");
+  const sql = `${w.sql ? w.sql + " AND" : "WHERE"} input_tokens IS NOT NULL${extraSql}`;
+  const rows = db
+    .prepare(`SELECT role, model, resolved_model, session_id, ${BREAKDOWN_COLS} FROM dispatch ${sql}`)
+    .all(...w.params);
+  const pricing = pricingOf(db, opts);
+  const groups = new Map();
+  for (const r of rows) {
+    const c = costUsd(r, pricing);
+    if (c == null) continue;
+    const k = keyOf(r);
+    groups.set(k, (groups.get(k) ?? 0) + c);
+  }
+  return groups;
+}
+const costOf = (groups, key) => (groups.has(key) ? round6(groups.get(key)) : null);
 const limitOf = (opts, dflt) => (Number.isInteger(opts.limit) && opts.limit > 0 ? opts.limit : dflt);
 
 export function summary(db, opts = {}) {
@@ -319,16 +460,34 @@ export function summary(db, opts = {}) {
          COALESCE(SUM(status='running' AND ts < '${staleCut()}'),0) AS stale,
          COALESCE(SUM(tokens),0) AS tokens,
          COALESCE(SUM(duration_ms),0) AS duration_ms,
-         COUNT(DISTINCT session_id) AS sessions
+         COUNT(DISTINCT session_id) AS sessions,
+         COALESCE(SUM(retry_of IS NOT NULL),0) AS retries,
+         COALESCE(SUM(escalated=1),0) AS escalations
        FROM dispatch ${w.sql}`,
     )
     .get(...w.params);
-  const { sessions, dispatches, done, blocked, running, stale, tokens, duration_ms } = row;
-  return { sessions, dispatches, done, blocked, running, stale, tokens, duration_ms };
+  const { sessions, dispatches, done, blocked, running, stale, tokens, duration_ms, retries, escalations } = row;
+  // Cost covers finished runs: those with a breakdown and a priced model are "known", the other
+  // finished runs (older rows, unknown model) are "unknown". Running and blocked runs are neither.
+  const priced = db
+    .prepare(`SELECT model, resolved_model, ${BREAKDOWN_COLS} FROM dispatch ${w.sql ? w.sql + " AND" : "WHERE"} status='done' AND input_tokens IS NOT NULL`)
+    .all(...w.params);
+  const { cost, opus, known } = addCosts(priced, pricingOf(db, opts));
+  return {
+    sessions, dispatches, done, blocked, running, stale, tokens, duration_ms,
+    cost_usd: round6(cost),
+    cost_known_runs: known,
+    cost_unknown_runs: done - known,
+    opus_equiv_usd: round6(opus),
+    savings_usd: round6(opus - cost),
+    retries,
+    escalations,
+  };
 }
 
 export function byRole(db, opts = {}) {
   const w = where(opts, "ts", "repo");
+  const costs = costByGroup(db, opts, (r) => r.role ?? null);
   return plain(
     db
       .prepare(
@@ -338,12 +497,13 @@ export function byRole(db, opts = {}) {
          FROM dispatch ${w.sql} GROUP BY role ORDER BY runs DESC, role LIMIT ?`,
       )
       .all(...w.params, limitOf(opts, 1000)),
-  );
+  ).map((r) => ({ ...r, cost_usd: costOf(costs, r.role ?? null) }));
 }
 
 export function byModel(db, opts = {}) {
   const w = where(opts, "ts", "repo");
   const sql = w.sql ? `${w.sql} AND status<>'blocked'` : "WHERE status<>'blocked'";
+  const costs = costByGroup(db, opts, (r) => r.model ?? r.resolved_model ?? "inherit", " AND status<>'blocked'");
   // Grouped by the requested model alias; "resolved" lists the real models behind it.
   const rows = db
     .prepare(
@@ -353,13 +513,14 @@ export function byModel(db, opts = {}) {
        FROM dispatch ${sql} GROUP BY 1 ORDER BY runs DESC, model LIMIT ?`,
     )
     .all(...w.params, limitOf(opts, 1000));
-  return rows.map((r) => ({ ...r, resolved: r.resolved ? String(r.resolved).split(",") : [] }));
+  return rows.map((r) => ({ ...r, resolved: r.resolved ? String(r.resolved).split(",") : [], cost_usd: costOf(costs, r.model) }));
 }
 
 export function sessions(db, opts = {}) {
   // Same since/repo filter as every other query, applied to the session's dispatches, so the
   // list agrees with summary().sessions. Only sessions with a matching dispatch are listed.
   const w = where(opts, "d.ts", "d.repo");
+  const costs = costByGroup(db, opts, (r) => r.session_id);
   return plain(
     db
       .prepare(
@@ -371,7 +532,7 @@ export function sessions(db, opts = {}) {
          ORDER BY a.last_ts DESC LIMIT ?`,
       )
       .all(...w.params, ...w.params, limitOf(opts, 50)),
-  );
+  ).map((r) => ({ ...r, cost_usd: costOf(costs, r.id) }));
 }
 
 export function dispatches(db, opts = {}) {
@@ -379,15 +540,67 @@ export function dispatches(db, opts = {}) {
     ["session_id", opts.session],
     ["role", opts.role],
   ]);
+  const pricing = pricingOf(db, opts);
   return plain(
     db
       .prepare(
         `SELECT id, session_id, repo, role, model, effort, resolved_model, ${effStatus()} AS status,
-           reason, task, ts, duration_ms, tokens, outcome, retry_of
+           reason, task, ts, duration_ms, tokens, outcome, retry_of, escalated, ${BREAKDOWN_COLS}
          FROM dispatch ${w.sql} ORDER BY ts DESC LIMIT ?`,
       )
       .all(...w.params, limitOf(opts, 200)),
+  ).map((r) => {
+    const c = costUsd(r, pricing);
+    return { ...r, cost_usd: c == null ? null : round6(c) };
+  });
+}
+
+// Retry chains: dispatches linked by retry_of (see linkRetries), oldest step first inside a
+// chain, newest chain first. Filters: since, repo, session, role. Default limit 50.
+// -> [{ session_id, role, steps: [{ id, model, effort, status, outcome, cost_usd }] }]
+export function chains(db, opts = {}) {
+  const w = where(opts, "ts", "repo", [
+    ["session_id", opts.session],
+    ["role", opts.role],
+  ]);
+  const pricing = pricingOf(db, opts);
+  const rows = plain(
+    db
+      .prepare(
+        `SELECT id, session_id, role, model, resolved_model, effort, ${effStatus()} AS status, outcome, ts, retry_of,
+           ${BREAKDOWN_COLS}
+         FROM dispatch ${w.sql ? w.sql + " AND" : "WHERE"}
+           (retry_of IS NOT NULL OR id IN (SELECT retry_of FROM dispatch WHERE retry_of IS NOT NULL))
+         ORDER BY ts, rowid`,
+      )
+      .all(...w.params),
   );
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const rootOf = (r) => {
+    let cur = r;
+    for (let i = 0; i < rows.length && cur.retry_of && byId.has(cur.retry_of); i++) cur = byId.get(cur.retry_of);
+    return cur.id;
+  };
+  const groups = new Map();
+  for (const r of rows) {
+    const root = rootOf(r);
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root).push(r);
+  }
+  const out = [...groups.values()]
+    .filter((steps) => steps.length > 1)
+    .map((steps) => ({
+      session_id: steps[0].session_id,
+      role: steps[0].role,
+      last: steps[steps.length - 1].ts ?? "",
+      steps: steps.map((r) => {
+        const c = costUsd(r, pricing);
+        return { id: r.id, model: r.model, effort: r.effort, status: r.status, outcome: r.outcome, cost_usd: c == null ? null : round6(c) };
+      }),
+    }))
+    .sort((a, b) => (a.last < b.last ? 1 : a.last > b.last ? -1 : 0))
+    .slice(0, limitOf(opts, 50));
+  return out.map(({ last, ...c }) => c);
 }
 
 export function repos(db, opts = {}) {

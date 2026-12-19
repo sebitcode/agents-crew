@@ -12,6 +12,20 @@ import { logEvent, notify, readRecentEvents, readStdin, roleOf } from "./lib.mjs
 
 const MAX_TRANSCRIPT_BYTES = 20 * 1024 * 1024;
 
+const n = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+
+// Token breakdown fields of a usage object (or all null).
+const BREAKDOWN = ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "cache_write_5m_tokens", "cache_write_1h_tokens"];
+const breakdownOf = (u) => Object.fromEntries(BREAKDOWN.map((k) => [k, u?.[k] ?? null]));
+
+// "ok" or "failed" from the Agent tool_response status; null when it says neither.
+function outcomeOf(res) {
+  const status = String(res?.status ?? "").toLowerCase();
+  if (status === "completed") return "ok";
+  if (status === "failed" || status === "error") return "failed";
+  return null;
+}
+
 function parseResponse(response) {
   if (response && typeof response === "object") return response;
   try {
@@ -21,12 +35,19 @@ function parseResponse(response) {
   }
 }
 
-// Sums token usage over the subagent's own transcript.
-function tokensOf(transcriptPath) {
+// Sums token usage over the subagent's own transcript. Returns the total plus the breakdown
+// (input, output, cache read, cache writes with the 5m/1h split), or null.
+// Cache writes without a split count as 5m.
+function usageOf(transcriptPath) {
   try {
     if (!transcriptPath || statSync(transcriptPath).size > MAX_TRANSCRIPT_BYTES) return null;
     const seen = new Set();
     let total = 0;
+    let input = 0;
+    let output = 0;
+    let read = 0;
+    let w5 = 0;
+    let w1 = 0;
     for (const line of readFileSync(transcriptPath, "utf8").split("\n")) {
       if (!line.includes('"usage"')) continue;
       let entry;
@@ -41,8 +62,25 @@ function tokensOf(transcriptPath) {
       const u = msg.usage;
       total += (u.input_tokens ?? 0) + (u.output_tokens ?? 0) +
         (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+      input += n(u.input_tokens);
+      output += n(u.output_tokens);
+      read += n(u.cache_read_input_tokens);
+      const created = n(u.cache_creation_input_tokens);
+      const m5 = n(u.cache_creation?.ephemeral_5m_input_tokens);
+      const h1 = n(u.cache_creation?.ephemeral_1h_input_tokens);
+      w1 += h1;
+      w5 += m5 + Math.max(0, created - m5 - h1); // no split, or a remainder: 5m
     }
-    return total || null;
+    if (!total) return null;
+    return {
+      tokens: total,
+      input_tokens: input,
+      output_tokens: output,
+      cache_read_tokens: read,
+      cache_write_tokens: w5 + w1,
+      cache_write_5m_tokens: w5,
+      cache_write_1h_tokens: w1,
+    };
   } catch {
     return null;
   }
@@ -88,7 +126,7 @@ try {
         const stop = readRecentEvents().reverse().find((e) => e.event === "stop" && e.agent_id === res.agentId);
         const duration = res.totalDurationMs ?? input.duration_ms ?? null;
         const tokens = stop?.tokens ?? res.totalTokens ?? null;
-        logEvent({ event: "done", ...base, duration_ms: duration, tokens });
+        logEvent({ event: "done", ...base, duration_ms: duration, tokens, ...breakdownOf(stop), outcome: outcomeOf(res) });
         const parts = [role, formatDuration(duration), formatTokens(tokens)].filter(Boolean);
         notify(`crew ✓ ${parts.join(" · ")}`);
       }
@@ -98,10 +136,11 @@ try {
     if (role) {
       const events = readRecentEvents();
       const launch = [...events].reverse().find((e) => e.event === "launched" && e.agent_id === input.agent_id);
-      const tokens = tokensOf(input.agent_transcript_path);
+      const usage = usageOf(input.agent_transcript_path);
+      const tokens = usage?.tokens ?? null;
       if (!launch) {
         // Foreground agent: PostToolUse follows and closes the row.
-        logEvent({ event: "stop", session_id: input.session_id, agent_id: input.agent_id ?? null, role, tokens });
+        logEvent({ event: "stop", session_id: input.session_id, agent_id: input.agent_id ?? null, role, tokens, ...breakdownOf(usage) });
         process.exit(0);
       }
       // Duration from this agent's dispatch (or launch) earlier in the log.
@@ -117,6 +156,8 @@ try {
         resolved_model: launch.resolved_model ?? null,
         duration_ms: duration,
         tokens,
+        ...breakdownOf(usage),
+        outcome: null, // background run: the stop event carries no status
       });
       const parts = [role, formatDuration(duration), formatTokens(tokens)].filter(Boolean);
       notify(`crew ✓ ${parts.join(" · ")}`);
