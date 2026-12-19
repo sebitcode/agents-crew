@@ -4,8 +4,9 @@
 // after long sessions or context compaction.
 // Opt out per prompt by starting it with "/solo", "solo:" or "no crew:".
 // Set AGENTS_CREW_MODE=off to disable entirely.
+// Also nudges (silently) to save notes when the context grows large; see scripts/lib/notes.mjs.
 
-import { crewMode, readStdin, emit } from "./lib.mjs";
+import { crewMode, loadConfig, readStdin, emit } from "./lib.mjs";
 import { ensureServer, touchLease } from "../dashboard/lifecycle.mjs";
 
 const input = await readStdin();
@@ -30,6 +31,21 @@ let noteText = "";
 if (crewOn && !optedOut && !prompt.startsWith("/") && prompt.length >= 12 && String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {
   try {
     noteText = await (await import("../lib/notes.mjs")).promptNotes({ cwd: input.cwd ?? process.cwd(), session: input.session_id, prompt });
+  } catch {}
+}
+
+// Context-pressure reminder: large context, so record notes before a compaction. Needs no notes DB.
+if (crewOn && !optedOut && String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off" && typeof input.transcript_path === "string") {
+  try {
+    const n = loadConfig(input.cwd ?? process.cwd()).notes;
+    const nl = await import("../lib/notes.mjs");
+    const text = nl.pressureNudge({
+      session: input.session_id,
+      transcriptPath: input.transcript_path,
+      threshold: n.compact_threshold_tokens ?? nl.COMPACT_THRESHOLD,
+      step: n.compact_step_tokens ?? nl.COMPACT_STEP,
+    });
+    if (text) noteText = [noteText, text].filter(Boolean).join("\n");
   } catch {}
 }
 

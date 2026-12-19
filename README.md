@@ -335,6 +335,7 @@ you can do the same with `/agents-crew:crew-note`.
   On each prompt, up to 3 notes that match the prompt (keywords, words) are added
   once per session. About every 15 prompts the lead gets a short reminder to record
   or clean up notes. All of it goes to the model only; you see nothing.
+- Around compaction: when the context reaches 150k tokens (read from the transcript), the lead gets one silent reminder to save durable facts to notes, then again every further 150k. After a compaction, session start adds a one-line reminder to save facts from the summary and resets the counter. Tune with `notes: { compact_threshold_tokens, compact_step_tokens }` in `config.json` or `.agents-crew.json` (integers, 10000 or more).
 - Scope: `repo` (the repo root, found by `.git`) or `global` (every repo).
 - Kinds (fixed): `decision`, `convention`, `gotcha`, `command`, `fact`, `todo`, `complaint`, `preference`.
   Preferences and complaints come first in the context, and are usually global.

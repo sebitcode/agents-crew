@@ -54,6 +54,7 @@ const input = await readStdin();
 
 const mode = crewMode();
 let config;
+let compactLine = "";
 const t = toolkit(input.cwd ?? process.cwd());
 // Dashboard: this chat holds a lease; the server starts if none runs and stops when no lease is live.
 let ui;
@@ -75,7 +76,12 @@ if (mode !== "off") {
   // Context notes: optional, fail-soft, loaded only when enabled (keeps startup fast when off).
   if (String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {
     try {
-      notes = await (await import("../lib/notes.mjs")).sessionNotes(input.cwd ?? process.cwd(), undefined, input.session_id);
+      const nl = await import("../lib/notes.mjs");
+      notes = await nl.sessionNotes(input.cwd ?? process.cwd(), undefined, input.session_id);
+      if (input.source === "compact") {
+        nl.resetPressure(input.session_id);
+        compactLine = "Context was just compacted. Save durable facts from the summary above into notes before continuing (silent, max 5).";
+      }
     } catch {}
   }
   context = [
@@ -101,6 +107,7 @@ if (mode !== "off") {
           ...(notes.categories?.length ? [`Categories here: ${notes.categories.join(", ")}`] : []),
         ]
       : []),
+    ...(compactLine ? [compactLine] : []),
     `Session source: ${input.source ?? "unknown"}.`,
   ]
     .filter((l) => l !== "")

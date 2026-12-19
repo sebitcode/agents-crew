@@ -542,6 +542,79 @@ export function writeNoteState(session, st) {
   }
 }
 
+// ---- context-pressure reminder (needs no notes DB) ----
+
+export const COMPACT_THRESHOLD = 150000;
+export const COMPACT_STEP = 150000;
+const TAIL_BYTES = 262144;
+
+// Context size (input + cache read + cache creation tokens) of the last assistant entry with usage,
+// read from the last ~256 KB of a transcript JSONL. null when missing or unparsable.
+export function contextTokens(transcriptPath) {
+  let fd;
+  try {
+    if (!transcriptPath || typeof transcriptPath !== "string") return null;
+    fd = openSync(transcriptPath, "r");
+    const size = statSync(transcriptPath).size;
+    const len = Math.min(size, TAIL_BYTES);
+    if (!len) return null;
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, size - len);
+    const lines = buf.toString("utf8").split("\n");
+    if (size > len) lines.shift(); // first line is cut
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].includes('"usage"')) continue;
+      try {
+        const e = JSON.parse(lines[i]);
+        const u = e?.message?.usage;
+        if (!u || (e.type && e.type !== "assistant")) continue;
+        const n = (Number(u.input_tokens) || 0) + (Number(u.cache_read_input_tokens) || 0) + (Number(u.cache_creation_input_tokens) || 0);
+        if (n > 0) return n;
+      } catch {
+        // Skip a bad line.
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+}
+
+// For UserPromptSubmit. Fail-soft. Returns the reminder when the context is at or above the threshold
+// and above the session's next mark (then moves the mark to size + step), else "".
+export function pressureNudge({ session, transcriptPath, threshold = COMPACT_THRESHOLD, step = COMPACT_STEP } = {}) {
+  try {
+    const size = contextTokens(transcriptPath);
+    if (size == null || size < threshold) return "";
+    const st = readNoteState(session);
+    if (size <= (Number(st.pressureNext) || 0)) return "";
+    st.pressureNext = size + step;
+    writeNoteState(session, st);
+    return `Context large (~${Math.round(size / 1000)}k tokens), compaction may come soon: record durable facts, decisions, open todos and user preferences in notes now (silent, max 5 changes).`;
+  } catch {
+    return "";
+  }
+}
+
+// After compaction (SessionStart source "compact"): the pressure mark starts over.
+export function resetPressure(session) {
+  try {
+    const st = readNoteState(session);
+    st.pressureNext = 0;
+    writeNoteState(session, st);
+  } catch {
+    // Ignore.
+  }
+}
+
 // Crew dispatches of this session logged after `sinceIso`; reads only the tail of the JSONL log.
 function dispatchesSince(session, sinceIso) {
   try {

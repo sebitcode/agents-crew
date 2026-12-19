@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { REPO, crewEnv, repoUrl, rmTemp, runHook, sqliteAvailable, tempDir } from "./helpers.mjs";
@@ -860,4 +860,90 @@ test("notes: old state files are pruned", { skip }, async () => {
   runHook("user-prompt.mjs", { prompt: "please tidy up the colour palette", session_id: "second", cwd: repo }, crewEnv(logDir));
   assert.ok(!existsSync(old));
   assert.deepEqual(readdirSync(dir).sort(), ["first.json", "second.json"]);
+});
+
+// ---- context-pressure reminder ----
+
+const PRESSURE = /Context large \(~(\d+)k tokens\), compaction may come soon/;
+function fakeTranscript(dir, tokens, name = "t.jsonl") {
+  const file = join(dir, name);
+  const usage = { input_tokens: 10, cache_read_input_tokens: tokens - 30, cache_creation_input_tokens: 20, output_tokens: 5 };
+  const lines = [
+    JSON.stringify({ type: "user", message: { role: "user", content: "hi" } }),
+    JSON.stringify({ type: "assistant", message: { role: "assistant", usage: { input_tokens: 1, cache_read_input_tokens: 1 } } }),
+    JSON.stringify({ type: "assistant", message: { role: "assistant", usage } }),
+    JSON.stringify({ type: "user", message: { role: "user", content: "next" } }),
+  ];
+  writeFileSync(file, lines.join("\n") + "\n");
+  return file;
+}
+
+test("notes: pressure nudge fires above the threshold, once per step, and is silent otherwise", { skip }, () => {
+  const logDir = tmp("notes-pr-");
+  const run = (tp, session = "pr-a", extra) =>
+    runHook("user-prompt.mjs", { prompt: "ok", session_id: session, cwd: logDir, ...(tp ? { transcript_path: tp } : {}) }, crewEnv(logDir, extra));
+  const small = fakeTranscript(logDir, 100000, "small.jsonl");
+  assert.equal(run(small).stdout, "");
+  const big = fakeTranscript(logDir, 160000, "big.jsonl");
+  const r1 = run(big);
+  assert.equal(r1.status, 0, r1.stderr);
+  assert.match(upCtx(r1), PRESSURE);
+  assert.equal(r1.json.hookSpecificOutput.hookEventName, "UserPromptSubmit");
+  assert.equal(r1.json.systemMessage, undefined);
+  assert.equal(run(big).stdout, ""); // same size: not again
+  assert.equal(run(fakeTranscript(logDir, 300000, "mid.jsonl")).stdout, ""); // below 160k + 150k
+  assert.match(upCtx(run(fakeTranscript(logDir, 320000, "huge.jsonl"))), /~320k tokens/); // past the step
+  assert.match(upCtx(run(big, "pr-b")), PRESSURE); // another session
+  // Merged with the nag in one object.
+  const merged = runHook("user-prompt.mjs", { prompt: "please refactor the whole module carefully", session_id: "pr-c", cwd: logDir, transcript_path: big }, crewEnv(logDir));
+  assert.equal(merged.stdout.trim().split("\n").length, 1);
+  assert.match(upCtx(merged), /crew-orchestrator[\s\S]*Context large/);
+  // Off.
+  assert.equal(run(big, "pr-d", { AGENTS_CREW_NOTES: "off" }).stdout, "");
+});
+
+test("notes: pressure nudge is silent without or with a bad transcript", { skip }, () => {
+  const logDir = tmp("notes-pr-bad-");
+  const run = (tp) => runHook("user-prompt.mjs", { prompt: "ok", session_id: "pr-bad", cwd: logDir, ...(tp ? { transcript_path: tp } : {}) }, crewEnv(logDir));
+  assert.equal(run(null).stdout, "");
+  assert.equal(run(join(logDir, "missing.jsonl")).stdout, "");
+  writeFileSync(join(logDir, "junk.jsonl"), 'not json "usage"\n{"usage":\n\u0000\u0001garbage');
+  assert.equal(run(join(logDir, "junk.jsonl")).stdout, "");
+  writeFileSync(join(logDir, "empty.jsonl"), "");
+  assert.equal(run(join(logDir, "empty.jsonl")).stdout, "");
+});
+
+test("notes: pressure config sets threshold and step, invalid values warn", { skip }, async () => {
+  const logDir = tmp("notes-pr-cfg-");
+  writeFileSync(join(logDir, "config.json"), JSON.stringify({ notes: { compact_threshold_tokens: 20000, compact_step_tokens: 10000 } }));
+  const run = (tp) => runHook("user-prompt.mjs", { prompt: "ok", session_id: "pr-cfg", cwd: logDir, transcript_path: tp }, crewEnv(logDir));
+  assert.match(upCtx(run(fakeTranscript(logDir, 25000, "a.jsonl"))), /~25k tokens/);
+  assert.equal(run(fakeTranscript(logDir, 30000, "b.jsonl")).stdout, ""); // below 25k + 10k
+  assert.match(upCtx(run(fakeTranscript(logDir, 36000, "c.jsonl"))), /~36k tokens/);
+  // Validation, through loadConfig with a scratch config dir.
+  const bad = tmp("notes-pr-cfg-bad-");
+  writeFileSync(join(bad, "config.json"), JSON.stringify({ notes: { compact_threshold_tokens: 5000, compact_step_tokens: "x", other: 1 } }));
+  const code = `import(${JSON.stringify(repoUrl("scripts/hooks/lib.mjs"))}).then((m)=>console.log(JSON.stringify(m.loadConfig(process.argv[1]))))`;
+  const r = spawnSync(process.execPath, ["-e", code, bad], { env: crewEnv(bad), encoding: "utf8" });
+  const cfg = JSON.parse(r.stdout);
+  assert.deepEqual(cfg.notes, {});
+  assert.equal(cfg.warnings.length, 3, cfg.warnings.join("\n"));
+  assert.match(cfg.warnings.join("\n"), /compact_threshold_tokens 5000 must be an integer >= 10000/);
+});
+
+test("notes: session start after compaction adds the line and resets the pressure mark", { skip }, () => {
+  const logDir = tmp("notes-pr-ss-");
+  const big = fakeTranscript(logDir, 200000, "big.jsonl");
+  const up = (extra) => runHook("user-prompt.mjs", { prompt: "ok", session_id: "pr-ss", cwd: logDir, transcript_path: big }, crewEnv(logDir, extra));
+  assert.match(upCtx(up()), PRESSURE);
+  assert.equal(up().stdout, "");
+  const start = (source, extra) => runHook("session-start.mjs", { source, session_id: "pr-ss", cwd: logDir }, crewEnv(logDir, extra));
+  const normal = start("startup");
+  assert.doesNotMatch(upCtx(normal), /Context was just compacted/);
+  assert.equal(up().stdout, ""); // startup does not reset
+  const c = start("compact");
+  assert.equal(c.status, 0, c.stderr);
+  assert.match(upCtx(c), /Context was just compacted\. Save durable facts from the summary above into notes before continuing \(silent, max 5\)\./);
+  assert.match(upCtx(up()), PRESSURE); // mark reset: fires again
+  assert.doesNotMatch(upCtx(start("compact", { AGENTS_CREW_NOTES: "off" })), /Context was just compacted/);
 });

@@ -108,9 +108,11 @@ function findUpFile(start, name) {
 //           budget: { session_usd?, daily_usd?, warn_at? } (USD; warn_at is a fraction in (0,1], default 0.8
 //           once a budget is set; repo file wins per field),
 //           backup: { enabled?: boolean, keep_days?: integer >= 1, max_mb?: number > 0 } (session transcript backups;
-//           repo file wins per field) }.
+//           repo file wins per field),
+//           notes: { compact_threshold_tokens?: integer >= 10000, compact_step_tokens?: integer >= 10000 }
+//           (context-pressure reminder; repo file wins per field) }.
 export function loadConfig(cwd) {
-  const cfg = { routes: new Map(), models: new Map(), modelSources: new Map(), sources: [], warnings: [], count: 0, pricing: {}, budget: {}, backup: {} };
+  const cfg = { routes: new Map(), models: new Map(), modelSources: new Map(), sources: [], warnings: [], count: 0, pricing: {}, budget: {}, backup: {}, notes: {} };
   try {
     const files = [["user", join(logDir(), "config.json")]];
     const repo = findUpFile(String(cwd || process.cwd()), ".agents-crew.json");
@@ -228,6 +230,15 @@ export function loadConfig(cwd) {
             if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) warn(`backup.max_mb ${JSON.stringify(v)} must be a number > 0, skipped`);
             else cfg.backup.max_mb = v;
           } else warn(`backup.${k} unknown key, skipped`);
+        }
+      }
+      if (data.notes !== undefined && !isObj(data.notes)) warn("notes must be an object, ignored");
+      else {
+        for (const [k, v] of Object.entries(data.notes ?? {})) {
+          if (k === "compact_threshold_tokens" || k === "compact_step_tokens") {
+            if (!Number.isInteger(v) || v < 10000) warn(`notes.${k} ${JSON.stringify(v)} must be an integer >= 10000, skipped`);
+            else cfg.notes[k] = v;
+          } else warn(`notes.${k} unknown key, skipped`);
         }
       }
     }
