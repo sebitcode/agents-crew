@@ -428,11 +428,11 @@ export function shorten(text, max = 60) {
 
 // Optional companion tools (CodeGraph, Caveman). Detection only: never installs or inits.
 // Full path of executable `name` found on PATH, or null.
-export function findOnPath(name) {
-  const dirs = String(process.env.PATH ?? "").split(process.platform === "win32" ? ";" : ":").filter(Boolean);
+export function findOnPath(name, env = process.env, platform = process.platform) {
+  const dirs = String(env.PATH ?? "").split(platform === "win32" ? ";" : ":").filter(Boolean);
   // Windows runs only PATHEXT files; an extensionless file there is usually a bash shim (e.g. for Git Bash).
-  const exts = process.platform === "win32"
-    ? String(process.env.PATHEXT || ".exe;.cmd;.bat").split(";").filter(Boolean)
+  const exts = platform === "win32"
+    ? String(env.PATHEXT || ".exe;.cmd;.bat").split(";").filter(Boolean)
     : [""];
   for (const dir of dirs) {
     for (const ext of exts) {
@@ -569,16 +569,16 @@ export function statusSummary({ version, roles, mode, t, ui, config, notes, back
     if (!t.codegraphIndex && t.codegraphIndexing) repo.push("[..] CodeGraph index (indexing in background)");
     else repo.push(`${mark(t.codegraphIndex)} CodeGraph index`);
     if (!t.codegraphIndex && !t.codegraphIndexing) enable.push("`codegraph init` (index this repo)");
-  } else enable.push("install codegraph (see its docs)");
+  } else enable.push("install codegraph (crew setup)");
   if (t.blocks) {
     repo.push(`${mark(t.blocksRepo)} Caveman Blocks`);
     if (!t.blocksRepo) enable.push(`\`${blocksCmd(t)} init\` (repo blocks)`);
     if (t.blocksBin) enable.push(`${BLOCKS_PATH_HINT} (caveman-blocks)`);
-  } else enable.push("install caveman-blocks (see caveman docs)");
+  } else enable.push("install caveman-blocks (crew setup)");
   if (t.crewBin) enable.push(`add ${crewBinDir()} to PATH, then restart the terminal (crew CLI)`);
   if (notes?.state === "on") repo.push(`[on] notes ${notes.count}, todos ${notes.todos?.count ?? 0}, memories ${notes.memories?.count ?? 0}`);
   else if (notes?.state === "unsupported") repo.push("[--] notes (Node 22.13+ needed)");
-  if (!t.caveman) enable.push("install caveman (see its docs)");
+  if (!t.caveman) enable.push("install caveman (crew setup)");
   if (!logOn) enable.push("AGENTS_CREW_LOG=on (crew log)");
   if (!guardOn) enable.push("AGENTS_CREW_BG_GUARD=crew (bg guard)");
   if (ui?.state === "off") enable.push("unset AGENTS_CREW_UI (dashboard)");

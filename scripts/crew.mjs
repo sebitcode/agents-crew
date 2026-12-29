@@ -20,6 +20,7 @@ const USAGE = `Usage: crew <command> [args]
   config     get | set | edit the crew configuration
   agents     list | add | edit | rm crew agents
   update     update the plugin on every platform
+  setup      install and check caveman, caveman-blocks and CodeGraph
   version    print the version
   help       show this help
 
@@ -40,6 +41,7 @@ const MODULES = {
   agents: "./cli/agents.mjs",
   server: "./cli/server.mjs",
   update: "./cli/update.mjs",
+  setup: "./cli/setup.mjs",
 };
 
 function version() {

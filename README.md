@@ -75,6 +75,40 @@ Uninstall:
 
 Manual steps: [Claude Code](#claude-code), [Codex](#codex), [OpenCode](#opencode).
 
+## crew setup
+
+Installs and checks the optional companion tools: caveman, caveman-blocks and CodeGraph.
+
+```bash
+crew setup            # check, show the plan, ask [y/N], install, check again
+crew setup --check    # checks only
+```
+
+From a clone use `pnpm crew:setup`. In Claude Code: `/agents-crew:crew-setup`. With the one-line
+installer add `--setup` (`curl -fsSL <url> | bash -s -- --setup`); the flag is your consent, it does
+not ask again.
+
+Options: `--yes` (do not ask), `--dry-run` (checks and plan), `--only caveman,blocks,codegraph`.
+Without a terminal and without `--yes` nothing is installed.
+
+- **It changes agent settings.** caveman and CodeGraph add hooks, MCP servers and permissions.
+- **caveman** 5.1.0: `pnpm add -g @caveman-ai/cli@5.1.0`, then `caveman setup --yes`. Needs
+  [pnpm](https://pnpm.io/installation) and Node.js 22.13+. If pnpm has no global bin folder, run
+  `pnpm setup`, open a new terminal and try again.
+- **caveman-blocks** comes with caveman. If only blocks is missing, `caveman setup --yes` can turn
+  modules you turned off back on, so it runs only when you confirm it (or `--yes --only blocks`).
+  Its blocks need Python 3.10+. Start them per repo with `caveman-blocks init`.
+- **CodeGraph** 1.6.7: its official install script, then `codegraph install --yes`, which also writes
+  `~/.claude/CLAUDE.md`. The pinned SHA-256 covers that script only: the bundle it downloads from
+  GitHub Releases is not verified by us.
+
+Each tool is smoke-tested in a temporary folder, never in your repo; the checks also store one small
+test record in caveman's local recovery store. A caveman that was never set up is `unconfigured`:
+only `caveman setup --yes` runs, with no upgrade. States: `ok`, `unconfigured`, `limited` (works
+partly, see the note), `missing`, `broken`, `skipped`. Healthy tools are never upgraded or
+downgraded; broken ones are reported with a fix, not reinstalled. The exit code is 0 only when every
+selected tool is `ok` or `limited` (`--dry-run` exits 0 after the plan).
+
 ## How it works
 
 1. **Triage**: trivial requests are answered directly. Larger work goes to the crew.
@@ -132,6 +166,7 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
 - `commands/` — `crew` (run a task with the crew), `crew-plan` (show the
   dispatch plan only), `crew-roles` (list roles), `crew-log` (what the crew did), `crew-stats` (stats),
   `crew-dashboard` (dashboard URL), `crew-config` (effective routes),
+  `crew-setup` (companion tools),
   `crew-note` (context notes), `crew-todo` (todos), `crew-memory` (memories), `crew-design` (design UI variants before building), `crew-cli` (run the `crew` CLI).
 - `scripts/crew.mjs` — the `crew` CLI; subcommands live in `scripts/cli/`. See [crew CLI](#crew-cli).
 - `scripts/crew-log.mjs` — summarises the activity log.
@@ -487,6 +522,7 @@ node <plugin-folder>/scripts/crew.mjs help
 | Command | What it does |
 |---------|--------------|
 | `crew log`, `crew stats`, `crew notes`, `crew todo`, `crew memory`, `crew backup`, `crew dashboard` | Same as the older `scripts/crew-*.mjs` scripts. Those paths still work. |
+| `crew setup [--check] [--yes] [--dry-run] [--only LIST]` | Install and check caveman, caveman-blocks and CodeGraph. See [crew setup](#crew-setup) |
 | `crew config` | Show the effective routes and the config files in use |
 | `crew config get <key> [--repo]` | Read one value |
 | `crew config set <key> <value> [--repo]` | Write one value (keys are dot paths; use `pricing["claude-3.5-sonnet"].in` for ids with dots) |
@@ -806,7 +842,7 @@ Commands: `/agents-crew:crew <task>`, `/agents-crew:crew-plan <task>`,
 `/agents-crew:crew-roles`, `/agents-crew:crew-log`, `/agents-crew:crew-stats`,
 `/agents-crew:crew-dashboard`, `/agents-crew:crew-config`,
 `/agents-crew:crew-note`, `/agents-crew:crew-todo`, `/agents-crew:crew-memory`,
-`/agents-crew:crew-design <screen or idea>`.
+`/agents-crew:crew-design <screen or idea>`, `/agents-crew:crew-setup`.
 
 ## Codex
 

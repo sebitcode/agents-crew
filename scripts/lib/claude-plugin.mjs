@@ -27,19 +27,30 @@ export function installedEntry() {
   return null;
 }
 
-// Runs bin with args, no shell. A Windows .cmd/.bat needs cmd.exe; all args here are validated safe text.
+// Spawn plan for bin and args, no shell. A Windows .cmd/.bat needs cmd.exe: plain args go as they are,
+// others are quoted, and text that cmd.exe would expand inside quotes is refused.
+export function binPlan(bin, args, env = process.env, platform = process.platform) {
+  if (platform !== "win32" || !/\.(cmd|bat)$/i.test(bin)) return { cmd: bin, argv: args, opts: { shell: false } };
+  if (bin.includes("%")) throw new Error(`cannot run ${bin}: cmd.exe expands "%" in a path. Move it to a folder without "%".`);
+  const line = args.map((a) => {
+    if (/^[A-Za-z0-9._@=:\\/-]+$/.test(a)) return a;
+    if (/["%!\r\n]/.test(a)) throw new Error(`unsafe argument ${a}`);
+    return `"${a}"`;
+  });
+  // /s strips the first and last quote of the line, so the whole line gets one extra pair (paths with spaces).
+  // cmd.exe looks in the current folder before PATH: turn that lookup off.
+  return {
+    cmd: env.ComSpec || env.COMSPEC || "cmd.exe",
+    argv: ["/d", "/s", "/c", `""${bin}" ${line.join(" ")}"`],
+    opts: { shell: false, windowsVerbatimArguments: true, env: { ...env, NoDefaultCurrentDirectoryInExePath: "1" } },
+  };
+}
+
+// Runs bin with args and shows its output. A .cmd runs from the home folder.
 export function runBin(bin, args) {
-  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) {
-    // /s strips the first and last quote of the line, so the whole line gets one extra pair (paths with spaces).
-    // cmd.exe looks in the current folder before PATH: run from the home folder and turn that lookup off.
-    return spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `""${bin}" ${args.join(" ")}"`], {
-      stdio: "inherit",
-      windowsVerbatimArguments: true,
-      cwd: homedir(),
-      env: { ...process.env, NoDefaultCurrentDirectoryInExePath: "1" },
-    });
-  }
-  return spawnSync(bin, args, { stdio: "inherit", shell: false });
+  const plan = binPlan(bin, args);
+  const cwd = plan.cmd === bin ? undefined : homedir();
+  return spawnSync(plan.cmd, plan.argv, { stdio: "inherit", cwd, ...plan.opts });
 }
 
 export const showCommand = (bin, args) => `$ ${basename(bin, process.platform === "win32" ? undefined : "")} ${args.join(" ")}`;

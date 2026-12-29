@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 // Installs Agents Crew for Claude Code, Codex and OpenCode. install.sh and install.ps1 run this.
 //
-// Usage: node scripts/install.mjs [--only claude,codex,opencode] [--dry-run] [--help]
+// Usage: node scripts/install.mjs [--only claude,codex,opencode] [--setup] [--dry-run] [--help]
 
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { findOnPath } from "./hooks/lib.mjs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { crewBinDir, findOnPath } from "./hooks/lib.mjs";
+import { forwardSignals, groupOptions, killTree } from "./lib/child-tree.mjs";
 import { installOpenCode, opencodeConfigDir } from "./install-opencode.mjs";
 import { SLUG, claudeBin, installedEntry, pluginId, runBin, runSteps, showCommand, updateSteps } from "./lib/claude-plugin.mjs";
 
@@ -12,10 +16,12 @@ const TARGETS = ["claude", "codex", "opencode"];
 const REPO = "sebitcode/agents-crew";
 const MARKET = "agents-crew-marketplace";
 
-const USAGE = `Usage: node scripts/install.mjs [--only claude,codex,opencode] [--dry-run]
+const USAGE = `Usage: node scripts/install.mjs [--only claude,codex,opencode] [--setup] [--dry-run]
 
 Installs the agents-crew plugin for every supported tool found on this machine.
   --only LIST   install only these targets (repeatable, or comma separated)
+  --setup       then run crew setup --yes (installs caveman and CodeGraph). The flag is your
+                consent: it does not ask again. They change agent settings (hooks, MCP, permissions)
   --dry-run     print what would happen; change nothing
   --help        show this help`;
 
@@ -92,10 +98,11 @@ const detected = () => {
 };
 
 function parse(argv) {
-  const opts = { only: [], dry: false, help: false };
+  const opts = { only: [], dry: false, help: false, setup: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--dry-run") opts.dry = true;
+    else if (arg === "--setup") opts.setup = true;
     else if (arg === "--help" || arg === "-h") opts.help = true;
     else if (arg === "--only") {
       const names = String(argv[++i] ?? "").split(",").filter(Boolean);
@@ -109,7 +116,7 @@ function parse(argv) {
   return opts;
 }
 
-function main(argv) {
+async function main(argv) {
   let opts;
   try {
     opts = parse(argv);
@@ -142,7 +149,40 @@ function main(argv) {
   log("\nSummary:");
   for (const [target, r] of results) log(`  ${target}: ${r.ok ? "ok" : "FAILED"} - ${r.note}`);
   if (opts.dry) log("Dry run: nothing changed.");
-  return results.every(([, r]) => r.ok) ? 0 : 1;
+  const setupOk = opts.setup ? await runSetup(opts.dry) : (log(setupHint()), true);
+  return setupOk && results.every(([, r]) => r.ok) ? 0 : 1;
 }
 
-process.exitCode = main(process.argv.slice(2));
+function runSetup(dry) {
+  log("\n== crew setup ==");
+  const crew = join(fileURLToPath(new URL(".", import.meta.url)), "crew.mjs");
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [crew, "setup", dry ? "--dry-run" : "--yes"], { stdio: ["ignore", "inherit", "inherit"], ...groupOptions });
+    const untrack = forwardSignals(child);
+    let hard;
+    // SIGTERM first: the setup process passes it on to its own children.
+    const timer = setTimeout(() => {
+      killTree(child, "SIGTERM");
+      hard = setTimeout(() => killTree(child), 5000);
+    }, 1_800_000);
+    const finish = (code) => {
+      clearTimeout(timer);
+      clearTimeout(hard);
+      untrack();
+      if (code !== 0) log("crew setup: FAILED, see above. The targets in the summary are not affected.");
+      resolve(code === 0);
+    };
+    child.on("error", () => finish(1));
+    child.on("exit", finish);
+  });
+}
+
+// The launcher is written by the plugin's SessionStart hook, so it exists only after a new chat.
+// This script may run from a temporary folder, so its own path is of no use later.
+function setupHint() {
+  const launcher = join(crewBinDir(), process.platform === "win32" ? "crew.cmd" : "crew");
+  const quoted = /\s/.test(launcher) ? `${process.platform === "win32" ? "& " : ""}"${launcher}"` : launcher;
+  return `\nOptional tools (caveman, CodeGraph): run this installer again with --setup,\nor start a new Claude Code or Codex chat and then run: ${quoted} setup`;
+}
+
+process.exitCode = await main(process.argv.slice(2));

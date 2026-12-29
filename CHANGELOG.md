@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `crew setup` (and `/agents-crew:crew-setup`, `install.mjs --setup`): checks, installs after
+  you confirm, and smoke-tests caveman 5.1.0, caveman-blocks and CodeGraph 1.6.7.
 - One-line install: `install.sh` (curl) and `install.ps1` (irm) run `scripts/install.mjs`,
   which installs for Claude Code, Codex and OpenCode. Also `pnpm crew:install`.
 - Role `crew-designer` and command `/agents-crew:crew-design`: UI variants in one HTML mockup
