@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- One-line install: `install.sh` (curl) and `install.ps1` (irm) run `scripts/install.mjs`,
+  which installs for Claude Code, Codex and OpenCode. Also `pnpm crew:install`.
 - Role `crew-designer` and command `/agents-crew:crew-design`: UI variants in one HTML mockup
   to compare before any app code changes. The orchestrator skill has the full flow.
 - Todos: pending or half-finished work in their own table (`todo`). `scripts/crew-todo.mjs`

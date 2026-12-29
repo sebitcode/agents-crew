@@ -17,6 +17,7 @@ Plugin id (slug): `agents-crew`
 
 ```
 agents-crew/
+├── install.sh, install.ps1         # one-line install shims, no install logic
 ├── skills/<skill-id>/SKILL.md      # all platforms
 ├── agents/<agent-id>.md            # Claude Code; OpenCode via installer
 ├── commands/<command-id>.md        # Claude Code; OpenCode via installer
@@ -28,6 +29,7 @@ agents-crew/
 ├── scripts/crew.mjs                # `crew` CLI entry point
 ├── scripts/cli/                    # `crew` CLI subcommands
 ├── scripts/hooks/                  # Node scripts that hooks.json runs
+├── scripts/install.mjs             # installer for all three platforms
 ├── scripts/install-opencode.mjs    # OpenCode installer
 ├── .claude-plugin/plugin.json      # Claude Code manifest
 ├── .claude-plugin/marketplace.json # Claude Code marketplace (also read by Codex desktop)

@@ -1,9 +1,9 @@
 // crew update: update the plugin for Claude Code, refresh the launcher, reinstall OpenCode, hint Codex.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, dirname, join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { ROOT, crewBinDir, findOnPath } from "../hooks/lib.mjs";
+import { SLUG, claudeBin, installedEntry, runSteps, updateSteps } from "../lib/claude-plugin.mjs";
 import { ensureLauncher } from "../lib/launcher.mjs";
 import { readInstallTargets } from "../install-opencode.mjs";
 import { out, parseArgs, runCli, UsageError } from "./common.mjs";
@@ -14,9 +14,6 @@ Updates the agents-crew plugin in Claude Code (marketplace refresh + plugin upda
 refreshes the crew launcher, reinstalls OpenCode targets and prints the Codex step.
   --dry-run   print the commands without running them`;
 
-const SLUG = "agents-crew";
-const SAFE = /^[A-Za-z0-9._@-]+$/;
-
 const versionOf = (root) => {
   try {
     return JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version ?? "unknown";
@@ -24,23 +21,6 @@ const versionOf = (root) => {
     return "unknown";
   }
 };
-
-const claudeDir = () => process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
-
-// Installed entry for this plugin: { key, installPath, version } or null.
-function installedEntry() {
-  try {
-    const data = JSON.parse(readFileSync(join(claudeDir(), "plugins", "installed_plugins.json"), "utf8"));
-    for (const [key, list] of Object.entries(data?.plugins ?? {})) {
-      if (!key.startsWith(`${SLUG}@`) || !Array.isArray(list) || !list.length) continue;
-      const e = list.find((x) => x?.scope === "user") ?? list[0];
-      return { key, installPath: e.installPath, version: e.version };
-    }
-  } catch {
-    // No file: fall back to the path.
-  }
-  return null;
-}
 
 // Marketplace name from a root like .../plugins/cache/<mkt>/agents-crew/<ver>.
 function marketFromPath(root) {
@@ -60,49 +40,17 @@ function newestVersionDir(root) {
   }
 }
 
-// Runs bin with args, no shell. A Windows .cmd/.bat needs cmd.exe; all args here are validated safe text.
-function runBin(bin, args) {
-  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) {
-    // /s strips the first and last quote of the line, so the whole line gets one extra pair (paths with spaces).
-    // cmd.exe looks in the current folder before PATH: run from the home folder and turn that lookup off.
-    return spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `""${bin}" ${args.join(" ")}"`], {
-      stdio: "inherit",
-      windowsVerbatimArguments: true,
-      cwd: homedir(),
-      env: { ...process.env, NoDefaultCurrentDirectoryInExePath: "1" },
-    });
-  }
-  return spawnSync(bin, args, { stdio: "inherit", shell: false });
-}
-
-const show = (bin, args) => out(`$ ${basename(bin, process.platform === "win32" ? undefined : "")} ${args.join(" ")}`);
-
 function updateClaude(dry) {
-  const bin = process.env.AGENTS_CREW_CLAUDE_BIN || findOnPath("claude");
+  const bin = claudeBin();
   const entry = installedEntry();
   const market = entry ? entry.key.slice(SLUG.length + 1) : marketFromPath(ROOT);
-  const id = market ? `${SLUG}@${market}` : SLUG;
-  if (!SAFE.test(id)) throw new Error(`unsafe plugin id ${id}`);
-  const steps = [];
-  if (market) steps.push(["plugin", "marketplace", "update", market]);
-  steps.push(["plugin", "update", id]);
+  const steps = updateSteps(market);
   if (!bin) {
     out("Claude Code not found on PATH. Run these yourself:");
     for (const s of steps) out(`  claude ${s.join(" ")}`);
     return true;
   }
-  let ok = true;
-  for (const s of steps) {
-    show(bin, s);
-    if (dry) continue;
-    const res = runBin(bin, s);
-    if (res.error || res.status !== 0) {
-      out(`failed: claude ${s.join(" ")}${res.error ? ` (${res.error.message})` : ` (exit ${res.status})`}`);
-      ok = false;
-      break;
-    }
-  }
-  return ok;
+  return runSteps(bin, steps, { dry, log: out });
 }
 
 function newInstall() {

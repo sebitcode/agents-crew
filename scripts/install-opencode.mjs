@@ -8,7 +8,7 @@
 // disabled roles are skipped (and removed if installed before).
 //
 // Usage:
-//   pnpm opencode:install --global      # into ~/.config/opencode
+//   pnpm opencode:install --global      # into $XDG_CONFIG_HOME/opencode, or ~/.config/opencode
 //   pnpm opencode:install --dest DIR    # into DIR (for example <project>/.opencode)
 //   pnpm opencode:uninstall --global    # remove what was installed (also accepts --dest)
 //   --only skills,agents,commands       # limit the kinds (repeatable)
@@ -72,6 +72,9 @@ function readRecord() {
     return [];
   }
 }
+
+// OpenCode's global config folder.
+export const opencodeConfigDir = () => join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
 
 // Destinations where the installer last wrote, so later agent edits can refresh them.
 export function readInstallTargets() {
@@ -158,7 +161,7 @@ export function installOpenCode({ dest, only, uninstall = false } = {}) {
 function main() {
   const args = process.argv.slice(2);
   let dest = resolve(".opencode");
-  if (args.includes("--global")) dest = join(homedir(), ".config", "opencode");
+  if (args.includes("--global")) dest = opencodeConfigDir();
   const destIndex = args.indexOf("--dest");
   if (destIndex !== -1) {
     if (!args[destIndex + 1]) {

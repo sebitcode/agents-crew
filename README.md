@@ -7,6 +7,74 @@ checks the results and reports.
 
 Works in Claude Code, OpenAI Codex and OpenCode.
 
+## Install
+
+macOS, Linux and Git Bash:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sebitcode/agents-crew/main/install.sh | bash
+```
+
+Windows (PowerShell 5.1 or 7):
+
+```powershell
+irm https://raw.githubusercontent.com/sebitcode/agents-crew/main/install.ps1 | iex
+```
+
+You need Node.js 18+ on `PATH`. No admin rights, and no `PATH` or profile changes.
+The script downloads this repository to a temporary folder, runs
+`scripts/install.mjs` and deletes the folder. The installer handles every tool it finds:
+
+- **Claude Code**: adds the marketplace and installs the plugin, or updates it if already installed.
+- **Codex**: adds the marketplace and installs the plugin. Restart Codex and trust the plugin's hooks when it asks.
+- **OpenCode**: copies skills, agents and commands into `$XDG_CONFIG_HOME/opencode` (default
+  `~/.config/opencode`) and records the target in `~/.agents-crew/opencode-installs.json`. Each install
+  replaces the `agents-crew/` folders there, so keep your own files elsewhere (custom agents go in
+  `~/.agents-crew/agents/`).
+
+Restart open chats afterwards.
+
+Options: `--only claude,codex,opencode`, `--dry-run` (prints the steps, changes nothing), `--help`.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sebitcode/agents-crew/main/install.sh | bash -s -- --only claude
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/sebitcode/agents-crew/main/install.ps1))) --only claude
+```
+
+`AGENTS_CREW_REF` picks a branch or tag for the installer and the OpenCode files only; Claude Code
+and Codex always install the default branch. Set it on the shell that runs the script:
+`curl -fsSL <url> | AGENTS_CREW_REF=x bash`, or `$env:AGENTS_CREW_REF = 'x'` in PowerShell.
+
+For automation in PowerShell, keep the exit code: `irm <url> | iex; exit $LASTEXITCODE`.
+
+To read the script before you run it, open [install.sh](./install.sh) or
+[install.ps1](./install.ps1), or download it into a new temporary folder first:
+
+```bash
+dir=$(mktemp -d)
+curl -fsSL https://raw.githubusercontent.com/sebitcode/agents-crew/main/install.sh -o "$dir/install.sh"
+less "$dir/install.sh"
+bash "$dir/install.sh"
+```
+
+```powershell
+$dir = New-Item -ItemType Directory (Join-Path $env:TEMP ([Guid]::NewGuid()))
+irm https://raw.githubusercontent.com/sebitcode/agents-crew/main/install.ps1 -OutFile "$dir\install.ps1"
+notepad "$dir\install.ps1"   # close it, then:
+powershell -ExecutionPolicy Bypass -File "$dir\install.ps1"
+```
+
+Uninstall:
+
+- Claude Code: `claude plugin uninstall agents-crew@agents-crew-marketplace`
+- Codex: `codex plugin remove agents-crew@agents-crew-marketplace`
+- OpenCode: `pnpm opencode:uninstall --global` from a clone, see [OpenCode](#opencode)
+
+Manual steps: [Claude Code](#claude-code), [Codex](#codex), [OpenCode](#opencode).
+
 ## How it works
 
 1. **Triage**: trivial requests are answered directly. Larger work goes to the crew.
@@ -81,6 +149,8 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
 - `scripts/hooks/` — hook scripts; `session-end.mjs` releases the dashboard lease and backs up the transcript,
   `subagent-start.mjs` tells crew roles which tools to use.
 - `.claude-plugin/`, `.codex-plugin/`, `.agents/plugins/` — manifests and marketplaces.
+- `install.sh`, `install.ps1` — one-line install shims; they run `scripts/install.mjs`. See [Install](#install).
+- `scripts/install.mjs` — installer for Claude Code, Codex and OpenCode (`pnpm crew:install`).
 - `scripts/install-opencode.mjs` — installer for OpenCode.
 - `scripts/validate.mjs` — `pnpm validate`: checks manifests, versions and docs against `agents/`.
 - `test/` — `node:test` suites (`pnpm test`).
@@ -740,10 +810,11 @@ Commands: `/agents-crew:crew <task>`, `/agents-crew:crew-plan <task>`,
 
 ## Codex
 
-Add the marketplace, then install the plugin from the Codex plugin directory:
+Add the marketplace, then install the plugin (or use the Codex plugin directory):
 
 ```bash
 codex plugin marketplace add sebitcode/agents-crew
+codex plugin add agents-crew@agents-crew-marketplace
 ```
 
 ## OpenCode
@@ -752,7 +823,7 @@ From a clone of this repo:
 
 ```bash
 pnpm opencode:install --dest /path/to/project/.opencode   # one project
-pnpm opencode:install --global                            # all projects
+pnpm opencode:install --global                            # all projects ($XDG_CONFIG_HOME or ~/.config)
 pnpm opencode:uninstall --global                          # remove
 ```
 
