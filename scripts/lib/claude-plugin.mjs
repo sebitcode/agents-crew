@@ -1,4 +1,4 @@
-// Claude Code plugin helpers shared by `crew update` and scripts/install.mjs. No dependencies.
+// Claude Code plugin helpers shared by `crew update`, `crew setup` and scripts/install.mjs. No dependencies.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -8,14 +8,14 @@ import { findOnPath } from "../hooks/lib.mjs";
 export const SLUG = "agents-crew";
 const SAFE = /^[A-Za-z0-9._@-]+$/;
 
-const claudeDir = () => process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+const claudeDir = (env) => env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 
 export const claudeBin = () => process.env.AGENTS_CREW_CLAUDE_BIN || findOnPath("claude");
 
 // Installed entry for this plugin: { key, installPath, version, scope } or null.
-export function installedEntry() {
+export function installedEntry(env = process.env) {
   try {
-    const data = JSON.parse(readFileSync(join(claudeDir(), "plugins", "installed_plugins.json"), "utf8"));
+    const data = JSON.parse(readFileSync(join(claudeDir(env), "plugins", "installed_plugins.json"), "utf8"));
     for (const [key, list] of Object.entries(data?.plugins ?? {})) {
       if (!key.startsWith(`${SLUG}@`) || !Array.isArray(list) || !list.length) continue;
       const e = list.find((x) => x?.scope === "user") ?? list[0];

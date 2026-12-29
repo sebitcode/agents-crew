@@ -1,6 +1,7 @@
 // Tests for the `crew` dispatcher and the server / update subcommands.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
 import { REPO, crewEnv, randomPort, rmTemp, runNode, sqliteAvailable, tempDir } from "./helpers.mjs";
@@ -95,12 +96,30 @@ test("crew server start -> status -> stop", async (t) => {
   }
 });
 
+test("crew server start fails when the port is taken", async (t) => {
+  if (!(await sqliteAvailable())) return t.skip("node:sqlite missing");
+  const dir = tempDir();
+  const env = crewEnv(dir, { AGENTS_CREW_UI: undefined });
+  const holder = createServer((req, res) => res.writeHead(404).end());
+  await new Promise((r) => holder.listen(0, "127.0.0.1", r));
+  try {
+    const r = await crew(["server", "start", "--port", String(holder.address().port)], env);
+    assert.equal(r.code, 1, r.stdout);
+    assert.match(r.stderr, /could not start the server: .*port/);
+    assert.doesNotMatch(r.stdout, /started/);
+  } finally {
+    holder.close();
+    rmTemp(dir);
+  }
+});
+
 test("crew update from a git checkout prints the git pull hint", async () => {
   const dir = tempDir();
   try {
     // Fake claude: must never be invoked from a git checkout.
     const env = crewEnv(dir, { AGENTS_CREW_CLAUDE_BIN: join(dir, "no-such-claude") });
-    for (const args of [["update", "--dry-run"], ["update"]]) {
+    // --only crew: the other tools would be checked on the real machine.
+    for (const args of [["update", "--only", "crew", "--dry-run"], ["update", "--only", "crew"]]) {
       const r = await crew(args, env);
       assert.equal(r.code, 0, r.stderr);
       assert.match(r.stdout, /git checkout: run `git pull`/);

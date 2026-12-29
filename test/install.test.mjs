@@ -214,7 +214,7 @@ describe("scripts/install.mjs", () => {
     markInstalled(box);
     const copy = join(box.root, "copy");
     cpSync(join(REPO, "scripts"), join(copy, "scripts"), { recursive: true });
-    const r = spawnSync(process.execPath, [join(copy, "scripts", "crew.mjs"), "update", "--dry-run"], {
+    const r = spawnSync(process.execPath, [join(copy, "scripts", "crew.mjs"), "update", "--only", "crew", "--dry-run"], {
       env: box.env,
       encoding: "utf8",
       timeout: 30000,

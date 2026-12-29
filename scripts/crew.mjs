@@ -19,7 +19,7 @@ const USAGE = `Usage: crew <command> [args]
   db         info | reindex | backup | vacuum | reset the crew database
   config     get | set | edit the crew configuration
   agents     list | add | edit | rm crew agents
-  update     update the plugin on every platform
+  update     update Claude Code, Codex, caveman, CodeGraph and the plugin
   setup      install and check caveman, caveman-blocks and CodeGraph
   version    print the version
   help       show this help

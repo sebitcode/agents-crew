@@ -10,11 +10,10 @@ import { fileURLToPath } from "node:url";
 import { crewBinDir, findOnPath } from "./hooks/lib.mjs";
 import { forwardSignals, groupOptions, killTree } from "./lib/child-tree.mjs";
 import { installOpenCode, opencodeConfigDir } from "./install-opencode.mjs";
+import { MARKET, REPO, codexUpdateSteps } from "./lib/codex-plugin.mjs";
 import { SLUG, claudeBin, installedEntry, pluginId, runBin, runSteps, showCommand, updateSteps } from "./lib/claude-plugin.mjs";
 
 const TARGETS = ["claude", "codex", "opencode"];
-const REPO = "sebitcode/agents-crew";
-const MARKET = "agents-crew-marketplace";
 
 const USAGE = `Usage: node scripts/install.mjs [--only claude,codex,opencode] [--setup] [--dry-run]
 
@@ -69,8 +68,7 @@ function installCodex(dry) {
   }
   const run = { dry, log, run: "codex" };
   if (!runSteps(bin, [["plugin", "marketplace", "add", REPO]], run)) return failed("marketplace add failed, see above");
-  const steps = [["plugin", "marketplace", "upgrade", MARKET], ["plugin", "add", pluginId(MARKET)]];
-  if (!runSteps(bin, steps, run)) {
+  if (!runSteps(bin, codexUpdateSteps(), run)) {
     return failed(`plugin not installed, see above. Install or update ${SLUG} from the Codex plugin directory.`);
   }
   if (dry) return done("would install the plugin");

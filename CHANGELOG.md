@@ -6,7 +6,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
 ### Added
+- `crew update` also updates Claude Code, Codex, caveman and CodeGraph, only what is installed.
+  New flags: `--check`, `--yes`, `--only`.
 - `crew setup` (and `/agents-crew:crew-setup`, `install.mjs --setup`): checks, installs after
   you confirm, and smoke-tests caveman 5.1.0, caveman-blocks and CodeGraph 1.6.7.
 - One-line install: `install.sh` (curl) and `install.ps1` (irm) run `scripts/install.mjs`,
@@ -42,6 +46,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
   and Reject buttons.
 
 ### Changed
+- Plain `crew update` now shows a plan and asks before it updates; without a terminal it needs
+  `--yes`. `crew update --only crew` updates just the plugin without a question, as before.
+- `crew update` updates the Codex plugin too, when Codex has it.
+- Existing users: `crew.db` moves to schema v7 on first use (see Added).
 - Note kinds are now fixed to `decision`, `command` and `fact` (default `fact`).
   `crew-notes.mjs add` with an old kind still works and stores the item in its new table.
 - `AGENTS_CREW_NOTES=off` turns off injection for notes, todos and memories.
@@ -52,6 +60,9 @@ and this project uses [Semantic Versioning](https://semver.org/).
   `crew-architect` cover old data and rollback. `crew-debugger` returns ranked hypotheses when
   it cannot reproduce. `crew-security` separates new from pre-existing issues. `crew-idiotic`
   lists at most 15 complaints.
+
+### Fixed
+- `crew server start` reports an error when the server cannot start, for example on a taken port.
 
 ## [0.3.0] - 2026-12-19
 

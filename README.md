@@ -547,7 +547,7 @@ node <plugin-folder>/scripts/crew.mjs help
 | `crew agents enable <id>` | Enable an agent |
 | `crew agents disable <id> [--force]` | Disable an agent |
 | `crew agents reset <id>` | Return an edited plugin agent to the plugin version |
-| `crew update [--dry-run]` | Update the plugin (see below) |
+| `crew update [--check] [--yes] [--dry-run] [--only LIST]` | Update Claude Code, Codex, caveman, CodeGraph and the plugin (see [Update](#update)) |
 | `crew version`, `crew help` | Print the version, or the help |
 
 Config values are checked with the same rules the hooks use when they load
@@ -568,17 +568,32 @@ always makes a backup first and prints its path. It never deletes log files.
 
 ### Update
 
-`crew update` works in a different way on each platform:
+```bash
+crew update            # show versions and the plan, ask [y/N], update
+crew update --check    # installed and latest versions only
+```
 
-- **Claude Code**: runs `claude plugin marketplace update <marketplace>`, then
-  `claude plugin update agents-crew@<marketplace>`. Then it refreshes the
-  launcher and runs the OpenCode installer again for every install target in
-  `~/.agents-crew/opencode-installs.json`.
-- **Codex**: prints the manual step. Update the plugin in the Codex app.
-- **Git checkout**: says to run `git pull`.
+It updates what is installed and nothing else (`crew setup` installs). In this order:
 
-Use `crew update --dry-run` to see what it would do. Restart open chats after
-an update.
+- **Claude Code** and **Codex**: `claude update`, `codex update`. These are their own updaters: they
+  may use the package manager that installed them.
+- **caveman**: `caveman update`. If a newer CLI exists and pnpm installed it, first
+  `pnpm add -g @caveman-ai/cli@<version>`. Installed in another way: the row says `needs action`.
+  caveman-blocks is checked afterwards.
+- **CodeGraph**: `codegraph upgrade` for its standalone install, `pnpm add -g
+  @colbymchenry/codegraph@<version>` if pnpm installed it. Installed in another way: `needs action`.
+  After a new version run `codegraph index` in your repos. On Windows close open chats first if it
+  fails.
+- **agents-crew**, last: the Claude Code plugin, the Codex plugin if Codex has it, the launcher and
+  every OpenCode target in `~/.agents-crew/opencode-installs.json`. From a git checkout it only says
+  to run `git pull`.
+
+It installs the **latest** versions, which may be newer than the ones we tested, and there is no
+automatic rollback. For Codex, caveman, CodeGraph and the plugin, crew runs no updater when your
+version is newer than the latest release it can see; Claude Code's updater decides for itself. Options: `--yes` (needed without a terminal), `--dry-run`,
+`--only claude,codex,caveman,codegraph,crew`. `--only crew` updates just the plugin without a
+question. The exit code is 1 if a row is `failed` or `needs action`, or a tool named in `--only` is
+missing. Restart open chats after an update.
 
 ## Custom agents
 

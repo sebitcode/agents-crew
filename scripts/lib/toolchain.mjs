@@ -35,7 +35,7 @@ async function fetchFile(url, timeout) {
   return Buffer.from(await res.arrayBuffer());
 }
 
-function context(opts) {
+export function context(opts) {
   const platform = opts.platform ?? process.platform;
   const source = opts.env ?? process.env;
   // Windows variable names ignore case, but a copy of process.env does not: use upper case there.
@@ -110,18 +110,18 @@ export function run(ctx, bin, args, { timeout = ctx.timeouts.check, cwd = ctx.ho
 }
 
 // Tool output without ANSI codes and control characters.
-const clean = (text) =>
+export const clean = (text) =>
   String(text)
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b./g, "")
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
 
-const lines = (text) =>
+export const lines = (text) =>
   text
     .split(/\r?\n/)
     .map((l) => clean(l).trim())
     .filter(Boolean);
 
-const tail = (res) => lines(res.text).slice(-3).join(" | ").slice(0, 300) || `exit ${res.code}`;
+export const tail = (res) => lines(res.text).slice(-3).join(" | ").slice(0, 300) || `exit ${res.code}`;
 
 // A broken tool: the table gets the first failing line and its fix, the full output goes below the table.
 function broken(res, fix, version = "-", prefix = "") {
@@ -133,9 +133,9 @@ function broken(res, fix, version = "-", prefix = "") {
   return { ...result("broken", version, note), detail: all.length > 1 ? all.join("\n") : "" };
 }
 
-const find = (ctx, name) => findOnPath(name, ctx.env, ctx.platform);
+export const find = (ctx, name) => findOnPath(name, ctx.env, ctx.platform);
 
-async function pnpmBinDir(ctx) {
+export async function pnpmBinDir(ctx) {
   const pnpm = find(ctx, "pnpm");
   if (!pnpm) return null;
   const res = await run(ctx, pnpm, ["bin", "-g"]);
@@ -144,7 +144,7 @@ async function pnpmBinDir(ctx) {
 }
 
 // Where a tool is: on PATH, else in the folder its installer uses. { bin, offPath } or null.
-async function locate(ctx, tool) {
+export async function locate(ctx, tool) {
   const name = NAMES[tool];
   const found = findOnPath(name, { ...ctx.env, PATH: ctx.userPath }, ctx.platform);
   if (found) return { bin: found, offPath: null };
@@ -166,7 +166,7 @@ async function locate(ctx, tool) {
 }
 
 // Puts dir in front of PATH for later children.
-function addToPath(ctx, dir) {
+export function addToPath(ctx, dir) {
   const sep = ctx.win ? ";" : ":";
   if (!String(ctx.env.PATH ?? "").split(sep).includes(dir)) ctx.env.PATH = `${dir}${sep}${ctx.env.PATH ?? ""}`;
 }
@@ -211,12 +211,12 @@ async function codegraphPathNote(ctx, dir) {
 
 const pinNote = (version, pinned) => (version !== "-" && version !== pinned ? `pinned is ${pinned}, not changed` : "");
 
-const nodeTooOld = (ctx) => {
+export const nodeTooOld = (ctx) => {
   const [major, minor] = ctx.nodeVersion.split(".").map(Number);
   return major < 22 || (major === 22 && minor < 13);
 };
 
-async function checkCaveman(ctx) {
+export async function checkCaveman(ctx) {
   const at = await locate(ctx, "caveman");
   if (!at) {
     return nodeTooOld(ctx) ? result("skipped", "-", `needs Node 22.13+, found ${ctx.nodeVersion}`) : result("missing");
@@ -259,7 +259,7 @@ async function checkCaveman(ctx) {
   return result(healthy && !at.offPath ? "ok" : "limited", version, notes.filter(Boolean).join("; "));
 }
 
-async function checkBlocks(ctx) {
+export async function checkBlocks(ctx) {
   const at = await locate(ctx, "blocks");
   if (!at) return result("missing");
   const ver = await run(ctx, at.bin, ["--version"]);
@@ -278,7 +278,7 @@ async function checkBlocks(ctx) {
   });
 }
 
-async function checkCodegraph(ctx) {
+export async function checkCodegraph(ctx) {
   const at = await locate(ctx, "codegraph");
   if (!at) return result("missing");
   const fix = "reinstall from https://github.com/colbymchenry/codegraph, then run crew setup";
@@ -434,24 +434,31 @@ async function installCodegraph(ctx) {
   return step(ctx, "codegraph install --yes", at.bin, ["install", "--yes"]);
 }
 
-function printTable(ctx, state, selected) {
-  const row = (t) => [NAMES[t], state.get(t).state, state.get(t).version, state.get(t).note].map(clean);
-  const rows = [["tool", "state", "version", "note"], ...selected.map(row)];
-  const widths = [0, 1, 2].map((i) => Math.max(...rows.map((r) => r[i].length)));
+export function printRows(ctx, header, rows) {
+  const all = [header, ...rows.map((r) => r.map(clean))];
+  const widths = header.map((_, i) => Math.max(...all.map((r) => r[i].length)));
   ctx.log("");
-  for (const r of rows) ctx.log(`${r[0].padEnd(widths[0])}  ${r[1].padEnd(widths[1])}  ${r[2].padEnd(widths[2])}  ${r[3]}`.trimEnd());
+  for (const r of all) ctx.log(r.map((cell, i) => cell.padEnd(widths[i])).join("  ").trimEnd());
+}
+
+function printTable(ctx, state, selected) {
+  const row = (t) => [NAMES[t], state.get(t).state, state.get(t).version, state.get(t).note];
+  printRows(ctx, ["tool", "state", "version", "note"], selected.map(row));
   for (const t of selected) {
     if (state.get(t).detail) ctx.log(`\nOutput of ${NAMES[t]}:\n${state.get(t).detail}`);
   }
 }
 
+export async function ownedByPnpm(ctx, at) {
+  const dir = await pnpmBinDir(ctx);
+  const real = (p) => (existsSync(p) ? realpathSync(p) : p);
+  return Boolean(at && dir && samePath(real(dirname(at.bin)), real(dir)));
+}
+
 // caveman setup ran and there is still no caveman-blocks: an older caveman does not bring it.
 async function blocksStillMissing(ctx, version, plan) {
   if (!plan.configure || version === CAVEMAN_VERSION) return "run `caveman setup --yes`";
-  const at = await locate(ctx, "caveman");
-  const dir = await pnpmBinDir(ctx);
-  const real = (p) => (existsSync(p) ? realpathSync(p) : p);
-  return at && dir && samePath(real(dirname(at.bin)), real(dir))
+  return (await ownedByPnpm(ctx, await locate(ctx, "caveman")))
     ? `update caveman: pnpm add -g ${CAVEMAN_PACKAGE}`
     : "update caveman with the package manager you installed it with";
 }

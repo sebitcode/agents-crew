@@ -44,7 +44,7 @@ async function ensureStarted(port) {
   const running = await liveInfo(lc);
   if (running) return { url: urlOf(running, port), started: false, token: running.token };
   const res = await lc.startServer(port === undefined ? {} : { port });
-  if (!res || !res.url) throw new Error(`could not start the server${res?.state ? ` (${res.state})` : ""}`);
+  if (res?.state !== "running") throw new Error(`could not start the server${res?.reason ? `: ${res.reason}` : ""}`);
   const info = lc.readServerInfo();
   const sameServer = info && res.url.includes(`:${info.port}/`);
   return { url: res.url, started: true, token: sameServer ? info.token : undefined };
