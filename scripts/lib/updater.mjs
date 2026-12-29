@@ -47,6 +47,9 @@ export function newer(a, b) {
   return false;
 }
 
+// True only when both versions are known and equal: then there is nothing to run.
+const same = (a, b) => isSemver(a) && isSemver(b) && !newer(a, b) && !newer(b, a);
+
 async function fetchVersion(ctx, url) {
   try {
     const version = JSON.parse((await ctx.download(url, LATEST_TIMEOUT)).toString("utf8")).version;
@@ -88,7 +91,7 @@ function agentTool(tool) {
       const [{ version }, latest] = await Promise.all([versionOfBin(ctx, bin), npmLatest(ctx, tool)]);
       // Claude Code has release channels: npm's latest is information only there.
       const ahead = tool === "codex" && newer(version, latest);
-      return { bin, before: version, latest, commands: ahead ? [] : [`${tool} update`], note: ahead ? "newer than the latest release, not changed" : "" };
+      return { bin, before: version, latest, commands: ahead || same(version, latest) ? [] : [`${tool} update`], note: ahead ? "newer than the latest release, not changed" : "" };
     },
     async update(ctx, info) {
       if (!info.commands.length) return row("already latest", info.before, info.note);
@@ -113,6 +116,7 @@ const caveman = {
     if (at.offPath) addToPath(ctx, at.offPath);
     const [{ version }, latest, owned] = await Promise.all([versionOfBin(ctx, at.bin), npmLatest(ctx, "caveman"), ownedByPnpm(ctx, at)]);
     const info = { bin: at.bin, before: version, latest, owned, commands: ["caveman update"], note: "" };
+    if (same(version, latest)) return { ...info, commands: [] };
     if (newer(version, latest)) return { ...info, commands: [], note: "newer than the latest release, not changed" };
     // latest is strict semver here, so it is safe as an argument.
     if (newer(latest, version)) {
@@ -185,8 +189,8 @@ const codegraph = {
     const latest = check.code === 0 ? (/latest\s+v?(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)/i.exec(clean(check.text))?.[1] ?? "unknown") : "unknown";
     const info = { bin: at.bin, before: version, latest, method, commands: [], note: "" };
     if (newer(version, latest)) return { ...info, note: "newer than the latest release, not changed" };
+    if (same(version, latest)) return info;
     if (method === "bundle") return { ...info, commands: ["codegraph upgrade"] };
-    if (latest !== "unknown" && !newer(latest, version)) return info;
     // latest is strict semver here, so it is safe as an argument.
     if (method === "pnpm" && isSemver(latest)) return { ...info, commands: [`pnpm add -g ${CODEGRAPH_PACKAGE}@${latest}`] };
     const needs = method === "pnpm" ? "latest version unknown: run crew update again later" : BY_OWNER;
@@ -337,6 +341,12 @@ async function inspectCrew(ctx, root) {
   if (existsSync(join(root, ".git"))) return { before, latest, commands: [], note: `git checkout: run \`git pull\` in ${root}` };
   if (newer(before, latest)) return { before, latest, commands: [], note: "newer than the latest release, not changed" };
   const codex = await codexPlugin(ctx);
+  if (same(before, latest)) {
+    // Only one copy's version is known here, so say that the others were not compared.
+    const others = [(codex.has || codex.error) && "Codex", readInstallTargets().length && "OpenCode"].filter(Boolean);
+    const note = others.length ? `${others.join(" and ")} copies not checked: crew update --only crew refreshes them` : "";
+    return { before, latest, commands: [], note };
+  }
   const market = entry ? entry.key.slice(SLUG.length + 1) : marketFromPath(root);
   const commands = [];
   if (entry || !codex.has) commands.push(...updateSteps(market).map((s) => `claude ${s.join(" ")}`));
@@ -424,7 +434,7 @@ export async function runUpdate(opts = {}) {
     let res;
     try {
       if (info.skip) res = row("skipped", "-", info.skip);
-      else if (t === "crew") res = info.commands.length ? await updatePlugin(ctx, root, false, info.latest) : row("skipped", info.before, info.note);
+      else if (t === "crew") res = info.commands.length ? await updatePlugin(ctx, root, false, info.latest) : row(same(info.before, info.latest) && !existsSync(join(root, ".git")) ? "already latest" : "skipped", info.before, info.note);
       else res = await TOOL[t].update(ctx, info);
     } catch (error) {
       res = row("failed", "-", error.message);

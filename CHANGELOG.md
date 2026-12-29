@@ -6,6 +6,20 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-29
+
+### Added
+- The installer makes the `crew` command work in any new terminal. After a Claude Code or Codex
+  install it adds `~/.agents-crew/bin` to your user `Path` (Windows) or shell profile (macOS, Linux),
+  and writes the launcher for Claude Code. Opt out with `--no-path` or `AGENTS_CREW_NO_PATH=1`.
+
+### Changed
+- The lead shows one triage line before non-trivial work, with the reason when it does not delegate.
+  A bug with an unknown cause is always Large, and work that grows is triaged again (#1).
+
+### Fixed
+- `crew update` no longer plans or offers updates for tools that already have the latest version.
+
 ## [0.4.0] - 2026-12-29
 
 ### Added

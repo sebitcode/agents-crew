@@ -15,9 +15,15 @@ Classify request before touching anything:
 | Size|Signal|Action|
 |---|---|---|
 |Trivial|One question, one-line edit, one command|Do yourself. No dispatch.|
-|Small|1–2 files, clear scope|One specialist, or do yourself if cheaper than brief.|
+|Small|1–2 files, clear scope, cause known|One specialist, or do yourself if cheaper than brief.|
 |Medium|3+ files, or exploration needed before editing|Full loop below, 2–4 dispatches.|
 |Large|New feature, cross-cutting refactor, unknown cause|Full loop, architect first, parallel builders.|
+
+Rules:
+
+- **Highest matching signal wins.** Bug with unknown cause is Large, even if the final fix may be one line: dispatch `crew-debugger` (architect only if the fix needs design).
+- **Show triage.** Not trivial: write one visible line before work starts, e.g. `Triage: Large (unknown cause), dispatching crew-debugger` or `Triage: Small, no dispatch because one known line changes`. Never skip delegation silently.
+- **Triage again when work grows**: second failed attempt, large logs, more files than expected, cause not what you thought. Show the new line, then dispatch.
 
 Dispatch when brief costs less than doing work in own context, or work would flood context with file dumps and logs.
 
@@ -31,6 +37,8 @@ Dispatch when brief costs less than doing work in own context, or work would flo
 6. **Verify**: send `crew-tester` (run tests) and `crew-reviewer` (review diff). Add `crew-security` when change touches auth, input parsing, secrets, shell, SQL, file paths or network.
    UI built: add `crew-ui-reviewer`. Work done, user wants more: `crew-idiotic` (see 5b).
 7. **Escalate or finish**: on failure, apply escalation rules in `routing.md`. Then report to user.
+
+Lead made a non-trivial change itself: still send `crew-reviewer` before the final report, or say there why not.
 
 ## 3. Dispatch table
 
@@ -120,7 +128,7 @@ Still pick effort level per phase where host lets you set one.
 
 ## 8. Final report
 
-End with: what changed, dispatch table with `Result` column (role, model, effort, tokens, time, why, result; see section 3), what verified, what not verified.
+End with: what changed, dispatch table with `Result` column (role, model, effort, tokens, time, why, result; see section 3), what verified, what not verified. No dispatches: no table; give the reason in one line.
 
 ## 9. Notes, todos and memories
 

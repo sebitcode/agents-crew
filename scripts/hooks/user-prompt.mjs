@@ -57,7 +57,8 @@ if (nag || noteText) {
     [
       nag &&
         "Agents Crew: triage. If not trivial, follow `crew-orchestrator`: " +
-          "set role, tier, effort per task. Delegate; do not do it yourself.",
+          "set role, tier, effort per task. Delegate; do not do it yourself. " +
+          "First show one line: `Triage: <size> (<signal>), <roles to dispatch, or no dispatch because ...>`. Unknown cause = Large.",
       noteText,
     ]
       .filter(Boolean)

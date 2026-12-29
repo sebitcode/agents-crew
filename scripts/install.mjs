@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Installs Agents Crew for Claude Code, Codex and OpenCode. install.sh and install.ps1 run this.
 //
-// Usage: node scripts/install.mjs [--only claude,codex,opencode] [--setup] [--dry-run] [--help]
+// Usage: node scripts/install.mjs [--only claude,codex,opencode] [--setup] [--no-path] [--dry-run] [--help]
 
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -12,15 +12,19 @@ import { forwardSignals, groupOptions, killTree } from "./lib/child-tree.mjs";
 import { installOpenCode, opencodeConfigDir } from "./install-opencode.mjs";
 import { MARKET, REPO, codexUpdateSteps } from "./lib/codex-plugin.mjs";
 import { SLUG, claudeBin, installedEntry, pluginId, runBin, runSteps, showCommand, updateSteps } from "./lib/claude-plugin.mjs";
+import { setupCrewCommand } from "./lib/user-path.mjs";
 
 const TARGETS = ["claude", "codex", "opencode"];
 
-const USAGE = `Usage: node scripts/install.mjs [--only claude,codex,opencode] [--setup] [--dry-run]
+const USAGE = `Usage: node scripts/install.mjs [--only claude,codex,opencode] [--setup] [--no-path] [--dry-run]
 
 Installs the agents-crew plugin for every supported tool found on this machine.
   --only LIST   install only these targets (repeatable, or comma separated)
   --setup       then run crew setup --yes (installs caveman and CodeGraph). The flag is your
                 consent: it does not ask again. They change agent settings (hooks, MCP, permissions)
+  --no-path     do not add the crew command folder to your PATH (same as AGENTS_CREW_NO_PATH=1).
+                By default, after a Claude Code or Codex install, it is added to the user PATH
+                (Windows) or your shell profile
   --dry-run     print what would happen; change nothing
   --help        show this help`;
 
@@ -96,11 +100,12 @@ const detected = () => {
 };
 
 function parse(argv) {
-  const opts = { only: [], dry: false, help: false, setup: false };
+  const opts = { only: [], dry: false, help: false, setup: false, noPath: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--dry-run") opts.dry = true;
     else if (arg === "--setup") opts.setup = true;
+    else if (arg === "--no-path") opts.noPath = true;
     else if (arg === "--help" || arg === "-h") opts.help = true;
     else if (arg === "--only") {
       const names = String(argv[++i] ?? "").split(",").filter(Boolean);
@@ -146,6 +151,11 @@ async function main(argv) {
   }
   log("\nSummary:");
   for (const [target, r] of results) log(`  ${target}: ${r.ok ? "ok" : "FAILED"} - ${r.note}`);
+  try {
+    setupCrewCommand({ targets: results.filter(([, r]) => r.ok).map(([t]) => t), dry: opts.dry, noPath: opts.noPath });
+  } catch (error) {
+    log(`crew command not set up: ${error.message}`);
+  }
   if (opts.dry) log("Dry run: nothing changed.");
   const setupOk = opts.setup ? await runSetup(opts.dry) : (log(setupHint()), true);
   return setupOk && results.every(([, r]) => r.ok) ? 0 : 1;
@@ -177,6 +187,7 @@ function runSetup(dry) {
 
 // The launcher is written by the plugin's SessionStart hook, so it exists only after a new chat.
 // This script may run from a temporary folder, so its own path is of no use later.
+// (For Claude Code, setupCrewCommand also writes it, from the installed plugin.)
 function setupHint() {
   const launcher = join(crewBinDir(), process.platform === "win32" ? "crew.cmd" : "crew");
   const quoted = /\s/.test(launcher) ? `${process.platform === "win32" ? "& " : ""}"${launcher}"` : launcher;

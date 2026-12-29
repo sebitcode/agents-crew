@@ -166,7 +166,7 @@ describe("crew update: consent", () => {
   });
 
   test("the plan has the commands and the warning", async () => {
-    const r = await sandbox(ALL, { modes: "codexplugin" }).update({ dryRun: true });
+    const r = await sandbox(ALL, { modes: "codexplugin", remote: "0.5.0" }).update({ dryRun: true });
     for (const c of ["claude update", "codex update", "pnpm add -g @caveman-ai/cli@5.2.0", "caveman update", "codegraph upgrade", "codex plugin add agents-crew@agents-crew-marketplace"]) {
       assert.ok(r.text.includes(`  ${c}`), c);
     }
@@ -176,9 +176,11 @@ describe("crew update: consent", () => {
 
 describe("crew update: updating", () => {
   test("everything, in order, crew last", async () => {
-    const box = sandbox(ALL, { modes: "codexplugin" });
+    const box = sandbox(ALL, { modes: "codexplugin", remote: "0.5.0" });
     const r = await box.update({ yes: true });
-    assert.equal(r.code, 0, r.text);
+    // The fake plugin step leaves 0.4.0 in place, so only that row needs action.
+    assert.equal(r.code, 1, r.text);
+    assert.match(row(r.text, "agents-crew"), /needs action .*still 0\.4\.0/);
     assert.deepEqual(changes(box), [
       "claude update",
       "codex update",
@@ -205,9 +207,9 @@ describe("crew update: updating", () => {
     mkdirSync(join(base, "log"), { recursive: true });
     writeFileSync(join(base, "log", "opencode-installs.json"), JSON.stringify({ targets: [{ dest: join(box.root, "oc") }] }));
     try {
-      const r = await box.update({ yes: true, only: ["crew", "claude"] });
+      const r = await box.update({ yes: true, only: ["crew"] });
       assert.equal(r.code, 0, r.text);
-      assert.deepEqual(changes(box).slice(1), [
+      assert.deepEqual(changes(box), [
         "claude plugin marketplace update agents-crew-marketplace",
         "claude plugin update agents-crew@agents-crew-marketplace",
       ]);
@@ -218,7 +220,7 @@ describe("crew update: updating", () => {
   });
 
   test("one failure does not stop the rest", async () => {
-    const box = sandbox(ALL, { modes: "claudefail,cgfail,codexplugin" });
+    const box = sandbox(ALL, { modes: "claudefail,cgfail,codexplugin", remote: "0.5.0" });
     const r = await box.update({ yes: true });
     assert.equal(r.code, 1);
     assert.match(row(r.text, "Claude Code"), /failed +1\.0\.0 +no network/);
@@ -227,16 +229,32 @@ describe("crew update: updating", () => {
   });
 
   test("a failing plugin step is a failure", async () => {
-    const r = await sandbox({ codex: "2.0.0" }, { modes: "codexplugin,pluginfail" }).update({ yes: true, only: ["codex", "crew"] });
+    const r = await sandbox({ codex: "2.0.0" }, { modes: "codexplugin,pluginfail", remote: "0.5.0" }).update({ yes: true, only: ["codex", "crew"] });
     assert.equal(r.code, 1);
     assert.match(row(r.text, "agents-crew"), /failed/);
   });
 
-  test("same version: already latest", async () => {
-    const box = sandbox({ claude: "2.0.0" }, { modes: "claudenoop" });
-    const r = await box.update({ yes: true, only: ["claude"] });
-    assert.equal(r.code, 0);
-    assert.match(row(r.text, "Claude Code"), /already latest +2\.0\.0/);
+  const LATEST_ALL = { ...ALL, claude: "2.0.0", codex: "2.0.0", caveman: "5.2.0", codegraph: "1.7.0" };
+
+  test("everything at the latest version: no plan, no question, nothing runs", async () => {
+    const box = sandbox(LATEST_ALL, { modes: "codexplugin" });
+    const confirm = async () => assert.fail("must not ask");
+    const r = await box.update({ isTTY: true, confirm });
+    assert.equal(r.code, 0, r.text);
+    assert.match(r.text, /Nothing to update/);
+    assert.doesNotMatch(r.text, /Plan:|Warning:/);
+    assert.match(row(r.text, "agents-crew"), /up to date +Codex copies not checked: crew update --only crew/);
+    assert.deepEqual(changes(box), []);
+  });
+
+  test("only the outdated tool is planned and run", async () => {
+    const box = sandbox({ ...LATEST_ALL, codex: "1.0.0" });
+    let question = "";
+    const r = await box.update({ isTTY: true, confirm: async (q) => ((question = q), true) });
+    assert.equal(r.code, 0, r.text);
+    assert.equal(question, "Update Codex?");
+    assert.deepEqual(changes(box), ["codex update"]);
+    for (const t of ["Claude Code", "caveman", "codegraph", "agents-crew"]) assert.match(row(r.text, t), /already latest/);
   });
 
   test("never a step when installed is newer than latest; claude still updates itself", async () => {
@@ -325,7 +343,7 @@ describe("crew update: updating", () => {
 
   test("plugin in Claude Code but no claude: needs action, also with --only crew", async () => {
     for (const only of [["crew"], ["crew", "codex"]]) {
-      const box = sandbox({ codex: "2.0.0" }, { modes: "codexnoop" });
+      const box = sandbox({ codex: "2.0.0" }, { modes: "codexnoop", remote: "0.5.0" });
       installed(box);
       const r = await box.update({ yes: true, only });
       assert.equal(r.code, 1, r.text);
@@ -335,7 +353,7 @@ describe("crew update: updating", () => {
 
   test("codex plugin list failing: needs action", async () => {
     for (const only of [["crew"], ["crew", "codex"]]) {
-      const r = await sandbox({ codex: "2.0.0" }, { modes: "listfail" }).update({ yes: true, only });
+      const r = await sandbox({ codex: "2.0.0" }, { modes: "listfail", remote: "0.5.0" }).update({ yes: true, only });
       assert.equal(r.code, 1, r.text);
       assert.match(r.text, /needs action.*codex plugin list failed/);
     }
@@ -347,8 +365,8 @@ describe("crew update: updating", () => {
     installed(box, "0.5.0");
     const r = await box.update({ yes: true, only: ["crew", "claude"] });
     assert.equal(r.code, 0, r.text);
-    assert.match(r.text, /agents-crew 0\.5\.0 -> 0\.5\.0/);
-    assert.match(row(r.text, "agents-crew"), /already latest +0\.5\.0/);
+    assert.match(row(r.text, "agents-crew"), /0\.5\.0 +0\.5\.0 +up to date/);
+    assert.deepEqual(changes(box), []);
   });
 
   test("exit 0 but still old: needs action; only a note for claude", async () => {

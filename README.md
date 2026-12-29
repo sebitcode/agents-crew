@@ -21,7 +21,7 @@ Windows (PowerShell 5.1 or 7):
 irm https://raw.githubusercontent.com/sebitcode/agents-crew/main/install.ps1 | iex
 ```
 
-You need Node.js 18+ on `PATH`. No admin rights, and no `PATH` or profile changes.
+You need Node.js 18+ on `PATH`. No admin rights.
 The script downloads this repository to a temporary folder, runs
 `scripts/install.mjs` and deletes the folder. The installer handles every tool it finds:
 
@@ -34,7 +34,21 @@ The script downloads this repository to a temporary folder, runs
 
 Restart open chats afterwards.
 
-Options: `--only claude,codex,opencode`, `--dry-run` (prints the steps, changes nothing), `--help`.
+After a Claude Code or Codex install, the installer also sets up the `crew` command, so it works in
+any new terminal:
+
+- It adds `~/.agents-crew/bin` to your `PATH`. On Windows this is your user `Path` only, never the
+  system one. On macOS and Linux it appends a marked block to your shell profile: `~/.zshrc`,
+  `~/.bashrc` (on macOS also your bash login file), a file in fish `conf.d`, or `~/.profile`
+  (sh, dash, ksh, ash). With another shell, or when `~/.zshenv` sets `ZDOTDIR`, it changes
+  nothing and tells you what to add.
+- For Claude Code it writes the `crew` launcher at once. With Codex only, your first new chat writes it.
+- OpenCode alone gets no launcher and no `PATH` change.
+
+Open a new terminal afterwards. On Windows, you may need to close the whole terminal app first.
+Use `--no-path` or `AGENTS_CREW_NO_PATH=1` to keep your `PATH` as it is.
+
+Options: `--only claude,codex,opencode`, `--no-path`, `--dry-run` (prints the steps, changes nothing), `--help`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sebitcode/agents-crew/main/install.sh | bash -s -- --only claude
@@ -72,6 +86,9 @@ Uninstall:
 - Claude Code: `claude plugin uninstall agents-crew@agents-crew-marketplace`
 - Codex: `codex plugin remove agents-crew@agents-crew-marketplace`
 - OpenCode: `pnpm opencode:uninstall --global` from a clone, see [OpenCode](#opencode)
+- `PATH` entry: on Windows, remove `.agents-crew\bin` from your user `Path` (Start > "Edit environment
+  variables for your account"). On macOS and Linux, delete the lines from `# >>> agents-crew PATH >>>`
+  to `# <<< agents-crew PATH <<<` in your shell profile (with fish, delete `conf.d/agents-crew.fish`).
 
 Manual steps: [Claude Code](#claude-code), [Codex](#codex), [OpenCode](#opencode).
 
@@ -497,11 +514,11 @@ The `SessionStart` hook writes a launcher to `~/.agents-crew/bin`: `crew`, and
 hook rewrites it after each update. If that folder is not on PATH, the
 start-up summary says `add <dir> to PATH, then restart the terminal (crew CLI)`.
 
-Windows (PowerShell), then restart the terminal:
+The [installer](#install) adds that folder to `PATH` for you. If you installed another way, used
+`--no-path`, or the installer said it could not change `PATH`, do it by hand.
 
-```powershell
-[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';' + "$env:USERPROFILE\.agents-crew\bin", 'User')
-```
+Windows: open Start > "Edit environment variables for your account", select `Path`, choose New,
+add `%USERPROFILE%\.agents-crew\bin`, then open a new terminal.
 
 macOS and Linux: add this line to your shell profile (for example `~/.zshrc`
 or `~/.bashrc`), then open a new terminal:
@@ -573,7 +590,9 @@ crew update            # show versions and the plan, ask [y/N], update
 crew update --check    # installed and latest versions only
 ```
 
-It updates what is installed and nothing else (`crew setup` installs). In this order:
+It updates what is installed and nothing else (`crew setup` installs). A tool that already has the
+latest version is left alone; if all of them do, it says `Nothing to update.` and asks nothing. If the
+latest version cannot be read, the tool's own updater decides. In this order:
 
 - **Claude Code** and **Codex**: `claude update`, `codex update`. These are their own updaters: they
   may use the package manager that installed them.
@@ -592,7 +611,7 @@ It installs the **latest** versions, which may be newer than the ones we tested,
 automatic rollback. For Codex, caveman, CodeGraph and the plugin, crew runs no updater when your
 version is newer than the latest release it can see; Claude Code's updater decides for itself. Options: `--yes` (needed without a terminal), `--dry-run`,
 `--only claude,codex,caveman,codegraph,crew`. `--only crew` updates just the plugin without a
-question. The exit code is 1 if a row is `failed` or `needs action`, or a tool named in `--only` is
+question, and refreshes every copy (Codex, OpenCode, launcher) even at the same version. The exit code is 1 if a row is `failed` or `needs action`, or a tool named in `--only` is
 missing. Restart open chats after an update.
 
 ## Custom agents

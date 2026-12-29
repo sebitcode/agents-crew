@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { after, describe, test } from "node:test";
+import { addToUserPath, setupCrewCommand } from "../scripts/lib/user-path.mjs";
 import { REPO, crewEnv, rmTemp, tempDir } from "./helpers.mjs";
 
 const win = process.platform === "win32";
@@ -198,6 +199,41 @@ describe("scripts/install.mjs", () => {
     assert.deepEqual(box.called(), []);
     assert.deepEqual(readdirSync(box.home), []);
     assert.ok(!existsSync(join(box.root, "log")));
+  });
+
+  // Spawned runs keep the opt-out on Windows: a broken --dry-run or --no-path must not reach the real registry.
+  test("dry run shows the crew step; its PATH step never runs anything", () => {
+    const box = sandbox(["claude"]);
+    const r = box.run("--dry-run");
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /would write the crew launcher/);
+    const fail = () => assert.fail("a dry run must not run or change anything");
+    for (const platform of ["win32", "linux"]) {
+      const lines = [];
+      setupCrewCommand({
+        targets: ["claude"], dry: true, platform, env: { SystemRoot: "C:\\Windows", SHELL: "bash" }, home: box.home,
+        binDir: join(box.root, "bin-dir"), log: (line) => lines.push(line),
+        addPath: (dir, options) => addToUserPath(dir, { ...options, runner: fail }) && fail(),
+      });
+      assert.match(lines.join("\n"), /would add .*bin-dir to /);
+    }
+    assert.deepEqual(readdirSync(box.home), []);
+  });
+
+  // Without the opt-out, only where a temp HOME is a real sandbox.
+  test("--no-path keeps the profile alone", { skip: win && "Windows registry is not sandboxed" }, () => {
+    const box = sandbox(["claude"], { AGENTS_CREW_NO_PATH: undefined, SHELL: "/bin/bash" });
+    const r = box.run("--no-path");
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /PATH not changed \(opted out\)/);
+    assert.deepEqual(readdirSync(box.home), []);
+  });
+
+  test("PATH opt-out by env var; opencode alone has no crew step", () => {
+    const r = sandbox(["claude"]).run();
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /PATH not changed \(opted out\)/);
+    assert.doesNotMatch(sandbox().run("--dry-run", "--only", "opencode").stdout, /crew command/);
   });
 
   test("bad flags exit 1; --help exits 0", () => {

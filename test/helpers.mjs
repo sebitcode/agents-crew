@@ -40,6 +40,8 @@ export function crewEnv(logDir, extra = {}) {
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (k.startsWith("AGENTS_CREW_")) delete env[k];
   env.AGENTS_CREW_UI = "off";
+  // Never let an installer run edit the real user PATH: a temp HOME does not sandbox the Windows registry.
+  env.AGENTS_CREW_NO_PATH = "1";
   env.AGENTS_CREW_LOG_DIR = logDir;
   Object.assign(env, extra);
   for (const [k, v] of Object.entries(env)) if (v === undefined) delete env[k];
