@@ -2,7 +2,7 @@
 // Binds to 127.0.0.1 only. Usage: node scripts/dashboard/server.mjs [--port 4319] [--auto]
 // --auto: started by the hooks; writes server.json and exits when no chat lease is live.
 // Manual mode writes server-manual.json instead. Both files hold {pid, port, startedAt, auto, token}.
-// Reads are GET. Writes (agents API, shutdown) need the per-server token in X-Crew-Token;
+// Reads are GET. Writes (agents, todos and memories APIs, shutdown) need the per-server token in X-Crew-Token;
 // the token is never put in the page: `crew server open` passes it in the URL fragment (#t=<token>).
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -14,6 +14,8 @@ import * as crewDb from "../lib/crew-db.mjs";
 import { loadConfig } from "../hooks/lib.mjs";
 import { CATEGORIES, ID_RE, IMAGE_REF_RE, MAX_RAW_VIEW_BYTES, entryCategory, extractImage, listBackups, normalizeEntries, readBackup, readIndex } from "../lib/backup.mjs";
 import { AgentError, addAgent, editAgent, getAgent, listAgents, removeAgent, resetAgent, setDisabled } from "../lib/agents.mjs";
+import { TODO_KEEP_DAYS, TODO_STATUSES, getTodo, isOverdue, listTodos, updateTodo } from "../lib/todos.mjs";
+import { getMemory, listMemories, restoreMemory, retireMemory } from "../lib/memories.mjs";
 import { dashboardDir, liveLeaseCount, manualServerInfoPath, portBusyPath, serverInfoPath } from "./lifecycle.mjs";
 
 const { byModel, byRole, chains, daily, dispatches, ingest, listTables, openDb, repos, sessions, summary, tableCsv, tablePage } = crewDb;
@@ -64,7 +66,87 @@ function summaryWithBudget(db, opts) {
   return out;
 }
 
+// Project tab: todos and memories. Only these fields leave the server.
+const DONE_TODOS_MAX = 50;
+const pick = (row, keys) => Object.fromEntries(keys.map((k) => [k, row[k]]));
+const todoOut = (r) => ({
+  ...pick(r, ["id", "scope", "repo", "text", "status", "priority", "due"]),
+  overdue: isOverdue(r),
+  ...pick(r, ["keywords", "category", "created", "updated", "done_at"]),
+});
+const memoryOut = (r) =>
+  pick(r, ["id", "scope", "repo", "kind", "rule", "why", "triggers", "importance", "keywords", "category", "created", "updated", "last_used", "hits"]);
+const hasTable = (db, name) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+
+// Without repo: every repo plus global. With repo: that repo plus global. `repos` is never filtered.
+function project(db, { repo }) {
+  const where = { repo, all: !repo };
+  const repos = new Set();
+  let todos = [];
+  let memories = [];
+  for (const table of ["todo", "memory"]) {
+    if (!hasTable(db, table)) continue;
+    for (const r of db.prepare(`SELECT DISTINCT repo FROM ${table} WHERE repo IS NOT NULL AND repo<>''`).all()) repos.add(r.repo);
+  }
+  if (hasTable(db, "todo")) {
+    const since = new Date(Date.now() - TODO_KEEP_DAYS * 86_400_000).toISOString();
+    const done = listTodos(db, { ...where, done: true })
+      .filter((r) => r.done_at >= since)
+      .sort((a, b) => b.done_at.localeCompare(a.done_at) || b.id - a.id)
+      .slice(0, DONE_TODOS_MAX);
+    todos = [...listTodos(db, where), ...done].map(todoOut);
+  }
+  if (hasTable(db, "memory")) memories = listMemories(db, where).map(memoryOut);
+  return { repos: [...repos].sort(), todos, memories };
+}
+
+// /api/todos/<id> and /api/memories/<id>/(retire|restore) -> { kind, id, allow, fields } or null.
+function projectPath(pathname) {
+  const todo = /^\/api\/todos\/([^/]*)$/.exec(pathname);
+  if (todo) return { kind: "todo", id: todo[1], allow: "PUT", fields: ["status"] };
+  const memory = /^\/api\/memories\/([^/]*)\/(retire|restore)$/.exec(pathname);
+  if (memory) return { kind: memory[2], id: memory[1], allow: "POST", fields: [] };
+  return null;
+}
+
+const coded = (res, status, code, message, extra) => sendJson(res, status, { error: message, code }, extra);
+
+function writeProject(db, res, pp, body) {
+  if (!/^[1-9]\d{0,14}$/.test(pp.id)) return coded(res, 400, "BAD_ID", "id must be a positive integer");
+  const unknown = Object.keys(body).filter((k) => !pp.fields.includes(k));
+  if (unknown.length) return coded(res, 400, "BAD_INPUT", pp.fields.length ? `only ${pp.fields.join(", ")} can be written` : "body must be {}");
+  if (pp.kind === "todo" && !TODO_STATUSES.includes(body.status)) return coded(res, 400, "BAD_INPUT", `status must be one of: ${TODO_STATUSES.join(", ")}`);
+  const id = Number(pp.id);
+  const missing = () => coded(res, 404, "NOT_FOUND", `${pp.kind === "todo" ? "todo T" : "memory M"}${id} not found`);
+  try {
+    // node:sqlite blocks the whole server while it waits for a lock: wait briefly, the client can retry.
+    db.exec("PRAGMA busy_timeout=400");
+    if (!hasTable(db, pp.kind === "todo" ? "todo" : "memory")) return missing();
+    if (pp.kind === "todo") {
+      if (!updateTodo(db, id, { status: body.status }).ok) return missing();
+      const row = getTodo(db, id); // null when another process removed it just now
+      return row ? sendJson(res, 200, todoOut(row)) : missing();
+    }
+    if (pp.kind === "restore") return sendJson(res, 200, memoryOut(restoreMemory(db, id)));
+    if (!getMemory(db, id)) return missing();
+    retireMemory(db, id);
+    return sendJson(res, 200, { id, retired: true });
+  } catch (e) {
+    if (e?.code === "NOT_FOUND") return missing();
+    // Every other RangeError left here is a clash with what is stored (ids and status are checked above).
+    if (e instanceof RangeError) return coded(res, 409, "CONFLICT", e.message);
+    if (/database is locked|busy/i.test(String(e?.message))) return coded(res, 503, "BUSY", "crew db busy, retry", { "Retry-After": "1" });
+    console.error("project write failed: " + (e?.message ?? String(e)));
+    return fail(res, 500, "write failed");
+  } finally {
+    try {
+      db.exec("PRAGMA busy_timeout=5000"); // the value openDb sets
+    } catch {}
+  }
+}
+
 const ROUTES = {
+  "/api/project": project,
   "/api/summary": summaryWithBudget,
   "/api/chains": chains,
   "/api/roles": byRole,
@@ -384,6 +466,14 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
       });
       return sendJson(res, 200, { ok: true });
     }
+    const pp = projectPath(url.pathname);
+    if (pp) {
+      if (method !== pp.allow) return fail(res, 405, "method not allowed", { Allow: pp.allow });
+      const input = await readJsonBody(req, res);
+      if (input === null) return;
+      if (!currentDb) return fail(res, 503, "starting", { "Retry-After": "1" });
+      return writeProject(currentDb, res, pp, input);
+    }
     const ap = agentPath(url.pathname);
     if (!ap) return fail(res, 404, "not found");
     if (ap.error) return fail(res, 400, ap.error);
@@ -447,6 +537,9 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
       if (ap.action !== null) return fail(res, 405, "method not allowed", { Allow: "POST" });
       return handleAgentsGet(res, ap);
     }
+
+    const pp = projectPath(url.pathname);
+    if (pp) return fail(res, 405, "method not allowed", { Allow: pp.allow });
 
     const asset = Object.hasOwn(STATIC, url.pathname) ? STATIC[url.pathname] : null;
     if (asset) {

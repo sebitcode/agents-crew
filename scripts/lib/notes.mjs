@@ -1,4 +1,6 @@
-// Context notes: a small persistent notebook in the crew DB (table `note`, schema v5).
+// Context notes: a small persistent notebook in the crew DB (table `note`, schema v6). Pending work
+// lives in lib/todos.mjs and rules/preferences in lib/memories.mjs; this module also holds the helpers
+// they share and the hook entry points.
 // The lead and the user add durable facts; obsolete ones are removed; the relevant ones are
 // injected at session start. No dependencies (node:sqlite, Node 22.13+, through crew-db.mjs).
 // Callers pass an open DB from openDb(); every write runs in BEGIN IMMEDIATE with bound parameters.
@@ -8,14 +10,15 @@ import { dirname, join, resolve } from "node:path";
 import { logDir, logPath } from "../hooks/lib.mjs";
 
 // Kinds are a fixed set (they do not change between repos). Categories are free-form slugs per repo.
-export const KINDS = ["decision", "convention", "gotcha", "command", "fact", "todo", "complaint", "preference"];
+export const KINDS = ["decision", "command", "fact"];
+export const MEMORY_KINDS = ["preference", "complaint", "convention", "gotcha"];
+export const MOVED_KINDS = ["todo", ...MEMORY_KINDS]; // note kinds that have their own table since v6
 export const SCOPES = ["repo", "global"];
 export const SOURCES = ["lead", "user"];
 export const MAX_TEXT = 300;
 export const CAP = 40; // per repo and for global
-export const DEFAULT_CONTEXT_CHARS = 1200; // about 300 tokens
-export const DEFAULT_CONTEXT_NOTES = 8;
-export const MAX_TODOS = 3; // open todos always shown at session start, even beyond the note cap
+export const DEFAULT_CONTEXT_CHARS = 2400; // about 600 tokens, for memories, todos and notes together
+export const DEFAULT_CONTEXT_NOTES = 4;
 export const DEFAULT_CATEGORY = "general";
 export const DEFAULT_IMPORTANCE = 3;
 export const MAX_KEYWORDS = 8;
@@ -26,7 +29,7 @@ const KIND_WEIGHT = { preference: 8, complaint: 8, gotcha: 6, convention: 5, dec
 const KIND_ORDER = ["preference", "complaint", "gotcha", "convention", "decision", "todo", "command", "fact"];
 const DAY_MS = 86_400_000;
 
-const nowIso = () => new Date().toISOString();
+export const nowIso = () => new Date().toISOString();
 
 // Canonical repo key: nearest dir with .git found upward from cwd, else cwd. On win32 lower-case
 // with forward slashes, so C:\Repo and c:/repo are the same repo.
@@ -73,11 +76,11 @@ export function looksSecret(text) {
 }
 
 // Trim and collapse whitespace; validate length and secrets. Throws RangeError.
-export function normalizeText(value) {
+export function normalizeText(value, { label = "note", max = MAX_TEXT } = {}) {
   const text = String(value ?? "").replace(/\s+/g, " ").trim();
-  if (!text) throw new RangeError("note text is empty");
-  if (text.length > MAX_TEXT) throw new RangeError(`note text is ${text.length} chars; max ${MAX_TEXT}`);
-  if (looksSecret(text)) throw new RangeError("note looks like a secret; not stored");
+  if (!text) throw new RangeError(`${label} text is empty`);
+  if (text.length > max) throw new RangeError(`${label} text is ${text.length} chars; max ${max}`);
+  if (looksSecret(text)) throw new RangeError(`${label} looks like a secret; not stored`);
   return text;
 }
 
@@ -95,7 +98,7 @@ export function parseExpires(value, now = Date.now()) {
   return new Date(t).toISOString();
 }
 
-function check(name, value, allowed) {
+export function check(name, value, allowed) {
   if (!allowed.includes(value)) throw new RangeError(`${name} must be one of: ${allowed.join(", ")}`);
   return value;
 }
@@ -119,7 +122,36 @@ function kwForm(raw) {
 }
 
 // Light singular form, used only to compare words.
-const stem = (w) => (w.length > 4 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w);
+export const stem = (w) => (w.length > 4 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w);
+
+// Accent- and case-free words of a text.
+export const splitWords = (text) => plain(text).split(/[^a-z0-9]+/).filter(Boolean);
+
+// Short words that say nothing on their own. The tokenizer drops them by length; topics keep 2-letter
+// words ("ui", "db"), so they need the list.
+const SHORT_STOP = new Set("de of to in on at is it be as by or an if do so we me my up es ha he va te os".split(" "));
+
+// The stemmed words a topic (or a search) needs: every word but stop words and single letters.
+export const topicWords = (text) => splitWords(text).filter((w) => w.length > 1 && !STOP.has(w) && !SHORT_STOP.has(w)).map(stem);
+
+// Words too common to identify a subject, English and Spanish (accent-free).
+const GENERIC = new Set(
+  (
+    "misc never always use uses used using run runs running test tests testing file files code make add added change changes new old work works check checks fix update updates keep create delete remove write read project repo need needs avoid prefer first thing things way task tasks error errors line lines name value data folder command commands script scripts " +
+    "nunca siempre usar usa usas usado usando uso ejecutar ejecuta correr corre prueba pruebas probar archivo archivos fichero ficheros codigo haz hace agregar agrega anadir anade cambiar cambia cambio cambios nuevo nueva viejo trabajo trabajar revisar revisa arreglar corregir actualizar crear crea borrar borra eliminar elimina escribir leer proyecto repositorio necesita evitar evita preferir prefiere antes despues cosa cosas forma tarea tareas errores linea lineas nombre valor datos carpeta comando comandos favor"
+  ).split(" ").map(stem),
+);
+
+// The keywords worth being a topic trigger. Only for triggers derived from keywords (migration,
+// crew-notes compatibility): a topic the user typed is taken as given.
+export const derivedTopics = (words) => [...new Set(words)].filter((w) => topicWords(w).some((x) => !GENERIC.has(x)));
+
+// Ids as shown ("T3", "M3", "N3", "#3", "3"). null when invalid.
+export function parseId(value, letter) {
+  const m = new RegExp(`^(?:#|${letter})?(\\d+)$`, "i").exec(String(value).trim());
+  const n = m ? Number(m[1]) : 0;
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
 
 // Tokens of a text: specials (backticked, path-like, file-like) and plain words (3+ chars, no stopwords,
 // most frequent and longest first). Same tokenizer for notes and for search queries.
@@ -134,8 +166,7 @@ export function tokenize(text) {
   for (const m of src.matchAll(/(?:[\w.-]+\/)+[\w.-]+/g)) addSpecial(m[0]);
   for (const m of src.matchAll(new RegExp(`\\b[\\w-]+\\.(?:${FILE_EXT})\\b`, "gi"))) addSpecial(m[0]);
   const count = new Map();
-  plain(src)
-    .split(/[^a-z0-9]+/)
+  splitWords(src)
     .forEach((w, i) => {
       if (w.length < 3 || /^\d+$/.test(w) || STOP.has(w)) return;
       const c = count.get(w);
@@ -161,9 +192,10 @@ export function extractKeywords(text) {
 // Validates a user-supplied list (array or "a,b,c"). Empty -> null. Invalid -> RangeError.
 export function normalizeKeywords(value) {
   if (value == null) return null;
-  const items = (Array.isArray(value) ? value : String(value).split(","))
-    .map((k) => String(k).trim().toLowerCase())
-    .filter(Boolean);
+  const raw = (Array.isArray(value) ? value : String(value).split(",")).map((k) => String(k).trim());
+  // Before lowercasing (some patterns need the case) and before any message that echoes a keyword.
+  if (raw.some(looksSecret)) throw new RangeError("keyword looks like a secret; not stored");
+  const items = raw.map((k) => k.toLowerCase()).filter(Boolean);
   if (!items.length) return null;
   const out = [];
   for (const k of items) {
@@ -174,7 +206,7 @@ export function normalizeKeywords(value) {
   return out;
 }
 
-const kwList = (s) => (s ? String(s).split(",").filter(Boolean) : []);
+export const kwList = (s) => (s ? String(s).split(",").filter(Boolean) : []);
 
 export function parseImportance(value) {
   const n = typeof value === "string" && /^\s*\d+\s*$/.test(value) ? Number(value) : value;
@@ -215,13 +247,16 @@ function similarCategory(cat, existing) {
   return null;
 }
 
-// Categories in use for this repo plus global (not expired): [{ category, count }], most used first.
+// Categories in use for this repo plus global, across notes, unfinished todos and active memories
+// (not expired): [{ category, count }], most used first.
 export function listCategories(db, repo) {
   return db
     .prepare(
-      `SELECT category, COUNT(*) AS n FROM note
-        WHERE (scope='global' OR (scope='repo' AND repo IS ?)) AND (expires IS NULL OR expires >= ?)
-        GROUP BY category ORDER BY n DESC, category`,
+      `SELECT category, COUNT(*) AS n FROM (
+          SELECT category FROM note WHERE (scope='global' OR (scope='repo' AND repo IS ?1)) AND (expires IS NULL OR expires >= ?2)
+          UNION ALL SELECT category FROM todo WHERE (scope='global' OR (scope='repo' AND repo IS ?1)) AND status<>'done'
+          UNION ALL SELECT category FROM memory WHERE (scope='global' OR (scope='repo' AND repo IS ?1)) AND superseded_by IS NULL AND (expires IS NULL OR expires >= ?2)
+        ) GROUP BY category ORDER BY n DESC, category`,
     )
     .all(repo ? canonRepo(repo) : null, nowIso())
     .map((r) => ({ category: r.category, count: Number(r.n) }));
@@ -249,7 +284,7 @@ export function effectiveImportance(row, now = Date.now()) {
   return Math.max(1, Math.min(5, base + adj));
 }
 
-function tx(db, fn) {
+export function tx(db, fn) {
   db.exec("BEGIN IMMEDIATE");
   try {
     const r = fn();
@@ -318,6 +353,7 @@ export const addNote = (db, o) => addNoteResult(db, o).id;
 // Edits text, kind, expires, keywords, importance or category (any subset). Keywords replace the old
 // ones; when the text changes and none are given, the old ones stay. Returns { ok, category, categoryFrom }.
 export function updateNoteResult(db, id, o = {}) {
+  if (MOVED_KINDS.includes(o.kind)) throw new RangeError(movedHint(o.kind));
   const nid = Number(id);
   if (!Number.isInteger(nid) || nid < 1) throw new RangeError("invalid note id");
   const text = o.text != null ? normalizeText(o.text) : null;
@@ -331,7 +367,7 @@ export function updateNoteResult(db, id, o = {}) {
     if (!cur) return { ok: false };
     if (text != null) {
       const dup = db.prepare("SELECT id FROM note WHERE scope=? AND repo IS ? AND text=? AND id<>?").get(cur.scope, cur.repo, text, nid);
-      if (dup) throw new RangeError(`same text already in note #${dup.id}`);
+      if (dup) throw new RangeError(`same text already in note N${dup.id}`);
     }
     const cat = wantCat ? resolveCategory(db, cur.repo, wantCat) : null;
     const keywords = kws ? kws.join(",") : cur.keywords || (text != null ? extractKeywords(text).join(",") : null);
@@ -366,12 +402,16 @@ const rowOut = (r, now) => ({
 const byContext = (a, b) =>
   b.effective_importance - a.effective_importance || kindRank(a.kind) - kindRank(b.kind) || String(b.updated ?? "").localeCompare(String(a.updated ?? "")) || b.id - a.id;
 
+export const movedHint = (kind) =>
+  kind === "todo" ? "kind todo is no longer a note: use crew-todo.mjs (crew todo)" : `kind ${kind} is no longer a note: use crew-memory.mjs (crew memory)`;
+
 const COLS = "id, scope, repo, kind, text, source, created, updated, last_used, hits, expires, keywords, importance, category";
 
 // Notes for this repo plus global ones (all: every repo too). Ordered like the injected context
 // (effective importance, kind priority, newest). Does not bump hits. `importance` is the stored
 // rating, `effective_importance` the one used for ranking; `keywords` is an array.
 export function listNotes(db, { repo, scope, kind, all } = {}) {
+  if (MOVED_KINDS.includes(kind)) throw new RangeError(movedHint(kind));
   const where = [];
   const params = [];
   if (!all) {
@@ -401,10 +441,12 @@ export function noteScore(row, now = Date.now()) {
 
 // Deletes expired notes, then enforces CAP per group (global, and each repo; only `repo` when given).
 // Lowest score goes first, and lead notes always go before user notes. Notes with effective importance 5
-// are never dropped (a group of them can exceed the cap). Returns { expired, dropped }.
+// are never dropped (a group of them can exceed the cap). Rows of a moved kind (written by an older
+// plugin, not yet swept into their table) are neither counted nor deleted. Returns { expired, dropped }.
 export function pruneNotes(db, { repo, now = Date.now() } = {}) {
+  const kept = `kind NOT IN (${MOVED_KINDS.map((k) => `'${k}'`).join(",")})`;
   return tx(db, () => {
-    const expired = Number(db.prepare("DELETE FROM note WHERE expires IS NOT NULL AND expires < ?").run(new Date(now).toISOString()).changes);
+    const expired = Number(db.prepare(`DELETE FROM note WHERE expires IS NOT NULL AND expires < ? AND ${kept}`).run(new Date(now).toISOString()).changes);
     const groups = [{ scope: "global", repo: null }];
     if (repo) groups.push({ scope: "repo", repo: canonRepo(repo) });
     else {
@@ -414,7 +456,7 @@ export function pruneNotes(db, { repo, now = Date.now() } = {}) {
     let dropped = 0;
     for (const g of groups) {
       const rows = db
-        .prepare("SELECT id, kind, source, created, updated, last_used, hits, importance FROM note WHERE scope=? AND repo IS ?")
+        .prepare(`SELECT id, kind, source, created, updated, last_used, hits, importance FROM note WHERE scope=? AND repo IS ? AND ${kept}`)
         .all(g.scope, g.repo);
       if (rows.length <= CAP) continue;
       const rank = (r) => [r.source === "user" ? 1 : 0, noteScore(r, now), String(r.updated ?? ""), Number(r.id)];
@@ -440,12 +482,11 @@ export function touchNotes(db, ids, now = nowIso()) {
   tx(db, () => db.prepare(`UPDATE note SET last_used=?, hits=COALESCE(hits,0)+1 WHERE id IN (${ids.map(() => "?").join(",")})`).run(now, ...ids));
 }
 
-const lineOf = (r) => `- #${r.id} [${r.kind}/${r.category} ★${r.effective_importance}${r.scope === "global" ? " global" : ""}] ${r.text}`;
+const lineOf = (r) => `- N${r.id} [${r.kind}/${r.category} ★${r.effective_importance}${r.scope === "global" ? " global" : ""}] ${r.text}`;
 
 // Notes to inject for this repo: repo + global, not expired, effective importance then kind priority
-// then newest first, filled until maxNotes or maxChars (a note that does not fit ends the list). Up to
-// MAX_TODOS open todos are always added, even beyond those caps. Bumps last_used and hits of the shown
-// notes in one statement. Returns { lines, count, shown, ids }.
+// then newest first, filled until maxNotes or maxChars (a note that does not fit ends the list). Bumps
+// last_used and hits of the shown notes in one statement. Returns { lines, count, shown, ids }.
 export function contextNotes(db, repo, maxChars = DEFAULT_CONTEXT_CHARS, { touch = true, maxNotes = DEFAULT_CONTEXT_NOTES } = {}) {
   const now = nowIso();
   const t = Date.now();
@@ -463,7 +504,6 @@ export function contextNotes(db, repo, maxChars = DEFAULT_CONTEXT_CHARS, { touch
     picked.add(r);
     used += cost;
   }
-  for (const r of rows.filter((x) => x.kind === "todo").slice(0, MAX_TODOS)) picked.add(r);
   const shown = rows.filter((r) => picked.has(r));
   const ids = shown.map((r) => r.id);
   if (touch) touchNotes(db, ids, now);
@@ -510,13 +550,23 @@ const stateDir = () => join(logDir(), "notes-state");
 const stateName = (session) => String(session || "default").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "default";
 
 export function readNoteState(session) {
-  const fresh = { injected: [], prompts: 0, nudgeAt: null, changeSeen: null, changeAt: 0, mark: nowIso() };
+  // injected: note ids, memories: memory ids (absent in older state files).
+  const fresh = { injected: [], memories: [], prompts: 0, nudgeAt: null, changeSeen: null, changeAt: 0, mark: nowIso() };
   try {
     const st = JSON.parse(readFileSync(join(stateDir(), stateName(session) + ".json"), "utf8"));
-    return { ...fresh, ...st, injected: Array.isArray(st.injected) ? st.injected : [] };
+    return { ...fresh, ...st, injected: Array.isArray(st.injected) ? st.injected : [], memories: Array.isArray(st.memories) ? st.memories : [] };
   } catch {
     return fresh;
   }
+}
+
+// After /clear or compaction the injected text may be gone from context: allow it again.
+export function resetInjected(session) {
+  if (!session || !existsSync(join(stateDir(), stateName(session) + ".json"))) return;
+  const st = readNoteState(session);
+  st.injected = [];
+  st.memories = [];
+  writeNoteState(session, st);
 }
 
 // Writes the state; the first write of a session also deletes state files older than 7 days.
@@ -598,7 +648,7 @@ export function pressureNudge({ session, transcriptPath, threshold = COMPACT_THR
     if (size <= (Number(st.pressureNext) || 0)) return "";
     st.pressureNext = size + step;
     writeNoteState(session, st);
-    return `Context large (~${Math.round(size / 1000)}k tokens), compaction may come soon: record durable facts, decisions, open todos and user preferences in notes now (silent, max 5 changes).`;
+    return `Context large (~${Math.round(size / 1000)}k tokens), compaction may come soon: record now what is worth keeping: unfinished work in todos, user corrections and preferences in memories, durable facts and decisions in notes (silent; at most 5 changes in all, and no more than 2 of them new memories, usually none; in doubt, do not save a memory).`;
   } catch {
     return "";
   }
@@ -645,10 +695,11 @@ function dispatchesSince(session, sinceIso) {
 }
 
 export const NUDGE_TEXT =
-  "Notes check: record durable facts learned (with keywords/category/importance), remove wrong or stale ones (crew-notes rm), re-rate importance if priorities changed. Silent, max 3 changes.";
+  "Memory check: unfinished work -> todo (mark finished ones done); a user correction or a verified costly mistake -> memory (edit an existing one first, usually add none); decision, command or fact -> note (with keywords/category/importance). Remove wrong or stale ones. Silent, max 3 changes.";
 
 // For UserPromptSubmit. Fail-soft: never throws, returns "" when there is nothing to say. Needs an
-// existing DB (never creates one). Adds up to 3 relevant notes not yet injected in this session, and a
+// existing DB (never creates one). Adds the matching memories not yet injected in this session, then
+// relevant notes not yet injected to fill up to 3 entries in total, and a
 // maintenance nudge at most once every NUDGE_EVERY prompts when crew dispatches happened or
 // NUDGE_EVERY prompts passed without a note change. Returns the text for additionalContext.
 export async function promptNotes({ cwd, session, prompt } = {}) {
@@ -664,16 +715,28 @@ export async function promptNotes({ cwd, session, prompt } = {}) {
     try {
       db.exec("PRAGMA busy_timeout=300");
       const repo = repoRoot(cwd);
+      const mem = await import("./memories.mjs");
+      const matched = mem.matchMemories(db, { repo, event: "prompt", prompt, exclude: st.memories });
+      if (matched.shown.length) {
+        const ids = matched.shown.map((m) => m.id);
+        parts.push(...mem.formatMemories(matched));
+        st.memories.push(...ids);
+        soft(() => mem.touchMemories(db, ids));
+      }
       const found = searchNotes(db, { repo, query: prompt, limit: 8 })
         .filter((n) => !st.injected.includes(n.id))
-        .slice(0, 3);
+        .slice(0, Math.max(0, 3 - matched.shown.length));
       if (found.length) {
-        parts.push("Relevant notes:", ...found.map((n) => `- #${n.id} [${n.category} ★${n.effective_importance}] ${n.text}`));
+        parts.push("Relevant notes:", ...found.map((n) => `- N${n.id} [${n.category} ★${n.effective_importance}] ${n.text}`));
         st.injected.push(...found.map((n) => n.id));
-        touchNotes(db, found.map((n) => n.id));
+        soft(() => touchNotes(db, found.map((n) => n.id)));
       }
       const sig = db
-        .prepare("SELECT MAX(updated) AS m, COUNT(*) AS c FROM note WHERE scope='global' OR (scope='repo' AND repo IS ?)")
+        .prepare(
+          `SELECT MAX(updated) AS m, COUNT(*) AS c FROM (${["note", "todo", "memory"]
+            .map((t) => `SELECT updated FROM ${t} WHERE scope='global' OR (scope='repo' AND repo IS ?1)`)
+            .join(" UNION ALL ")})`,
+        )
         .get(repo);
       const signature = `${sig.m ?? ""}|${sig.c}`;
       if (signature !== st.changeSeen) {
@@ -700,13 +763,24 @@ export async function promptNotes({ cwd, session, prompt } = {}) {
   }
 }
 
-function sqliteVersionOk() {
+// Housekeeping and usage counters: a locked DB must not discard what was read.
+function soft(fn) {
+  try {
+    fn();
+  } catch {
+    // Done on a later run.
+  }
+}
+
+export function sqliteVersionOk() {
   const [major, minor] = process.versions.node.split(".").map(Number);
   return major > 22 || (major === 22 && minor >= 13);
 }
 
-// For session start. Fail-soft: never throws. Does not create the DB: with no DB file there are
-// no notes. Returns { state: "on", count, shown, lines, categories } or { state: "unsupported" } or null.
+// For session start. Fail-soft: never throws. Does not create the DB: with no DB file there is
+// nothing to show. Returns { state: "on", count, shown, lines, categories, todos: { count, lines },
+// memories: { count, lines } } or { state: "unsupported" } or null. Memories and todos come first in the
+// maxChars budget and are never cut by it; notes use what is left.
 export async function sessionNotes(cwd, maxChars = DEFAULT_CONTEXT_CHARS, session) {
   try {
     if (!sqliteVersionOk()) return { state: "unsupported" };
@@ -714,22 +788,39 @@ export async function sessionNotes(cwd, maxChars = DEFAULT_CONTEXT_CHARS, sessio
     try {
       if (!statSync(file).isFile()) return null;
     } catch {
-      return { state: "on", count: 0, shown: 0, lines: [] };
+      return { state: "on", count: 0, shown: 0, lines: [], todos: { count: 0, lines: [] }, memories: { count: 0, lines: [] } };
     }
     const { openDb } = await import("./crew-db.mjs");
     const db = await openDb(file);
     try {
       db.exec("PRAGMA busy_timeout=300");
       const repo = repoRoot(cwd);
-      pruneNotes(db, { repo });
-      const c = contextNotes(db, repo, maxChars);
-      if (session && c.ids.length) {
+      const mem = await import("./memories.mjs");
+      const td = await import("./todos.mjs");
+      soft(() => pruneNotes(db, { repo }));
+      soft(() => td.pruneTodos(db));
+      soft(() => mem.pruneMemories(db));
+      const matched = mem.matchMemories(db, { repo, event: "session" });
+      const memoryIds = matched.shown.map((m) => m.id);
+      const memories = { count: mem.countMemories(db, repo), lines: mem.formatMemories(matched) };
+      soft(() => mem.touchMemories(db, memoryIds));
+      const pending = td.pendingTodos(db, repo);
+      const first = pending.slice(0, td.SESSION_TODOS);
+      const todos = {
+        count: pending.length,
+        lines: first.length ? [`TODO (${first.length} of ${pending.length} pending):`, ...first.map((r) => td.todoLine(r))] : [],
+      };
+      const used = [...memories.lines, ...todos.lines].join("\n").length;
+      const c = contextNotes(db, repo, Math.max(0, maxChars - used), { touch: false });
+      soft(() => touchNotes(db, c.ids));
+      if (session && (c.ids.length || memoryIds.length)) {
         const st = readNoteState(session);
         st.injected = [...new Set([...st.injected, ...c.ids])];
+        st.memories = [...new Set([...st.memories, ...memoryIds])];
         writeNoteState(session, st);
       }
       const categories = listCategories(db, repo).slice(0, 10).map((x) => `${x.category}(${x.count})`);
-      return { state: "on", count: c.count, shown: c.shown, lines: c.lines, categories };
+      return { state: "on", count: c.count, shown: c.shown, lines: c.lines, categories, todos, memories };
     } finally {
       try {
         db.close();

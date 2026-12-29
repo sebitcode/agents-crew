@@ -1,6 +1,6 @@
 ---
 name: crew-orchestrator
-description: Make main agent a lead orchestrator. Split work into subtasks, dispatch each to cheapest model and effort that does it well, using crew roles (scout, researcher, architect, builder, ui, ui-reviewer, tester, debugger, reviewer, security, idiotic, docs). Use for multi-step coding task, feature, refactor, UI work, bug hunt, review, research, broad critique. Skip only for one-shot questions or trivial edits.
+description: Make main agent a lead orchestrator. Split work into subtasks, dispatch each to cheapest model and effort that does it well, using crew roles (scout, researcher, architect, designer, builder, ui, ui-reviewer, tester, debugger, reviewer, security, idiotic, docs). Use for multi-step coding task, feature, refactor, UI work, new screen or UI design ideas, bug hunt, review, research, broad critique. Skip only for one-shot questions or trivial edits.
 ---
 
 # Crew orchestrator
@@ -79,6 +79,7 @@ Core rules:
 
 ## 5b. Pick X over Y
 
+- UI direction still open (new screen, redesign, ideas): `crew-designer` first, see 5c. Clear UI spec or a small fix: straight to `crew-ui`.
 - Build UI: `crew-ui`. Non-UI code: `crew-builder`.
 - Audit UI (UX, a11y, consistency): `crew-ui-reviewer`. Edits nothing.
 - Diff correctness, bugs, style: `crew-reviewer`.
@@ -86,6 +87,20 @@ Core rules:
 - Broad critique, "what else to improve", after work done: `crew-idiotic`. Not a gate: output is wishlist, triage it, do not blindly apply.
 - Find code in repo: `crew-scout`, fast/low, own routing. Host Explore agent: outside crew routing, no tier/effort control. Prefer scout.
 - External docs or facts: `crew-researcher`, not scout.
+
+## 5c. UI design first
+
+For a new screen, a redesign, or "show me ideas". Not for small fixes.
+
+1. Brief lacks audience, main goal or platform, and code does not show it: ask user once, all questions together.
+2. Dispatch `crew-designer` with goal, existing screen files, constraints, and an absolute temporary folder outside the repository for the mockup. Improving a UI: add screenshots of the current screen when you can take them; they are for reading, not for the mockup. Role disabled or missing: follow its role file yourself, or tell user.
+3. Open the file it returns and check it: variants really differ, no external requests, no real data or secrets, also inside embedded images. Real data found: have it replaced before anyone publishes it.
+4. Show it. Host has a tool to publish private artifacts or pages: publish the file and give the link; later rounds update the same page. No such tool, or user wants nothing uploaded: give the absolute path to open in a browser. Never share it more widely yourself.
+5. Tell the user each variant in one line, your recommendation, and ask which one, or which mix. Stop there: no app code before the user picks.
+6. Changes asked: send them to the same designer, same file. Host cannot resume it: new dispatch with the mockup path, what to change, and every idea the user rejected. Lasting taste ("no gradients anywhere") that passes the memory filter in section 9: memory with `--role crew-designer,crew-ui`.
+7. Picked: designer returns a build spec (new dispatch: give mockup path and chosen letter), `crew-ui` builds it. Then lead takes screenshots of the result and `crew-ui-reviewer` compares them with the mockup; fixes go back to `crew-ui`.
+
+Any UI work: after the build, lead runs the app and gives `crew-ui-reviewer` screenshots at 360px and wide, light and dark when both exist. Changing an existing screen: give `crew-ui` screenshots of it before the build too. No browser tool: report the UI as not seen in a browser.
 
 ## 6. Hard rules
 
@@ -106,10 +121,14 @@ Still pick effort level per phase where host lets you set one.
 
 End with: what changed, dispatch table with `Result` column (role, model, effort, tokens, time, why, result; see section 3), what verified, what not verified.
 
-## 9. Context notes
+## 9. Notes, todos and memories
 
-Notebook injected at session start (`Context notes`, plus `Categories here`); relevant notes also arrive per prompt. The block gives the `crew-notes.mjs` line for `add`, `edit`, `rm`, `search`, `categories`.
-- Add a decision, gotcha, convention, useful command, lasting user preference/complaint, or open todo. One short fact, max 3 changes per task. Always set `--keywords`, `--category` (reuse a listed one; free slug) and `--importance` (5 critical, 3 useful, 1 minor; re-rate with `edit` when priorities change). Preferences/complaints: `--kind preference|complaint --scope global` unless repo-specific.
-- `rm` notes that are fixed, stale or contradicted; edit a changed fact, never keep both. Never store secrets, chatter, or what code/git shows.
-- Manage notes silently: do not ask the user or mention notes unless asked.
+Three stores in the crew DB. The session start block gives the CLI line for each.
+- **todo** (`crew-todo.mjs`): pending or half-finished work. `add`, `start`, `block`, `done <id>`, `list`. Mark it done when finished.
+- **memory** (`crew-memory.mjs`): a rule that prevents a mistake or records how the user works. Kinds: `preference`, `complaint`, `convention`, `gotcha`. A memory needs `--why`, `--kind` and at least one trigger. Save only if ALL hold: it changes a future action; it is useful for this project, or for the user's own way of working everywhere; it will be needed again; it is not already in AGENTS.md, code or another memory. The source is a user correction or instruction, or a verified costly mistake. In doubt, do not save. Max 2 new per task, usually 0. Use `--scope global` only when the user asked for it everywhere or it is clearly their way of working.
+- **note** (`crew-notes.mjs`): decision, command or fact. Always set `--keywords`, `--category` (reuse a listed one) and `--importance` (5 critical, 3 useful, 1 minor). Max 3 note changes per task.
+- Memory triggers decide when a memory is shown: `--always` (session start), `--topic a,b` (words in the prompt; list synonyms and both languages), `--path glob` (files named in the prompt), `--role crew-ui` (that subagent starts). Importance does not decide relevance: a memory with no matching trigger is not shown, even at importance 5.
+- Conflicts: a repo memory beats a global one, then the newest wins. Use `supersede <old> <new>` to retire the old one. Never keep two that contradict.
+- `rm` what is fixed, stale or contradicted. Edit a changed fact, never keep both. Never store secrets, chatter, personal data or off-project topics, or what code or git already shows.
+- Manage all three silently: do not ask the user or mention them unless asked.
 

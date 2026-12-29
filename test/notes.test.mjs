@@ -50,14 +50,14 @@ const ago = (days) => new Date(Date.now() - days * 86_400_000).toISOString();
 test("notes: add, list and rm", { skip }, async () => {
   const { db } = await mkDb();
   const repo = mkRepo();
-  const id = notes.addNote(db, { repo, kind: "gotcha", text: "  run   pnpm\n test  ", source: "lead" });
+  const id = notes.addNote(db, { repo, kind: "decision", text: "  run   pnpm\n test  ", source: "lead" });
   assert.ok(id > 0);
   const rows = notes.listNotes(db, { repo });
   assert.equal(rows.length, 1);
   assert.equal(rows[0].text, "run pnpm test"); // whitespace collapsed
   assert.equal(rows[0].scope, "repo");
   assert.equal(rows[0].source, "lead");
-  assert.equal(rows[0].kind, "gotcha");
+  assert.equal(rows[0].kind, "decision");
   assert.equal(rows[0].hits, 0);
   assert.equal(notes.removeNote(db, id), true);
   assert.equal(notes.removeNote(db, id), false);
@@ -155,9 +155,9 @@ test("notes: caps drop the lowest score, lead before user", { skip }, async () =
   const repo = mkRepo();
   // 40 user notes of the lowest kind, then 3 lead notes of the highest kind: lead goes first anyway.
   const userIds = [];
-  for (let i = 0; i < notes.CAP; i++) userIds.push(notes.addNote(db, { repo, kind: "todo", source: "user", text: `user ${i}` }));
+  for (let i = 0; i < notes.CAP; i++) userIds.push(notes.addNote(db, { repo, kind: "fact", source: "user", text: `user ${i}` }));
   const leadIds = [];
-  for (let i = 0; i < 3; i++) leadIds.push(notes.addNote(db, { repo, kind: "gotcha", source: "lead", text: `lead ${i}` }));
+  for (let i = 0; i < 3; i++) leadIds.push(notes.addNote(db, { repo, kind: "decision", source: "lead", text: `lead ${i}` }));
   const res = notes.pruneNotes(db, { repo });
   assert.equal(res.dropped, 3);
   const left = notes.listNotes(db, { repo });
@@ -166,8 +166,8 @@ test("notes: caps drop the lowest score, lead before user", { skip }, async () =
   assert.ok(leadIds.every((id) => !left.some((r) => r.id === id)));
   // Within one source, the lowest score (kind) goes first.
   const { db: db2 } = await mkDb();
-  const lowA = notes.addNote(db2, { repo, kind: "todo", source: "lead", text: "low todo" });
-  for (let i = 0; i < notes.CAP; i++) notes.addNote(db2, { repo, kind: "gotcha", source: "lead", text: `high ${i}` });
+  const lowA = notes.addNote(db2, { repo, kind: "fact", source: "lead", text: "low fact" });
+  for (let i = 0; i < notes.CAP; i++) notes.addNote(db2, { repo, kind: "decision", source: "lead", text: `high ${i}` });
   notes.pruneNotes(db2, { repo });
   const left2 = notes.listNotes(db2, { repo });
   assert.equal(left2.length, notes.CAP);
@@ -185,35 +185,34 @@ test("notes: contextNotes order, maxChars cut and hits bump", { skip }, async ()
   const { db } = await mkDb();
   const repo = mkRepo();
   const fact = notes.addNote(db, { repo, kind: "fact", text: "a fact" });
-  const todo = notes.addNote(db, { repo, kind: "todo", text: "a todo" });
-  const gotcha = notes.addNote(db, { scope: "global", kind: "gotcha", text: "a gotcha" });
-  const conv = notes.addNote(db, { repo, kind: "convention", text: "a convention" });
-  const dec = notes.addNote(db, { repo, kind: "decision", text: "a decision" });
   const cmd = notes.addNote(db, { repo, kind: "command", text: "a command" });
+  const dec = notes.addNote(db, { scope: "global", kind: "decision", text: "a decision" });
   const all = notes.contextNotes(db, repo);
-  assert.deepEqual(all.ids, [gotcha, conv, dec, todo, cmd, fact]);
-  assert.equal(all.count, 6);
-  assert.equal(all.shown, 6);
-  assert.equal(all.lines[0], `- #${gotcha} [gotcha/general ★4 global] a gotcha`);
-  assert.equal(all.lines[1], `- #${conv} [convention/general ★4] a convention`);
+  assert.deepEqual(all.ids, [dec, cmd, fact]);
+  assert.equal(all.count, 3);
+  assert.equal(all.shown, 3);
+  assert.equal(all.lines[0], `- N${dec} [decision/general ★4 global] a decision`);
+  assert.equal(all.lines[1], `- N${cmd} [command/general ★4] a command`);
   // The hits bump: every shown note, once per call.
   const hits = (id) => Number(db.prepare("SELECT hits FROM note WHERE id=?").get(id).hits);
-  assert.equal(hits(gotcha), 1);
-  assert.ok(db.prepare("SELECT last_used FROM note WHERE id=?").get(todo).last_used);
+  assert.equal(hits(dec), 1);
+  assert.ok(db.prepare("SELECT last_used FROM note WHERE id=?").get(fact).last_used);
   // A small budget keeps the highest priority notes and bumps only those.
   const small = notes.contextNotes(db, repo, all.lines[0].length + 1 + all.lines[1].length);
-  assert.deepEqual(small.ids, [gotcha, conv, todo]); // the open todo is always shown
-  assert.equal(small.count, 6);
-  assert.equal(small.shown, 3);
-  assert.equal(hits(gotcha), 2);
-  assert.equal(hits(todo), 2);
+  assert.deepEqual(small.ids, [dec, cmd]);
+  assert.equal(small.count, 3);
+  assert.equal(small.shown, 2);
+  assert.equal(hits(dec), 2);
+  assert.equal(hits(cmd), 2);
+  assert.equal(hits(fact), 1);
   // touch:false leaves the counters alone.
   notes.contextNotes(db, repo, 1600, { touch: false });
-  assert.equal(hits(gotcha), 2);
+  assert.equal(hits(dec), 2);
   // Nothing fits: no lines, no bump.
   const none = notes.contextNotes(db, repo, 5);
-  assert.equal(none.shown, 1); // only the todo
-  assert.equal(none.count, 6);
+  assert.equal(none.shown, 0);
+  assert.equal(none.count, 3);
+  assert.equal(hits(dec), 2);
 });
 
 test("notes: repo and global isolation across two repos", { skip }, async () => {
@@ -227,7 +226,7 @@ test("notes: repo and global isolation across two repos", { skip }, async () => 
   assert.deepEqual(texts(a), ["everywhere", "only in a"]);
   assert.deepEqual(texts(b), ["everywhere", "only in b"]);
   assert.deepEqual(texts(a, { all: true }), ["everywhere", "only in a", "only in b"]);
-  assert.deepEqual(notes.contextNotes(db, a, 1600, { touch: false }).lines.map((l) => l.replace(/^- #\d+ /, "")).sort(), [
+  assert.deepEqual(notes.contextNotes(db, a, 1600, { touch: false }).lines.map((l) => l.replace(/^- N\d+ /, "")).sort(), [
     "[fact/general ★4 global] everywhere",
     "[fact/general ★4] only in a",
   ]);
@@ -251,11 +250,11 @@ test("notes: cli --help, unknown flag, add, list and rm", { skip }, async () => 
   assert.match(bad.stderr, /unknown flag --bogus/);
   assert.equal(bad.stderr.trim().split("\n").length, 1);
 
-  const add = cli(dir, ["add", "--cwd", repo, "--kind", "gotcha", "use", "pnpm", "not", "npm"]);
+  const add = cli(dir, ["add", "--cwd", repo, "--kind", "decision", "use", "pnpm", "not", "npm"]);
   assert.equal(add.status, 0, add.stderr);
-  assert.match(add.stdout, /^note #1 added \(repo, gotcha\/general\)$/m);
+  assert.match(add.stdout, /^note N1 added \(repo, decision\/general\)$/m);
   const glob = cli(dir, ["add", "--cwd", repo, "--scope", "global", "--source", "lead", "--expires", "7d", "answer in Spanish"]);
-  assert.match(glob.stdout, /^note #2 added \(global, fact\/general\)$/m);
+  assert.match(glob.stdout, /^note N2 added \(global, fact\/general\)$/m);
 
   const secret = cli(dir, ["add", "--cwd", repo, "password=hunter2"]);
   assert.equal(secret.status, 1);
@@ -263,21 +262,21 @@ test("notes: cli --help, unknown flag, add, list and rm", { skip }, async () => 
 
   const list = cli(dir, ["list", "--cwd", repo]);
   assert.equal(list.status, 0);
-  assert.match(list.stdout, /#1 \[gotcha\/general ★4\] use pnpm not npm  \(kw: pnpm, npm\)/);
-  assert.match(list.stdout, /#2 \[fact\/general ★4\] answer in Spanish/);
+  assert.match(list.stdout, /N1 \[decision\/general ★4\] use pnpm not npm  \(kw: pnpm, npm\)/);
+  assert.match(list.stdout, /N2 \[fact\/general ★4\] answer in Spanish/);
   const json = JSON.parse(cli(dir, ["list", "--cwd", repo, "--json"]).stdout);
   assert.equal(json.length, 2);
 
   const edit = cli(dir, ["edit", "1", "use", "pnpm", "only"]);
   assert.equal(edit.status, 0, edit.stderr);
-  assert.match(edit.stdout, /note #1 edited/);
+  assert.match(edit.stdout, /note N1 edited/);
 
   const rm = cli(dir, ["rm", "1"]);
   assert.equal(rm.status, 0);
-  assert.match(rm.stdout, /note #1 removed/);
+  assert.match(rm.stdout, /note N1 removed/);
   const rm2 = cli(dir, ["rm", "1"]);
   assert.equal(rm2.status, 1);
-  assert.match(rm2.stderr, /note #1 not found/);
+  assert.match(rm2.stderr, /note N1 not found/);
   const prune = cli(dir, ["prune", "--cwd", repo]);
   assert.equal(prune.status, 0);
 });
@@ -286,23 +285,24 @@ test("notes: session-start injects notes and the instruction line", { skip }, as
   const logDir = tmp("notes-ss-");
   const repo = mkRepo();
   const other = mkRepo();
-  assert.equal(cli(logDir, ["add", "--cwd", repo, "--kind", "gotcha", "tests need Node 22"]).status, 0);
-  assert.equal(cli(logDir, ["add", "--cwd", repo, "--scope", "global", "--kind", "convention", "answer in Spanish"]).status, 0);
+  assert.equal(cli(logDir, ["add", "--cwd", repo, "--kind", "decision", "tests need Node 22"]).status, 0);
+  assert.equal(cli(logDir, ["add", "--cwd", repo, "--scope", "global", "--kind", "command", "answer in Spanish"]).status, 0);
   assert.equal(cli(logDir, ["add", "--cwd", other, "only in the other repo"]).status, 0);
 
   const r = runHook("session-start.mjs", { session_id: "n1", cwd: join(repo, "src") }, crewEnv(logDir));
   assert.equal(r.status, 0, r.stderr);
   const ctx = r.json?.hookSpecificOutput?.additionalContext ?? "";
   assert.match(ctx, /Context notes \(2 of 2\):/);
-  assert.match(ctx, /^- #1 \[gotcha\/general ★4\] tests need Node 22$/m);
-  assert.match(ctx, /^- #2 \[convention\/general ★4 global\] answer in Spanish$/m);
+  assert.match(ctx, /^- N1 \[decision\/general ★4\] tests need Node 22$/m);
+  assert.match(ctx, /^- N2 \[command\/general ★4 global\] answer in Spanish$/m);
   assert.doesNotMatch(ctx, /only in the other repo/);
-  assert.match(ctx, /Notes \(durable facts only/);
-  assert.match(ctx, /node "[^"\n]*crew-notes\.mjs" add --source lead --kind <decision\|/);
+  assert.match(ctx, /^Stores \(manage yourself, silently; don't ask or mention them unless asked; no secrets or chatter\):$/m);
+  assert.match(ctx, /node "[^"\n]*crew-todo\.mjs" add --source lead "<text>"/);
+  assert.match(ctx, /node "[^"\n]*crew-memory\.mjs" add --source lead "<when X, do\/avoid Y>" --why "<reason>"/);
+  assert.match(ctx, /node "[^"\n]*crew-notes\.mjs" add --source lead --kind decision\|command\|fact/);
   assert.match(ctx, /--keywords a,b --category <slug> --importance 1-5/);
-  assert.match(ctx, /Always set --keywords, --category/);
-  assert.match(ctx, /Manage notes yourself silently; don't ask the user or mention notes unless asked/);
-  assert.match(ctx, /--kind preference\|complaint --scope global/);
+  assert.match(ctx, /Save only if ALL hold/);
+  assert.match(ctx, /--kind preference\|complaint\|convention\|gotcha \(--always \| --topic a,b \| --path glob \| --role crew-ui\)/);
   assert.match(ctx, /^Categories here: general\(2\)$/m);
   assert.doesNotMatch(r.json.systemMessage, /Context notes/);
   assert.match(r.json.systemMessage, /\[on\] notes 2/);
@@ -336,7 +336,7 @@ test("notes: session-start with no db stays quiet and exits 0", { skip }, async 
   assert.doesNotMatch(r.json?.hookSpecificOutput?.additionalContext ?? "", /Context notes/);
 });
 
-test("notes: migration v3 -> v5 creates the note table, idempotent", { skip }, async () => {
+test("notes: migration v3 -> v6 creates the note table, idempotent", { skip }, async () => {
   const dir = tmp("notes-mig-");
   const file = join(dir, "v3.db");
   const { DatabaseSync } = await import("node:sqlite");
@@ -359,7 +359,7 @@ test("notes: migration v3 -> v5 creates the note table, idempotent", { skip }, a
   raw.close();
   const d = await crewDb.openDb(file);
   open.push(d);
-  assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 5);
+  assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 6);
   const cols = d.prepare("PRAGMA table_info(note)").all().map((c) => c.name);
   for (const c of ["id", "scope", "repo", "kind", "text", "source", "created", "updated", "last_used", "hits", "expires", "keywords", "importance", "category"]) {
     assert.ok(cols.includes(c), `column ${c}`);
@@ -373,14 +373,14 @@ test("notes: migration v3 -> v5 creates the note table, idempotent", { skip }, a
   d.close();
   const again = await crewDb.openDb(file);
   open.push(again);
-  assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 5);
+  assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 6);
   assert.equal(notes.listNotes(again, { all: true }).length, 1);
   assert.ok(crewDb.DATA_TABLES.includes("note"));
 });
 
 // ---- schema v5, keywords, importance, categories, search ----
 
-test("notes: migration v4 -> v5 adds columns and backfills keywords", { skip }, async () => {
+test("notes: migration v4 -> v6 adds columns and backfills keywords", { skip }, async () => {
   const dir = tmp("notes-mig5-");
   const file = join(dir, "v4.db");
   const { DatabaseSync } = await import("node:sqlite");
@@ -403,18 +403,18 @@ test("notes: migration v4 -> v5 adds columns and backfills keywords", { skip }, 
       source TEXT NOT NULL CHECK(source IN ('lead','user')), created TEXT, updated TEXT, last_used TEXT,
       hits INTEGER DEFAULT 0, expires TEXT
     );
-    INSERT INTO note(scope,repo,kind,text,source) VALUES ('repo','/r','gotcha','The deploy script lives in \`scripts/deploy.sh\` and needs the staging credentials','lead');
+    INSERT INTO note(scope,repo,kind,text,source) VALUES ('repo','/r','decision','The deploy script lives in \`scripts/deploy.sh\` and needs the staging credentials','lead');
     INSERT INTO note(scope,repo,kind,text,source) VALUES ('global',NULL,'fact','de la para','user');
     PRAGMA user_version=4;
   `);
   raw.close();
   const d = await crewDb.openDb(file);
   open.push(d);
-  assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 5);
+  assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 6);
   const rows = d.prepare("SELECT id, keywords, importance, category, kind FROM note ORDER BY id").all();
   assert.equal(rows[0].category, "general");
   assert.equal(Number(rows[0].importance), 3);
-  assert.equal(rows[0].kind, "gotcha");
+  assert.equal(rows[0].kind, "decision");
   const kw = rows[0].keywords.split(",");
   assert.ok(kw.includes("scripts/deploy.sh"), rows[0].keywords);
   assert.ok(kw.includes("deploy") && kw.includes("staging"), rows[0].keywords);
@@ -424,14 +424,14 @@ test("notes: migration v4 -> v5 adds columns and backfills keywords", { skip }, 
   d.close();
   const again = await crewDb.openDb(file); // idempotent
   open.push(again);
-  assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 5);
+  assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 6);
   assert.equal(again.prepare("SELECT keywords FROM note WHERE id=1").get().keywords, rows[0].keywords);
   // A DB forced back to v4 with the columns already present migrates without error.
   again.exec("PRAGMA user_version=4");
   again.close();
   const third = await crewDb.openDb(file);
   open.push(third);
-  assert.equal(Number(third.prepare("PRAGMA user_version").get().user_version), 5);
+  assert.equal(Number(third.prepare("PRAGMA user_version").get().user_version), 6);
 });
 
 test("notes: keywords, importance and category are validated", { skip }, async () => {
@@ -461,8 +461,14 @@ test("notes: keywords, importance and category are validated", { skip }, async (
   assert.throws(() => notes.updateNote(db, id, { importance: 9 }), RangeError);
   assert.throws(() => notes.updateNote(db, id, { keywords: "NO PE" }), RangeError);
   assert.throws(() => notes.updateNote(db, id, { category: "!!" }), RangeError);
-  for (const kind of ["complaint", "preference", "todo"]) assert.ok(notes.addNote(db, { repo, kind, text: `a ${kind} note` }) > 0);
-  assert.deepEqual(notes.KINDS, ["decision", "convention", "gotcha", "command", "fact", "todo", "complaint", "preference"]);
+  assert.deepEqual(notes.KINDS, ["decision", "command", "fact"]);
+  for (const kind of notes.KINDS) assert.ok(notes.addNote(db, { repo, kind, text: `a ${kind} note` }) > 0);
+  for (const kind of notes.MOVED_KINDS) {
+    const hint = kind === "todo" ? /crew-todo\.mjs/ : /crew-memory\.mjs/;
+    assert.throws(() => notes.addNote(db, { repo, kind, text: `a ${kind} note` }), /kind must be one of: decision, command, fact/, kind);
+    assert.throws(() => notes.updateNote(db, id, { kind }), hint, kind);
+    assert.throws(() => notes.listNotes(db, { repo, kind }), hint, kind);
+  }
 });
 
 test("notes: keywords are extracted from the text when missing", { skip }, async () => {
@@ -571,37 +577,34 @@ test("notes: effective importance boosts recent use and decays idle notes", { sk
   assert.equal(notes.listNotes(db, { repo }).find((r) => r.id === idle).importance, 5);
 });
 
-test("notes: contextNotes ranks by effective importance, caps at 8 and keeps open todos", { skip }, async () => {
+test("notes: contextNotes ranks by effective importance, caps at 4 by default", { skip }, async () => {
   const { db } = await mkDb();
   const repo = mkRepo();
   const ids = [];
   for (let i = 0; i < 10; i++) ids.push(notes.addNote(db, { repo, kind: "fact", text: `plain fact ${i}`, importance: 3 }));
   const crit = notes.addNote(db, { repo, kind: "fact", text: "critical fact", importance: 5 });
-  const minor = notes.addNote(db, { repo, kind: "gotcha", text: "minor gotcha", importance: 1 });
-  const c = notes.contextNotes(db, repo, 1200, { touch: false });
-  assert.equal(c.shown, 8);
+  const minor = notes.addNote(db, { repo, kind: "decision", text: "minor decision", importance: 1 });
+  const c = notes.contextNotes(db, repo, 2400, { touch: false });
+  assert.equal(notes.DEFAULT_CONTEXT_NOTES, 4);
+  assert.equal(c.shown, 4);
   assert.equal(c.count, 12);
   assert.equal(c.ids[0], crit); // importance beats kind priority
   assert.ok(!c.ids.includes(minor));
   assert.ok(c.lines[0].includes("★5"));
-  // Open todos come on top of the cap (up to 3).
-  const todos = [1, 2, 3, 4].map((i) => notes.addNote(db, { repo, kind: "todo", text: `open todo ${i}`, importance: 1 }));
-  const withTodos = notes.contextNotes(db, repo, 1200, { touch: false });
-  assert.equal(withTodos.shown, 8 + 3);
-  assert.equal(withTodos.ids.filter((id) => todos.includes(id)).length, 3);
-  // Preference and complaint lead the kind order at equal importance.
+  assert.equal(notes.contextNotes(db, repo, 2400, { touch: false, maxNotes: 8 }).shown, 8);
+  // Kind order at equal importance: decision, command, fact.
   const { db: db2 } = await mkDb();
-  const g = notes.addNote(db2, { repo, kind: "gotcha", text: "g" });
   const f = notes.addNote(db2, { repo, kind: "fact", text: "f" });
-  const cm = notes.addNote(db2, { repo, kind: "complaint", text: "c" });
-  const pf = notes.addNote(db2, { repo, kind: "preference", text: "p" });
-  const t = notes.addNote(db2, { repo, kind: "todo", text: "t" });
+  const d = notes.addNote(db2, { repo, kind: "decision", text: "d" });
   const cmd = notes.addNote(db2, { repo, kind: "command", text: "m" });
-  assert.deepEqual(notes.contextNotes(db2, repo, 1200, { touch: false }).ids, [pf, cm, g, t, cmd, f]);
-  // The character budget (1200) still applies to the regular notes.
+  assert.deepEqual(notes.contextNotes(db2, repo, 1200, { touch: false }).ids, [d, cmd, f]);
+  // The character budget applies.
   const { db: db3 } = await mkDb();
-  for (let i = 0; i < 8; i++) notes.addNote(db3, { repo, text: `${i} ` + "w".repeat(290) });
-  assert.ok(notes.contextNotes(db3, repo, undefined, { touch: false }).shown <= 3);
+  for (let i = 0; i < 12; i++) notes.addNote(db3, { repo, text: `${i} ` + "w".repeat(290) });
+  assert.ok(notes.contextNotes(db3, repo, 1200, { touch: false, maxNotes: 20 }).shown <= 3);
+  const wide = notes.contextNotes(db3, repo, undefined, { touch: false, maxNotes: 20 });
+  assert.ok(wide.shown >= 4 && wide.shown <= 7, String(wide.shown));
+  assert.ok(wide.lines.join("\n").length <= notes.DEFAULT_CONTEXT_CHARS);
 });
 
 test("notes: pruning protects effective importance 5, user notes go last", { skip }, async () => {
@@ -610,7 +613,7 @@ test("notes: pruning protects effective importance 5, user notes go last", { ski
   const fives = [];
   for (let i = 0; i < notes.CAP; i++) fives.push(notes.addNote(db, { repo, text: `critical ${i}`, importance: 5, source: "lead" }));
   const weak = [];
-  for (let i = 0; i < 3; i++) weak.push(notes.addNote(db, { repo, text: `weak ${i}`, importance: 1, kind: "gotcha", source: "user" }));
+  for (let i = 0; i < 3; i++) weak.push(notes.addNote(db, { repo, text: `weak ${i}`, importance: 1, kind: "decision", source: "user" }));
   const res = notes.pruneNotes(db, { repo });
   assert.equal(res.dropped, 3);
   const left = notes.listNotes(db, { repo }).map((r) => r.id);
@@ -621,14 +624,14 @@ test("notes: pruning protects effective importance 5, user notes go last", { ski
   for (let i = 0; i < notes.CAP + 3; i++) notes.addNote(db2, { repo, text: `all critical ${i}`, importance: 5 });
   assert.equal(notes.pruneNotes(db2, { repo }).dropped, 0);
   assert.equal(notes.listNotes(db2, { repo }).length, notes.CAP + 3);
-  // A stale stored 5 (idle 100 days) is effective 4: no longer protected; importance outweighs kind.
+  // A stale stored 5 (idle 100 days) is effective 4: no longer protected, so it can be dropped.
   const { db: db3 } = await mkDb();
-  const stale = notes.addNote(db3, { repo, text: "stale five", importance: 5, kind: "preference" });
+  const stale = notes.addNote(db3, { repo, text: "stale five", importance: 5, kind: "decision" });
   db3.prepare("UPDATE note SET created=?, updated=?, last_used=NULL WHERE id=?").run(ago(100), ago(100), stale);
   for (let i = 0; i < notes.CAP; i++) notes.addNote(db3, { repo, text: `fresh ${i}`, importance: 3, kind: "fact" });
   assert.equal(notes.pruneNotes(db3, { repo }).dropped, 1);
-  // fresh 3 -> effective 4 ties with stale 5 -> 4; the kind weight (preference) keeps the stale one.
-  assert.ok(notes.listNotes(db3, { repo }).some((r) => r.id === stale));
+  // fresh 3 -> effective 4 ties with stale 5 -> 4; recency (3) outweighs the decision/fact gap (2).
+  assert.ok(!notes.listNotes(db3, { repo }).some((r) => r.id === stale));
 });
 
 test("notes: searchNotes ranks keyword hits over text hits and returns nothing without hits", { skip }, async () => {
@@ -663,15 +666,15 @@ test("notes: searchNotes ranks keyword hits over text hits and returns nothing w
 test("notes: cli search, categories, list format and edit with flags only", { skip }, async () => {
   const dir = tmp("notes-cli5-");
   const repo = mkRepo();
-  const add = cli(dir, ["add", "--cwd", repo, "--kind", "gotcha", "--keywords", "deploy,staging", "--category", "deploy", "--importance", "5", "--source", "lead", "Deploy needs staging first"]);
+  const add = cli(dir, ["add", "--cwd", repo, "--kind", "decision", "--keywords", "deploy,staging", "--category", "deploy", "--importance", "5", "--source", "lead", "Deploy needs staging first"]);
   assert.equal(add.status, 0, add.stderr);
-  assert.match(add.stdout, /note #1 added \(repo, gotcha\/deploy\)/);
+  assert.match(add.stdout, /note N1 added \(repo, decision\/deploy\)/);
   assert.equal(cli(dir, ["add", "--cwd", repo, "--category", "test", "run tests with pnpm test:fast"]).status, 0);
 
   const list = cli(dir, ["list", "--cwd", repo]);
-  assert.match(list.stdout, /^#1 \[gotcha\/deploy ★5\] Deploy needs staging first  \(kw: deploy, staging\)/m);
-  assert.match(list.stdout, /^#2 \[fact\/test ★4\] run tests with pnpm test:fast  \(kw: /m);
-  assert.ok(list.stdout.indexOf("#1 ") < list.stdout.indexOf("#2 ")); // most important first
+  assert.match(list.stdout, /^N1 \[decision\/deploy ★5\] Deploy needs staging first  \(kw: deploy, staging\)/m);
+  assert.match(list.stdout, /^N2 \[fact\/test ★4\] run tests with pnpm test:fast  \(kw: /m);
+  assert.ok(list.stdout.indexOf("N1 ") >= 0 && list.stdout.indexOf("N1 ") < list.stdout.indexOf("N2 ")); // most important first
   const json = JSON.parse(cli(dir, ["list", "--cwd", repo, "--json"]).stdout);
   assert.equal(json[0].importance, 5);
   assert.equal(json[0].effective_importance, 5);
@@ -681,8 +684,8 @@ test("notes: cli search, categories, list format and edit with flags only", { sk
 
   const found = cli(dir, ["search", "--cwd", repo, "where", "is", "staging", "deploy"]);
   assert.equal(found.status, 0, found.stderr);
-  assert.match(found.stdout, /^#1 \[gotcha\/deploy ★5\] Deploy needs staging first/m);
-  assert.doesNotMatch(found.stdout, /#2/);
+  assert.match(found.stdout, /^N1 \[decision\/deploy ★5\] Deploy needs staging first/m);
+  assert.doesNotMatch(found.stdout, /N2 /);
   const sj = JSON.parse(cli(dir, ["search", "--cwd", repo, "--json", "pnpm"]).stdout);
   assert.deepEqual(sj.map((n) => n.id), [2]);
   assert.match(cli(dir, ["search", "--cwd", repo, "nothingmatches"]).stdout, /no matching notes/);
@@ -692,7 +695,7 @@ test("notes: cli search, categories, list format and edit with flags only", { sk
   const ed = cli(dir, ["edit", "2", "--importance", "1", "--keywords", "pnpm,ci", "--category", "tests"]);
   assert.equal(ed.status, 0, ed.stderr);
   assert.match(ed.stdout, /category "tests" → "test"/);
-  assert.match(ed.stdout, /note #2 edited/);
+  assert.match(ed.stdout, /note N2 edited/);
   const after = JSON.parse(cli(dir, ["list", "--cwd", repo, "--json"]).stdout).find((n) => n.id === 2);
   assert.equal(after.importance, 1);
   assert.deepEqual(after.keywords, ["pnpm", "ci"]);
@@ -704,7 +707,7 @@ test("notes: cli search, categories, list format and edit with flags only", { sk
   // add maps a near-duplicate category and says so.
   const map = cli(dir, ["add", "--cwd", repo, "--category", "tests", "another testing fact"]);
   assert.match(map.stdout, /category "tests" → "test"/);
-  assert.match(map.stdout, /note #3 added \(repo, fact\/test\)/);
+  assert.match(map.stdout, /note N3 added \(repo, fact\/test\)/);
 
   const cats = cli(dir, ["categories", "--cwd", repo]);
   assert.equal(cats.status, 0);
@@ -735,8 +738,8 @@ test("notes: user-prompt injects relevant notes once per session and stays quiet
   assert.equal(r1.json.hookSpecificOutput.hookEventName, "UserPromptSubmit");
   assert.equal(r1.json.systemMessage, undefined); // never visible to the user
   const ctx = upCtx(r1);
-  assert.match(ctx, /Relevant notes:\n- #1 \[deploy ★\d\] Deploys go through the staging branch first/);
-  assert.doesNotMatch(ctx, /#2/);
+  assert.match(ctx, /Relevant notes:\n- N1 \[deploy ★\d\] Deploys go through the staging branch first/);
+  assert.doesNotMatch(ctx, /N2 /);
   assert.match(ctx, /crew-orchestrator/); // the nag is merged into the same object
   assert.equal(r1.stdout.trim().split("\n").length, 1);
   // Same session, same topic: not repeated. The nag stays.
@@ -744,7 +747,7 @@ test("notes: user-prompt injects relevant notes once per session and stays quiet
   assert.doesNotMatch(upCtx(r2), /Relevant notes/);
   assert.match(upCtx(r2), /crew-orchestrator/);
   // Another session gets it again.
-  assert.match(upCtx(prompt("how do I run the deploy to staging now", "up-b")), /#1 \[deploy/);
+  assert.match(upCtx(prompt("how do I run the deploy to staging now", "up-b")), /N1 \[deploy/);
   // No match: nothing about notes.
   assert.doesNotMatch(upCtx(prompt("refactor the colour palette of the landing page")), /Relevant notes/);
   // Short prompts: no output at all (also no notes work).
@@ -757,7 +760,7 @@ test("notes: user-prompt injects relevant notes once per session and stays quiet
   assert.ok(j.find((n) => n.id === 1).hits >= 2);
   // AGENTS_CREW_NOTES=off: nag only.
   const off = prompt("how do I run the deploy to staging now", "up-d", { AGENTS_CREW_NOTES: "off" });
-  assert.doesNotMatch(upCtx(off), /Relevant notes|Notes check/);
+  assert.doesNotMatch(upCtx(off), /Relevant notes|Memory check/);
   assert.match(upCtx(off), /crew-orchestrator/);
   // Notes only (the nag does not apply to short questions) still produces one JSON object.
   const q = prompt("where is the staging deploy documented?", "up-e");
@@ -776,7 +779,7 @@ test("notes: user-prompt does not repeat notes already shown at session start", 
   const repo = mkRepo();
   assert.equal(cli(logDir, ["add", "--cwd", repo, "--keywords", "deploy,staging", "Deploys go through staging first"]).status, 0);
   const ss = runHook("session-start.mjs", { session_id: "ss-1", cwd: repo }, crewEnv(logDir));
-  assert.match(ss.json.hookSpecificOutput.additionalContext, /#1 \[fact\/general/);
+  assert.match(ss.json.hookSpecificOutput.additionalContext, /N1 \[fact\/general/);
   const r = runHook("user-prompt.mjs", { prompt: "how do I run the deploy to staging now", session_id: "ss-1", cwd: repo }, crewEnv(logDir));
   assert.doesNotMatch(upCtx(r), /Relevant notes/);
 });
@@ -786,7 +789,7 @@ test("notes: user-prompt creates no notes state without a notes db", { skip }, a
   const repo = mkRepo();
   const r = runHook("user-prompt.mjs", { prompt: "how do I run the deploy to staging now", session_id: "x", cwd: repo }, crewEnv(logDir));
   assert.equal(r.status, 0);
-  assert.doesNotMatch(upCtx(r), /Relevant notes|Notes check/);
+  assert.doesNotMatch(upCtx(r), /Relevant notes|Memory check/);
   const { existsSync } = await import("node:fs");
   assert.ok(!existsSync(join(logDir, "notes-state")));
   assert.ok(!existsSync(join(logDir, "crew.db")));
@@ -798,7 +801,7 @@ test("notes: maintenance nudge is rare, silent and needs dispatches or 15 quiet 
   const repo = mkRepo();
   assert.equal(cli(logDir, ["add", "--cwd", repo, "--keywords", "zebra", "A note about zebras"]).status, 0);
   const prompt = (session = "nz") => runHook("user-prompt.mjs", { prompt: "please tidy up the colour palette", session_id: session, cwd: repo }, crewEnv(logDir, { AGENTS_CREW_LOG: "on" }));
-  const nudged = (r) => /Notes check: record durable facts learned \(with keywords\/category\/importance\), remove wrong or stale ones \(crew-notes rm\), re-rate importance if priorities changed\. Silent, max 3 changes\./.test(upCtx(r));
+  const nudged = (r) => upCtx(r).includes("Memory check: unfinished work -> todo (mark finished ones done); a user correction or a verified costly mistake -> memory (edit an existing one first, usually add none); decision, command or fact -> note (with keywords/category/importance). Remove wrong or stale ones. Silent, max 3 changes.");
   const stateFile = join(logDir, "notes-state", "nz.json");
   const state = () => JSON.parse(readFileSync(stateFile, "utf8"));
   const patch = (o) => writeFileSync(stateFile, JSON.stringify({ ...state(), ...o }));
@@ -943,7 +946,7 @@ test("notes: session start after compaction adds the line and resets the pressur
   assert.equal(up().stdout, ""); // startup does not reset
   const c = start("compact");
   assert.equal(c.status, 0, c.stderr);
-  assert.match(upCtx(c), /Context was just compacted\. Save durable facts from the summary above into notes before continuing \(silent, max 5\)\./);
+  assert.match(upCtx(c), /Context was just compacted\. Before continuing, save from the summary above: unfinished work into todos, user corrections and preferences into memories \(max 2 new, in doubt none\), durable facts and decisions into notes \(silent, max 5 changes in all\)\./);
   assert.match(upCtx(up()), PRESSURE); // mark reset: fires again
   assert.doesNotMatch(upCtx(start("compact", { AGENTS_CREW_NOTES: "off" })), /Context was just compacted/);
 });

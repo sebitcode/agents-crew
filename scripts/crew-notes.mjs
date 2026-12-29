@@ -12,12 +12,15 @@
 // DB: <log dir>/crew.db (AGENTS_CREW_LOG_DIR moves it). Needs Node 22.13+.
 
 import { resolve } from "node:path";
-import { KINDS, SCOPES, SOURCES, addNoteResult, listCategories, listNotes, pruneNotes, removeNote, repoRoot, searchNotes, updateNoteResult, CAP } from "./lib/notes.mjs";
+import { KINDS, MOVED_KINDS, SCOPES, SOURCES, addNoteResult, derivedTopics, extractKeywords, listCategories, listNotes, movedHint, normalizeKeywords, parseId, pruneNotes, removeNote, repoRoot, searchNotes, updateNoteResult, CAP } from "./lib/notes.mjs";
+import { addTodo } from "./lib/todos.mjs";
+import { addMemory } from "./lib/memories.mjs";
 import { openDb } from "./lib/crew-db.mjs";
 
 const USAGE = `Usage: node scripts/crew-notes.mjs <command> [options]
 
-Context notes: durable facts injected at session start (repo + global).
+Context notes: durable facts injected at session start (repo + global). Pending work has its own
+CLI (crew-todo.mjs), and so do rules and preferences (crew-memory.mjs). Ids: N3, #3 or 3.
 
 Commands:
   add <text...>         add a note (same text again only refreshes it)
@@ -31,6 +34,8 @@ Commands:
 Options:
   --scope repo|global   add: where the note applies (default repo)
   --kind <kind>         ${KINDS.join(", ")} (default fact). A fixed set.
+                        add --kind todo stores a todo, and ${MOVED_KINDS.slice(1).join("|")}
+                        stores a memory
   --keywords a,b,c      1-8 search keywords (lowercase a-z 0-9 . _ / -); default: taken from the text
   --category <slug>     free-form per repo, 2-24 chars (a-z 0-9 -), default general. A near-duplicate
                         of a category in use (tests/test) maps to the existing one
@@ -92,8 +97,8 @@ const text = pos.join(" ");
 const ids = (list) => {
   if (!list.length) fail(`${cmd} needs a note id`);
   return list.map((s) => {
-    const n = Number(String(s).replace(/^#/, ""));
-    if (!Number.isInteger(n) || n < 1) fail(`invalid note id "${s}"`);
+    const n = parseId(s, "N");
+    if (n == null) fail(`invalid note id "${s}"`);
     return n;
   });
 };
@@ -102,18 +107,47 @@ if (cmd === "add" && !text.trim()) fail("add needs the note text");
 if (cmd === "edit" && pos.length < 2 && !["kind", "expires", "keywords", "category", "importance"].some((k) => opts[k])) fail("edit needs an id and new text or a flag");
 if (cmd === "search" && !text.trim()) fail("search needs a query");
 if (opts.scope && !SCOPES.includes(opts.scope)) fail(`scope must be one of: ${SCOPES.join(", ")}`);
-if (opts.kind && !KINDS.includes(opts.kind)) fail(`kind must be one of: ${KINDS.join(", ")}`);
+if (opts.kind && MOVED_KINDS.includes(opts.kind) && cmd !== "add") fail(movedHint(opts.kind));
+if (opts.kind && !KINDS.includes(opts.kind) && !MOVED_KINDS.includes(opts.kind)) fail(`kind must be one of: ${KINDS.join(", ")}`);
 if (opts.source && !SOURCES.includes(opts.source)) fail(`source must be one of: ${SOURCES.join(", ")}`);
 
-// "#id [kind/category ★importance] text  (kw: a, b)"; ★ is the effective importance.
-const fmt = (r) => `#${r.id} [${r.kind}/${r.category} ★${r.effective_importance}] ${r.text}${r.keywords.length ? `  (kw: ${r.keywords.join(", ")})` : ""}`;
+// "N<id> [kind/category ★importance] text  (kw: a, b)"; ★ is the effective importance.
+const fmt = (r) => `N${r.id} [${r.kind}/${r.category} ★${r.effective_importance}] ${r.text}${r.keywords.length ? `  (kw: ${r.keywords.join(", ")})` : ""}`;
+
+// `add` with a kind that moved out of the notes: store it in its new table and say which command to use.
+function addMoved(db, repo, scope, kind) {
+  const common = {
+    scope, repo, source: opts.source ?? "user", keywords: opts.keywords, category: opts.category,
+  };
+  if (kind === "todo") {
+    const { id, existed } = addTodo(db, { ...common, text, priority: opts.importance, due: opts.expires });
+    console.log(`todo T${id} ${existed ? "updated" : "added"} (${scope})`);
+    console.log("hint: use crew-todo.mjs add (crew todo add) for pending work");
+    return;
+  }
+  const words = normalizeKeywords(opts.keywords) ?? extractKeywords(text);
+  const triggers = derivedTopics(words).map((value) => ({ type: "topic", value }));
+  if (kind === "preference" || kind === "complaint" || !triggers.length) triggers.unshift({ type: "always" });
+  try {
+    const { id } = addMemory(db, {
+      ...common, rule: text, why: "Added with crew-notes", kind, triggers, importance: opts.importance, expires: opts.expires, force: true,
+    });
+    console.log(`memory M${id} added (${scope}, ${kind})`);
+  } catch (e) {
+    if (e?.code !== "DUPLICATE") throw e;
+    console.log(`memory M${e.id} already stored`);
+  }
+  console.log('hint: use crew-memory.mjs add "<rule>" --why "<reason>" (crew memory add)');
+}
 
 let db;
 try {
   db = await openDb();
   const repo = repoRoot(opts.cwd ? resolve(opts.cwd) : process.cwd());
 
-  if (cmd === "add") {
+  if (cmd === "add" && MOVED_KINDS.includes(opts.kind)) {
+    addMoved(db, repo, opts.scope ?? "repo", opts.kind);
+  } else if (cmd === "add") {
     const scope = opts.scope ?? "repo";
     const kind = opts.kind ?? "fact";
     const { id, existed, category, categoryFrom } = addNoteResult(db, {
@@ -123,14 +157,14 @@ try {
     if (categoryFrom) console.log(`category "${categoryFrom}" → "${category}"`);
     pruneNotes(db, { repo });
     const kept = db.prepare("SELECT 1 FROM note WHERE id=?").get(id);
-    if (!kept) fail(`note #${id} dropped by the ${CAP} note cap; remove older notes first`);
-    console.log(`note #${id} ${existed ? "updated" : "added"} (${scope}, ${kind}/${category})`);
+    if (!kept) fail(`note N${id} dropped by the ${CAP} note cap; remove older notes first`);
+    console.log(`note N${id} ${existed ? "updated" : "added"} (${scope}, ${kind}/${category})`);
   } else if (cmd === "rm") {
     let missing = 0;
     for (const id of ids(pos)) {
-      if (removeNote(db, id)) console.log(`note #${id} removed`);
+      if (removeNote(db, id)) console.log(`note N${id} removed`);
       else {
-        console.error(`crew-notes: note #${id} not found`);
+        console.error(`crew-notes: note N${id} not found`);
         missing++;
       }
     }
@@ -142,9 +176,9 @@ try {
       text: newText || undefined, kind: opts.kind, expires: opts.expires,
       keywords: opts.keywords, importance: opts.importance, category: opts.category,
     });
-    if (!r.ok) fail(`note #${id} not found`);
+    if (!r.ok) fail(`note N${id} not found`);
     if (r.categoryFrom) console.log(`category "${r.categoryFrom}" → "${r.category}"`);
-    console.log(`note #${id} edited`);
+    console.log(`note N${id} edited`);
   } else if (cmd === "search") {
     const rows = searchNotes(db, { repo, query: text, limit: 10 });
     if (opts.json) console.log(JSON.stringify(rows, null, 2));

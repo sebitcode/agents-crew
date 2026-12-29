@@ -27,6 +27,8 @@ The role list injected at session start is authoritative: it includes user-defin
 |`crew-architect`|deep|high|frontier / high|Irreversible decisions, many trade-offs|
 |`crew-builder`|balanced|medium|deep / high|Concurrency, perf-critical, subtle invariants|
 |`crew-builder`|fast|low|–|Mechanical: renames, codemods, boilerplate|
+|`crew-designer`|deep|high|frontier / high|Whole product or brand direction, first round rejected twice|
+|`crew-designer`|balanced|medium|–|Refine a chosen variant, write the build spec|
 |`crew-ui`|balanced|medium|deep / high|Complex interaction, design-system work, hard accessibility (custom widgets, focus management)|
 |`crew-ui-reviewer`|balanced|high|deep / high|Whole-app audit, design-system consistency, complex accessibility|
 |`crew-idiotic`|balanced|medium|deep / high|Whole product or release critique, broad backlog brainstorm|
@@ -53,6 +55,8 @@ The role list injected at session start is authoritative: it includes user-defin
 |"It crashes / wrong output / flaky, cause unknown"|debugger · deep · high|
 |"Review this diff"|reviewer · balanced · high|
 |"Is this safe?"|security · deep · high|
+|"Design a new screen / redesign / show me UI ideas"|designer · deep · high|
+|"Tweak the variant I picked / hand it over to build"|designer · balanced · medium|
 |"Build or fix UI: component, layout, styling, accessibility"|ui · balanced · medium|
 |"Analyse a UI / recommend UX and accessibility changes"|ui-reviewer · balanced · high|
 |"Tear it apart / what else to improve / demanding client view"|idiotic · balanced · medium|

@@ -267,6 +267,149 @@ describe("dashboard write API (in process)", { skip }, async () => {
   });
 });
 
+describe("dashboard project write API", { skip }, async () => {
+  const { createDashboardServer } = await import(repoUrl("scripts/dashboard/server.mjs"));
+  const { openDb } = await import(repoUrl("scripts/lib/crew-db.mjs"));
+  const todos = await import(repoUrl("scripts/lib/todos.mjs"));
+  const mem = await import(repoUrl("scripts/lib/memories.mjs"));
+  const file = join(root, "project.db");
+  const db = await openDb(file);
+  const server = createDashboardServer({ db });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  after(async () => {
+    await new Promise((res) => {
+      server.close(res);
+      server.closeAllConnections();
+    });
+    db.close();
+  });
+
+  const repo = join(root, "repo");
+  const todo = todos.addTodo(db, { repo, text: "write the docs" }).id;
+  const memory = mem.addMemory(db, { repo, kind: "gotcha", rule: "run the linter first", why: "w", triggers: [{ type: "always" }] }).id;
+  const call = (path, { method = "POST", body, headers = {}, auth = true } = {}) =>
+    raw(port, path, {
+      method,
+      body: body === undefined || typeof body === "string" ? body : JSON.stringify(body),
+      headers: {
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(auth ? { "X-Crew-Token": server.token } : {}),
+        ...headers,
+      },
+    });
+  const put = (id, body, o = {}) => call(`/api/todos/${id}`, { method: "PUT", body, ...o });
+  const routes = () => [
+    [`/api/todos/${todo}`, "PUT", { status: "done" }],
+    [`/api/memories/${memory}/retire`, "POST", {}],
+    [`/api/memories/${memory}/restore`, "POST", {}],
+  ];
+
+  test("guard, body checks and wrong method on every route", async () => {
+    for (const [path, method, body] of routes()) {
+      for (const o of [{ auth: false }, { headers: { Origin: "http://evil.example" } }, { headers: { Host: "evil.example" } }, { headers: { "Sec-Fetch-Site": "cross-site" } }]) {
+        assert.equal((await call(path, { method, body, ...o })).status, 403, path);
+      }
+      assert.equal((await call(path, { method, body, headers: { "Content-Type": "text/plain" } })).status, 415, path);
+      assert.equal((await call(path, { method, body: "{nope" })).status, 400, path);
+      for (const bad of ["GET", "DELETE"]) {
+        const r = await call(path, { method: bad });
+        assert.equal(r.status, 405, path);
+        assert.equal(r.headers.allow, method, path);
+      }
+    }
+    assert.equal(todos.getTodo(db, todo).status, "open");
+    assert.equal(mem.getMemory(db, memory).superseded_by, null);
+  });
+
+  test("a locked database gives a quick 503, then the write works", async () => {
+    const other = await openDb(file);
+    try {
+      other.exec("BEGIN IMMEDIATE");
+      const t0 = Date.now();
+      const r = await put(todo, { status: "doing" });
+      const ms = Date.now() - t0;
+      other.exec("ROLLBACK");
+      assert.equal(r.status, 503, r.text);
+      assert.equal(r.json.code, "BUSY");
+      assert.ok(ms < 2500, `took ${ms} ms`); // the default wait is 5000
+      assert.equal(Number(Object.values(db.prepare("PRAGMA busy_timeout").get())[0]), 5000);
+      assert.equal((await put(todo, { status: "open" })).status, 200);
+    } finally {
+      other.close();
+    }
+  });
+
+  test("PUT todo: success, 400, 404, 409", async () => {
+    for (const status of ["doing", "blocked", "done"]) {
+      const r = await put(todo, { status });
+      assert.equal(r.status, 200, r.text);
+      assert.equal(r.json.status, status);
+      assert.equal(r.json.overdue, false);
+      assert.ok(!("source" in r.json));
+    }
+    assert.ok(todos.getTodo(db, todo).done_at);
+    for (const [id, body] of [["x", { status: "open" }], ["0", { status: "open" }], [todo, {}], [todo, { status: "gone" }], [todo, { status: "open", text: "changed" }]]) {
+      const r = await put(id, body);
+      assert.equal(r.status, 400, r.text);
+      assert.equal(typeof r.json.error, "string");
+    }
+    assert.equal(todos.getTodo(db, todo).text, "write the docs");
+    assert.equal((await put(999, { status: "open" })).status, 404);
+    const twin = todos.addTodo(db, { repo, text: "write the docs" }).id;
+    const clash = await put(todo, { status: "open" });
+    assert.equal(clash.status, 409);
+    assert.match(clash.json.error, new RegExp(`same text already in todo T${twin}`));
+  });
+
+  test("retire and restore: round trip and every refusal", async () => {
+    const act = (id, action, body = {}) => call(`/api/memories/${id}/${action}`, { body });
+    const r = await act(memory, "retire");
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(r.json, { id: memory, retired: true });
+    assert.equal(mem.getMemory(db, memory).superseded_by, 0);
+    assert.equal((await act(memory, "retire")).status, 409);
+    const back = await act(memory, "restore");
+    assert.equal(back.status, 200, back.text);
+    assert.equal(back.json.rule, "run the linter first");
+    assert.ok(!("superseded_by" in back.json) && !("source" in back.json));
+    assert.equal((await act(memory, "restore")).status, 409);
+    for (const action of ["retire", "restore"]) {
+      assert.equal((await act(999, action)).status, 404);
+      assert.equal((await act("abc", action)).status, 400);
+      assert.equal((await act(memory, action, { rule: "x" })).status, 400);
+    }
+    const next = mem.addMemory(db, { repo, kind: "gotcha", rule: "format before commit", why: "w", triggers: [{ type: "always" }], force: true }).id;
+    mem.supersede(db, memory, next);
+    assert.equal((await act(memory, "restore")).status, 409);
+  });
+
+  test("busy database is 503; no database is 503; no tables is 404", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    db.exec("PRAGMA busy_timeout=50");
+    const locker = new DatabaseSync(file);
+    locker.exec("BEGIN IMMEDIATE");
+    try {
+      const r = await put(todo, { status: "doing" });
+      assert.equal(r.status, 503, r.text);
+      assert.equal(r.headers["retry-after"], "1");
+    } finally {
+      locker.exec("ROLLBACK");
+      locker.close();
+    }
+    const bare = new DatabaseSync(":memory:");
+    try {
+      server.setDb(bare);
+      for (const [path, method, body] of routes()) assert.equal((await call(path, { method, body })).status, 404, path);
+      server.setDb(null);
+      for (const [path, method, body] of routes()) assert.equal((await call(path, { method, body })).status, 503, path);
+    } finally {
+      server.setDb(db);
+      bare.close();
+    }
+  });
+});
+
 describe("lifecycle stop/start (child process)", { skip }, async () => {
   const lc = await import(repoUrl("scripts/dashboard/lifecycle.mjs"));
   const dash = join(logDir, "dashboard");

@@ -66,6 +66,87 @@ test("dashboard server", async (t) => {
       req.end();
     });
 
+  await t.test("/api/project: empty, shape, order, repo filter and isolation", async () => {
+    const todos = await import(repoUrl("scripts/lib/todos.mjs"));
+    const mem = await import(repoUrl("scripts/lib/memories.mjs"));
+    const { canonRepo } = await import(repoUrl("scripts/lib/notes.mjs"));
+    const get = async (q = "") => {
+      const r = await fetch(base + "/api/project" + q);
+      assert.equal(r.status, 200);
+      assert.equal(r.headers.get("cache-control"), "no-store");
+      assert.equal(r.headers.get("x-content-type-options"), "nosniff");
+      return r.json();
+    };
+    assert.deepEqual(await get(), { repos: [], todos: [], memories: [] });
+
+    const a = join(dir, "repo-a");
+    const b = join(dir, "repo-b");
+    const todo = (text, o = {}) => todos.addTodo(db, { repo: a, text, ...o }).id;
+    const late = todo("late one", { due: "2020-01-01" });
+    const doing = todo("being done");
+    todos.setTodoStatus(db, doing, "doing");
+    const finished = todo("finished one");
+    todos.setTodoStatus(db, finished, "done");
+    const old = todo("finished long ago");
+    todos.setTodoStatus(db, old, "done");
+    db.prepare("UPDATE todo SET done_at=? WHERE id=?").run(new Date(Date.now() - 40 * 86_400_000).toISOString(), old);
+    const other = todo("other repo", { repo: b });
+    const global = todo("everywhere", { scope: "global" });
+    const memory = (rule, o = {}) => mem.addMemory(db, { repo: a, kind: "gotcha", rule, why: "w", triggers: [{ type: "always" }], force: true, ...o }).id;
+    const low = memory("alpha rule", { importance: 1 });
+    const high = memory("bravo rule", { importance: 5 });
+    const elsewhere = memory("charlie rule", { repo: b });
+    const gmem = memory("delta rule", { scope: "global" });
+    const gone = memory("echo rule");
+    mem.retireMemory(db, gone);
+    memory("foxtrot rule", { expires: "2020-01-01" });
+
+    const all = await get();
+    assert.deepEqual(all.repos, [canonRepo(a), canonRepo(b)].sort());
+    assert.equal(all.todos[0].id, doing);
+    assert.equal(all.todos[1].id, late);
+    assert.equal(all.todos.at(-1).id, finished);
+    assert.deepEqual(all.todos.map((x) => x.id).sort(), [late, doing, finished, other, global].sort());
+    assert.deepEqual(Object.keys(all.todos[0]), ["id", "scope", "repo", "text", "status", "priority", "due", "overdue", "keywords", "category", "created", "updated", "done_at"]);
+    assert.equal(all.todos[1].overdue, true);
+    assert.deepEqual(all.memories.map((m) => m.id), [high, gmem, elsewhere, low]);
+    assert.deepEqual(Object.keys(all.memories[0]), ["id", "scope", "repo", "kind", "rule", "why", "triggers", "importance", "keywords", "category", "created", "updated", "last_used", "hits"]);
+
+    const only = await get("?repo=" + encodeURIComponent(b));
+    assert.deepEqual(only.repos, all.repos);
+    assert.deepEqual(only.todos.map((x) => x.id).sort(), [other, global].sort());
+    assert.deepEqual(only.memories.map((m) => m.id), [gmem, elsewhere]);
+
+    for (let i = 0; i < 55; i++) todos.setTodoStatus(db, todo("bulk " + i), "done");
+    assert.equal((await get()).todos.filter((x) => x.status === "done").length, 50);
+
+    assert.equal((await fetch(base + "/api/project?repo=" + "a".repeat(501))).status, 400);
+    assert.equal((await raw("/api/project", { headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403);
+    assert.equal((await raw("/api/project", { host: "evil.example" })).status, 403);
+    const post = await raw("/api/project", { method: "POST" });
+    assert.equal(post.status, 405);
+    assert.equal(post.headers.allow, "GET");
+  });
+
+  await t.test("/api/project without tables is empty; without a database 503", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const bare = new DatabaseSync(":memory:");
+    const s = createDashboardServer({ db: bare });
+    await new Promise((r) => s.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${s.address().port}/api/project`;
+    try {
+      assert.deepEqual(await (await fetch(url)).json(), { repos: [], todos: [], memories: [] });
+      s.setDb(null);
+      const r = await fetch(url);
+      assert.equal(r.status, 503);
+      assert.equal(r.headers.get("retry-after"), "1");
+    } finally {
+      s.close();
+      s.closeAllConnections();
+      bare.close();
+    }
+  });
+
   await t.test("binds to loopback only", () => assert.equal(address, "127.0.0.1"));
 
   await t.test("GET / serves html with security headers and no CORS", async () => {
@@ -263,7 +344,7 @@ test("dashboard server", async (t) => {
     assert.equal(r.status, 200);
     const j = await r.json();
     const names = j.map((x) => x.name).sort();
-    assert.deepEqual(names, ["agent_map", "dispatch", "meta", "note", "session"]);
+    assert.deepEqual(names, ["agent_map", "dispatch", "memory", "meta", "note", "session", "todo"]);
     const d = j.find((x) => x.name === "dispatch");
     assert.equal(d.rows, before.dispatch);
     assert.ok(d.columns.some((c) => c.name === "ts" && typeof c.type === "string"));

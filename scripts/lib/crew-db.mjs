@@ -1,14 +1,14 @@
 // SQLite index of the Agents Crew JSONL log. No dependencies (node:sqlite, Node 22.13+).
 // Hooks only append JSONL; this module is the single writer of the DB.
 
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readSync, statSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { logDir, logPath } from "../hooks/lib.mjs";
 import { baselineUsd, costUsd } from "./pricing.mjs";
-import { extractKeywords } from "./notes.mjs";
+import { MOVED_KINDS, derivedTopics, extractKeywords } from "./notes.mjs";
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 const HEAD_BYTES = 256;
 
 const MIGRATIONS = [
@@ -70,7 +70,176 @@ const MIGRATIONS = [
     const upd = db.prepare("UPDATE note SET keywords=? WHERE id=?");
     for (const r of db.prepare("SELECT id, text FROM note WHERE keywords IS NULL OR keywords=''").all()) upd.run(extractKeywords(r.text).join(","), r.id);
   },
+  // v6: todos and memories get their own tables (lib/todos.mjs, lib/memories.mjs); the moved note
+  // kinds leave `note`. AUTOINCREMENT: a removed T or M id is never reused. Idempotent.
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS todo (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        scope TEXT NOT NULL CHECK(scope IN ('repo','global')),
+        repo TEXT,
+        text TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','doing','blocked','done')),
+        priority INTEGER NOT NULL DEFAULT 3,
+        due TEXT,
+        keywords TEXT,
+        category TEXT NOT NULL DEFAULT 'general',
+        source TEXT NOT NULL CHECK(source IN ('lead','user')),
+        created TEXT, updated TEXT, done_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS todo_scope_repo ON todo(scope, repo);
+      CREATE TABLE IF NOT EXISTS memory (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        scope TEXT NOT NULL CHECK(scope IN ('repo','global')),
+        repo TEXT,
+        kind TEXT NOT NULL,
+        rule TEXT NOT NULL,
+        why TEXT NOT NULL,
+        triggers TEXT NOT NULL,
+        importance INTEGER NOT NULL DEFAULT 3,
+        keywords TEXT,
+        category TEXT NOT NULL DEFAULT 'general',
+        source TEXT NOT NULL CHECK(source IN ('lead','user')),
+        created TEXT, updated TEXT, last_used TEXT,
+        hits INTEGER DEFAULT 0,
+        expires TEXT,
+        superseded_by INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS memory_scope_repo ON memory(scope, repo);
+    `);
+    moveNoteKinds(db);
+  },
 ];
+
+const MOVED_SQL = `kind IN (${MOVED_KINDS.map(() => "?").join(",")})`;
+
+// Moves todo/preference/complaint/convention/gotcha notes to their tables. A source row is deleted only
+// after its insert; odd legacy values are coerced, never dropped. The caller holds the transaction.
+// merge (the sweep): a row whose text equals an unfinished todo or an active memory of the same
+// scope+repo only raises that row's priority/importance (and fills a missing due date).
+function moveNoteKinds(db, { merge = false } = {}) {
+  const rows = db.prepare(`SELECT * FROM note WHERE ${MOVED_SQL} ORDER BY id`).all(...MOVED_KINDS);
+  if (!rows.length) return;
+  const todo = db.prepare(
+    "INSERT INTO todo(scope,repo,text,status,priority,due,keywords,category,source,created,updated) VALUES(?,?,?,'open',?,?,?,?,?,?,?)",
+  );
+  const memory = db.prepare(
+    "INSERT INTO memory(scope,repo,kind,rule,why,triggers,importance,keywords,category,source,created,updated,last_used,hits,expires) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+  );
+  const del = db.prepare("DELETE FROM note WHERE id=?");
+  const sameTodo = db.prepare("SELECT id FROM todo WHERE scope=? AND repo IS ? AND text=? AND status<>'done' ORDER BY id LIMIT 1");
+  const sameMemory = db.prepare("SELECT id, expires FROM memory WHERE scope=? AND repo IS ? AND rule=? AND superseded_by IS NULL ORDER BY id");
+  const raiseTodo = db.prepare("UPDATE todo SET priority=MAX(priority,?), due=COALESCE(due,?) WHERE id=?");
+  const raiseMemory = db.prepare("UPDATE memory SET importance=MAX(importance,?) WHERE id=?");
+  const now = Date.now();
+  for (const r of rows) {
+    const text = String(r.text);
+    const n = r.importance == null || r.importance === "" ? 3 : Math.round(Number(r.importance));
+    const importance = Number.isFinite(n) ? Math.min(5, Math.max(1, n)) : 3;
+    const listed = String(r.keywords ?? "").split(",").map((k) => k.trim()).filter(Boolean);
+    const words = listed.length ? listed : extractKeywords(text);
+    const category = r.category || "general";
+    const twin = !merge
+      ? undefined
+      : r.kind === "todo"
+        ? sameTodo.get(r.scope, r.repo, text)
+        : sameMemory.all(r.scope, r.repo, text).find((m) => !(Date.parse(m.expires ?? "") < now));
+    if (twin) {
+      if (r.kind === "todo") raiseTodo.run(importance, r.expires || null, twin.id);
+      else raiseMemory.run(importance, twin.id);
+    } else if (r.kind === "todo") {
+      todo.run(r.scope, r.repo, text, importance, r.expires || null, words.join(","), category, r.source, r.created, r.updated);
+    } else {
+      const triggers = derivedTopics(words).map((value) => ({ type: "topic", value }));
+      // With no usable keyword the memory would never be injected: `always` is the fallback.
+      if (r.kind === "preference" || r.kind === "complaint" || !triggers.length) triggers.unshift({ type: "always" });
+      memory.run(
+        r.scope, r.repo, r.kind, text, `Migrated from note #${r.id}`, JSON.stringify(triggers), importance, words.join(","), category,
+        r.source, r.created, r.updated, r.last_used, r.hits ?? 0, r.expires,
+      );
+    }
+    del.run(r.id);
+  }
+}
+
+// An installed v5 plugin keeps writing the moved kinds into `note` after v6: move them on open.
+// Fail-soft: on a busy DB or any error nothing changes, the DB opens and the next open tries again.
+function sweepMovedKinds(db) {
+  try {
+    if (!db.prepare(`SELECT 1 FROM note WHERE ${MOVED_SQL} LIMIT 1`).get(...MOVED_KINDS)) return;
+    db.exec("PRAGMA busy_timeout=300");
+    try {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        moveNoteKinds(db, { merge: true }); // reads the rows again, now under the write lock
+        db.exec("COMMIT");
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    } finally {
+      db.exec("PRAGMA busy_timeout=5000");
+    }
+  } catch {
+    // Retried on the next open.
+  }
+}
+
+const BACKUP_FRESH_MS = 60_000;
+
+// A pre-v6 backup of `file` made in the last minute: a concurrent opener's.
+function freshBackup(file) {
+  const prefix = `${basename(file)}.v5.`;
+  try {
+    return readdirSync(dirname(file)).some(
+      (n) => n.startsWith(prefix) && n.endsWith("bak") && Date.now() - statSync(join(dirname(file), n)).mtimeMs < BACKUP_FRESH_MS,
+    );
+  } catch {
+    return false;
+  }
+}
+
+// Before v6 moves rows out of `note`: one consistent copy next to the DB (<db>.v5.bak). Runs outside any
+// transaction. An older backup (the user restored it and kept working) is kept and the new copy goes to
+// <db>.v5.<timestamp>.bak; one made in the last minute is a concurrent opener's, so nothing is added.
+// Safe with concurrent openers: the copy goes to a per-process temp name and is published only while the
+// DB is still v5 and no fresh backup exists; publishing never overwrites a file. Throws when the backup
+// cannot be made: then nothing is migrated.
+function backupBeforeV6(db, file) {
+  if (freshBackup(file)) return;
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='note'").get()) return;
+  if (!db.prepare(`SELECT 1 FROM note WHERE ${MOVED_SQL} LIMIT 1`).get(...MOVED_KINDS)) return;
+  const first = `${file}.v5.bak`;
+  const stamp = new Date().toISOString().replace(/\D/g, "");
+  const dest = existsSync(first) ? `${file}.v5.${stamp}-${process.pid}.bak` : first;
+  const tmp = `${first}.${process.pid}.tmp`;
+  try {
+    rmSync(tmp, { force: true });
+    backupDb(db, tmp);
+    if (process.platform !== "win32") {
+      try {
+        chmodSync(tmp, 0o600);
+      } catch {
+        // Best effort.
+      }
+    }
+    // Migrated meanwhile: whoever did it made a backup first, and this copy may not be v5.
+    if (Number(db.prepare("PRAGMA user_version").get().user_version) >= SCHEMA_VERSION || freshBackup(file)) return;
+    try {
+      linkSync(tmp, dest); // fails, instead of overwriting, when dest exists
+    } catch (e) {
+      if (e.code !== "EEXIST" && !existsSync(dest)) renameSync(tmp, dest); // no hard links here
+    }
+  } catch (e) {
+    if (!freshBackup(file)) throw new Error(`crew db: backup before migration failed, not migrated: ${e.message}`);
+  } finally {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      // A leftover temp file is harmless.
+    }
+  }
+}
 
 // Normalises a user-supplied time to UTC ISO (...Z). Empty -> undefined; bad -> RangeError("invalid since").
 export function normalizeSince(value) {
@@ -152,6 +321,12 @@ export async function openDb(file = join(logDir(), "crew.db"), opts = {}) {
     db.exec("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;");
     const userVersion = () => Number(db.prepare("PRAGMA user_version").get().user_version);
     if (userVersion() < SCHEMA_VERSION) {
+      try {
+        backupBeforeV6(db, file);
+      } catch (e) {
+        db.close();
+        throw e;
+      }
       // IMMEDIATE takes the write lock (waits via busy_timeout); re-check inside so only one process migrates.
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -170,6 +345,7 @@ export async function openDb(file = join(logDir(), "crew.db"), opts = {}) {
         throw e;
       }
     }
+    if (userVersion() === SCHEMA_VERSION) sweepMovedKinds(db);
     db.crewPricing = opts?.pricing;
     return db;
   } finally {
@@ -746,7 +922,7 @@ export function daily(db, opts = {}) {
 }
 
 // ---- Raw table browser (read-only). Table names come only from this fixed allow-list. ----
-export const DATA_TABLES = ["session", "dispatch", "meta", "agent_map", "note"];
+export const DATA_TABLES = ["session", "dispatch", "meta", "agent_map", "note", "todo", "memory"];
 const qid = (name) => `"${String(name).replaceAll('"', '""')}"`;
 
 function existingTables(db) {
@@ -817,6 +993,7 @@ export function tableCsv(page) {
 
 // Tables filled only by ingest (rebuilt from the log) and the meta keys that track the ingest position.
 const LOG_TABLES = ["session", "dispatch", "agent_map"];
+const USER_TABLES = ["note", "todo", "memory"];
 const INGEST_META = ["log_offset", "log_head_len", "log_head_hash", "last_started_ts"];
 
 const fileSize = (p) => {
@@ -886,7 +1063,7 @@ function ingestWholeLocked(db, file) {
   for (const sid of st.touched) if (sid) linkRetries(db, sid);
 }
 
-// Rebuild session/dispatch/agent_map from log.1.jsonl + log.jsonl. Notes are untouched.
+// Rebuild session/dispatch/agent_map from log.1.jsonl + log.jsonl. Notes, todos and memories are untouched.
 export function reindex(db, { file = logPath() } = {}) {
   const have = existingTables(db).filter((t) => LOG_TABLES.includes(t));
   const before = countRows(db, have);
@@ -910,10 +1087,10 @@ export function reindex(db, { file = logPath() } = {}) {
   return { backup, before, after: countRows(db, have) };
 }
 
-// Clear the log-derived tables and skip everything currently in the log. Notes stay unless includeNotes. Always backs up first.
+// Clear the log-derived tables and skip everything currently in the log. Notes, todos and memories stay unless includeNotes. Always backs up first.
 export function resetDb(db, { includeNotes = false, file = logPath() } = {}) {
   const backup = backupDb(db);
-  const cleared = existingTables(db).filter((t) => LOG_TABLES.includes(t) || (includeNotes && t === "note"));
+  const cleared = existingTables(db).filter((t) => LOG_TABLES.includes(t) || (includeNotes && USER_TABLES.includes(t)));
   // Offset = end of the last complete line, as ingest computes it; a partial tail is read once finished.
   let offset = 0;
   if (existsSync(file)) {

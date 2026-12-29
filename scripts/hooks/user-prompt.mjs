@@ -4,7 +4,8 @@
 // after long sessions or context compaction.
 // Opt out per prompt by starting it with "/solo", "solo:" or "no crew:".
 // Set AGENTS_CREW_MODE=off to disable entirely.
-// Also nudges (silently) to save notes when the context grows large; see scripts/lib/notes.mjs.
+// Also nudges (silently) to save notes, todos and memories when the context grows large, and adds the
+// matching memories and notes; see scripts/lib/notes.mjs.
 
 import { crewMode, loadConfig, readStdin, emit } from "./lib.mjs";
 import { ensureServer, touchLease } from "../dashboard/lifecycle.mjs";
@@ -25,7 +26,7 @@ const tooShort = prompt.length < 12 || (prompt.endsWith("?") && prompt.length < 
 const crewOn = crewMode() !== "off";
 const nag = crewOn && !optedOut && !tooShort && !prompt.startsWith("/");
 
-// Context notes (silent, additionalContext only): relevant notes for this prompt and a maintenance nudge.
+// Context notes (silent, additionalContext only): matching memories, relevant notes and a maintenance nudge.
 // Lazy import, and only when a notes DB exists. AGENTS_CREW_NOTES=off disables it.
 let noteText = "";
 if (crewOn && !optedOut && !prompt.startsWith("/") && prompt.length >= 12 && String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {

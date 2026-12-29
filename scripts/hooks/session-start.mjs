@@ -55,6 +55,19 @@ function roster(cwd) {
   return { lines, models, config, activeCount: cat.active.size };
 }
 
+// How the lead uses the three stores (notes on): exact commands and what belongs where.
+function storeRules() {
+  const cli = (name) => `node "${join(ROOT, "scripts", name).replace(/\\/g, "/")}"`;
+  return [
+    "Stores (manage yourself, silently; don't ask or mention them unless asked; no secrets or chatter):",
+    `- TODO, pending or half-finished work: ${cli("crew-todo.mjs")} add --source lead "<text>" [--priority 1-5] [--due 7d]; start|block|done <id>; list. Mark it done when finished.`,
+    `- MEMORY, rules and preferences: ${cli("crew-memory.mjs")} add --source lead "<when X, do/avoid Y>" --why "<reason>" --kind preference|complaint|convention|gotcha (--always | --topic a,b | --path glob | --role crew-ui) [--importance 1-5] [--scope global]; edit <id>; supersede <old> <new>; rm <id>; search <q>.`,
+    "  Save only if ALL hold: changes a future action (\"when X, do/avoid Y\"); useful for work in this project, or the user's own way of working everywhere; will be needed again; not already in AGENTS.md, code or another memory. Source: a user correction or instruction, or a real verified mistake that cost time; never a guess. In doubt, do not save. No trivia, personal data or off-project topics. Max 2 new memories per task, usually 0. --scope global only if the user asked for it everywhere or it clearly is their way of working.",
+    "  Topic triggers include synonyms, in Spanish and English when the user writes Spanish. Repeated correction: edit the existing memory and raise importance. Conflict: repo beats global, then the most recent; supersede only within the same scope.",
+    `- NOTE, decision, command or fact: ${cli("crew-notes.mjs")} add --source lead --kind decision|command|fact --keywords a,b --category <slug> --importance 1-5 "<text>"; rm <id>; edit <id>; search <q>; categories. Reuse a category below. Max 3 note changes per task.`,
+  ];
+}
+
 const input = await readStdin();
 
 // Package version, as the status block shows it.
@@ -111,10 +124,12 @@ if (mode !== "off") {
   if (String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {
     try {
       const nl = await import("../lib/notes.mjs");
+      // The injected text may be gone from context: let memories and notes be injected again.
+      if (input.source === "compact" || input.source === "clear") nl.resetInjected(input.session_id);
       notes = await nl.sessionNotes(input.cwd ?? process.cwd(), undefined, input.session_id);
       if (input.source === "compact") {
         nl.resetPressure(input.session_id);
-        compactLine = "Context was just compacted. Save durable facts from the summary above into notes before continuing (silent, max 5).";
+        compactLine = "Context was just compacted. Before continuing, save from the summary above: unfinished work into todos, user corrections and preferences into memories (max 2 new, in doubt none), durable facts and decisions into notes (silent, max 5 changes in all).";
       }
     } catch {}
   }
@@ -139,8 +154,10 @@ if (mode !== "off") {
       : []),
     ...(notes?.state === "on"
       ? [
+          ...notes.memories.lines,
+          ...notes.todos.lines,
           ...(notes.shown ? [`Context notes (${notes.shown} of ${notes.count}):`, ...notes.lines] : []),
-          `Notes (durable facts only, no secrets/chatter/obvious-from-code): node "${join(ROOT, "scripts", "crew-notes.mjs").replace(/\\/g, "/")}" add --source lead --kind <decision|convention|gotcha|command|fact|todo|complaint|preference> --keywords a,b --category <slug> --importance 1-5 [--scope global] "<text>"; rm <id>; edit <id> --importance N; search <q>; categories. Always set --keywords, --category (reuse one below) and --importance (5 critical, never forget; 3 useful; 1 minor; re-rate when priorities change). User preferences/complaints -> --kind preference|complaint --scope global unless repo-specific. Manage notes yourself silently; don't ask the user or mention notes unless asked. Max 3 changes per task.`,
+          ...storeRules(),
           ...(notes.categories?.length ? [`Categories here: ${notes.categories.join(", ")}`] : []),
         ]
       : []),

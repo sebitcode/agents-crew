@@ -202,6 +202,62 @@ details.msg>summary .name{color:var(--fg);font-family:var(--mono)}
 #a-form-err{color:var(--blocked);margin:0 0 8px}
 #a-form-err:empty{margin:0}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* Project tab: todos and rules. Same tokens; every class starts with p- to leave the other tabs alone. */
+.p-root{container-type:inline-size}
+.p-root .sub{font-size:12px}
+.p-root button,.p-root select,.p-root summary{scroll-margin-bottom:96px}
+.p-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:12px}
+.p-bar label{max-width:100%}
+.p-bar select{max-width:min(100%,260px);min-width:0}
+.p-bar input[type=search]{font:inherit;color:var(--fg);background:var(--raised);border:1px solid var(--line-control);border-radius:var(--r-sm);min-height:36px;padding:4px 12px;width:min(100%,260px)}
+.p-bar input::placeholder{color:var(--muted);opacity:1}
+.p-note{margin:0 0 12px}
+.p-two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--gap);align-items:start}
+.p-seg{display:none}
+.p-tog button{color:var(--muted)}
+.p-tog button[aria-pressed=true]{color:var(--fg);border-color:var(--accent);font-weight:600;box-shadow:inset 0 -2px var(--accent)}
+.p-head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between}
+.p-h{font-size:15px;margin:0;color:var(--fg);text-transform:none;letter-spacing:-.011em}
+.p-h:focus{outline:none}
+.p-h:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.p-group{margin-top:18px}
+.p-group-head{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;border-bottom:1px solid var(--line);padding-bottom:6px}
+.p-group h3{font-size:13px;margin:0;font-weight:600;color:var(--muted)}
+.p-list{list-style:none;margin:0;padding:0}
+.p-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 10px;padding:10px 0;border-bottom:1px solid var(--line);align-items:start}
+.p-item.p-rule{grid-template-columns:minmax(0,1fr) auto}
+.p-root button.p-tick{width:28px;height:28px;min-height:28px;padding:0;border-radius:50%;color:var(--done);display:grid;place-items:center}
+.p-tick svg{width:14px;height:14px;opacity:0}
+.p-tick:hover svg,.p-tick:focus-visible svg{opacity:.4}
+.p-tick.on svg{opacity:1}
+.p-root button[aria-disabled=true]{opacity:.6;cursor:progress}
+.p-root button.p-open{display:block;width:100%;background:none;border:0;padding:3px 0;min-height:28px;text-align:left;overflow-wrap:anywhere;white-space:pre-wrap}
+.p-root button.p-open:hover{color:var(--accent)}
+.p-clip{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.p-root button.p-sm{min-height:32px;padding:2px 10px;font-size:12px}
+.p-trigs{display:flex;flex-wrap:wrap;gap:4px 6px;margin-top:2px}
+.p-trig{font:12px/1.6 var(--mono);background:var(--raised);border-radius:4px;padding:0 6px;overflow-wrap:anywhere;max-width:100%}
+.p-more{grid-column:1/-1;background:var(--raised);border-radius:var(--r-sm);padding:10px 12px;display:grid;gap:8px}
+.p-more p{margin:0;overflow-wrap:anywhere}
+.p-status{display:flex;flex-wrap:wrap;gap:6px}
+.p-status button{background:var(--panel)}
+.p-badge{white-space:normal}
+.p-done summary{min-height:28px;padding:2px 0}
+.p-toast{position:sticky;bottom:12px;margin:12px 0 0;border:1px solid var(--line-control);border-radius:var(--r);background:var(--raised);padding:10px 14px;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between}
+.p-toast[hidden]{display:none}
+.p-toast.p-failed{border-color:var(--blocked)}
+.p-toast>span:first-child{min-width:0;flex:1 1 200px;overflow-wrap:anywhere}
+.p-toast-actions{display:flex;gap:8px}
+.p-sk{height:14px;border-radius:4px;background:var(--line-control);opacity:.35;margin:0 0 14px;animation:p-pulse 1.4s ease-in-out infinite alternate}
+@keyframes p-pulse{to{opacity:.15}}
+@media (max-width:480px){.tabs [role=tab]{padding:4px 7px}}
+@container (max-width:760px){
+  .p-two{grid-template-columns:minmax(0,1fr)}
+  .p-seg{display:flex;gap:8px;margin-bottom:12px}
+  .p-seg button{flex:1}
+  .p-two[data-side=todos]>.p-rules,.p-two[data-side=rules]>.p-todos{display:none}
+}
+@media (pointer:coarse){.p-root button.p-sm,.p-root button.p-open,.p-bar input[type=search]{min-height:44px}.p-root button.p-tick{width:44px;height:44px;min-height:44px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
 </style>
 </head>
@@ -223,6 +279,7 @@ details.msg>summary .name{color:var(--fg);font-family:var(--mono)}
 
   <div class="tabs" role="tablist" aria-label="Dashboard views">
     <button type="button" role="tab" id="tab-overview" aria-selected="true" aria-controls="view-overview" tabindex="0">Overview</button>
+    <button type="button" role="tab" id="tab-project" aria-selected="false" aria-controls="view-project" tabindex="-1">Project</button>
     <button type="button" role="tab" id="tab-data" aria-selected="false" aria-controls="view-data" tabindex="-1">Data</button>
     <button type="button" role="tab" id="tab-sessions" aria-selected="false" aria-controls="view-sessions" tabindex="-1">Sessions</button>
     <button type="button" role="tab" id="tab-agents" aria-selected="false" aria-controls="view-agents" tabindex="-1">Agents</button>
@@ -295,6 +352,57 @@ details.msg>summary .name{color:var(--fg);font-family:var(--mono)}
       <div id="detail-body" aria-live="polite"></div>
     </section>
   </div>
+  </div>
+
+  <div id="view-project" class="p-root" role="tabpanel" aria-labelledby="tab-project" hidden>
+    <div class="p-bar">
+      <label for="p-repo">Repo
+        <select id="p-repo"><option value="">All repos</option></select>
+      </label>
+      <label class="sr" for="p-q">Search todos and rules</label>
+      <input type="search" id="p-q" placeholder="Search everything" maxlength="200" autocomplete="off">
+    </div>
+    <p class="muted p-note" id="p-notoken" hidden>To mark todos done or remove rules, open the dashboard with <code>crew server open</code>.</p>
+    <div class="banner" id="p-banner" hidden>
+      <p style="margin:0 0 10px"><strong id="p-err-title"></strong> <span id="p-err-text"></span></p>
+      <button type="button" class="primary" id="p-retry">Retry</button>
+    </div>
+    <div class="panel" id="p-loading" aria-busy="true" hidden>
+      <p class="muted" style="margin:0 0 14px">Loading…</p>
+      <div class="p-sk" style="width:90%" aria-hidden="true"></div>
+      <div class="p-sk" style="width:70%" aria-hidden="true"></div>
+      <div class="p-sk" style="width:82%" aria-hidden="true"></div>
+      <div class="p-sk" style="width:60%" aria-hidden="true"></div>
+      <div class="p-sk" style="width:76%" aria-hidden="true"></div>
+    </div>
+    <div id="p-content" hidden>
+      <div class="p-seg p-tog" role="group" aria-label="Visible list">
+        <button type="button" id="p-seg-todos" aria-pressed="true">Todos</button>
+        <button type="button" id="p-seg-rules" aria-pressed="false">Rules</button>
+      </div>
+      <div class="p-two" id="p-two" data-side="todos">
+        <section class="panel p-todos" aria-labelledby="p-h-todos">
+          <h2 class="p-h" id="p-h-todos" tabindex="-1">Todos</h2>
+          <div id="p-todos"></div>
+        </section>
+        <section class="panel p-rules" aria-labelledby="p-h-rules">
+          <div class="p-head">
+            <h2 class="p-h" id="p-h-rules" tabindex="-1">Rules agents follow</h2>
+            <span class="p-tog"><button type="button" class="p-sm" id="p-unused" aria-pressed="false">Not used recently (0)</button></span>
+          </div>
+          <div id="p-rules"></div>
+        </section>
+      </div>
+    </div>
+    <div class="p-toast" id="p-toast" hidden>
+      <span id="p-toast-text"></span>
+      <span class="p-toast-actions">
+        <button type="button" class="p-sm" id="p-undo">Undo</button>
+        <button type="button" class="p-sm" id="p-close">Close</button>
+      </span>
+    </div>
+    <div class="sr" id="p-live" role="status"></div>
+    <div class="sr" id="p-alert" role="alert"></div>
   </div>
 
   <div id="view-data" role="tabpanel" aria-labelledby="tab-data" hidden>

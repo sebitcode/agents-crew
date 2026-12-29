@@ -3,6 +3,7 @@
 // For crew roles only, tells the subagent which optional companion tools
 // (CodeGraph, Caveman) are present and how to use them. Detection only:
 // it never installs or initialises anything.
+// Also adds the memories with a trigger for that role (scripts/lib/memories.mjs; AGENTS_CREW_NOTES=off).
 // Optional: the crew works without it.
 // Set AGENTS_CREW_MODE=off to disable.
 
@@ -21,7 +22,16 @@ try {
   }
   if (role && crewMode() !== "off") {
     const lines = toolkitLines(toolkit(input.cwd ?? process.cwd()), "crew");
-    if (lines.length) emit("SubagentStart", ["Toolkit:", ...lines].join("\n"));
+    const out = lines.length ? ["Toolkit:", ...lines] : [];
+    if (String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {
+      try {
+        const { subagentMemories } = await import("../lib/memories.mjs");
+        out.push(...(await subagentMemories(input.cwd ?? process.cwd(), role)));
+      } catch {
+        // Optional.
+      }
+    }
+    if (out.length) emit("SubagentStart", out.join("\n"));
   }
 } catch {
   // Printing nothing is a valid success.

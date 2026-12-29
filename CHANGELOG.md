@@ -6,6 +6,42 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Role `crew-designer` and command `/agents-crew:crew-design`: UI variants in one HTML mockup
+  to compare before any app code changes. The orchestrator skill has the full flow.
+- Todos: pending or half-finished work in their own table (`todo`). `scripts/crew-todo.mjs`
+  (add, done, start, block, reopen, edit, rm, search, list), `/agents-crew:crew-todo`,
+  `crew todo`, and the `crew:todo` pnpm script. Unfinished todos are never deleted;
+  finished ones are deleted after 30 days. Up to 5 are shown at session start.
+- Memories: rules that prevent mistakes and record how you work, in their own table
+  (`memory`). `scripts/crew-memory.mjs` (add, edit, supersede, retire, restore,
+  rm, search, list),
+  `/agents-crew:crew-memory`, `crew memory`, and the `crew:memory` pnpm script.
+  Kinds: `preference`, `complaint`, `convention`, `gotcha`. A memory needs `--why`, `--kind`
+  and a trigger. Triggers: `--always`, `--topic`, `--path`, `--role`. A memory is shown only
+  when a trigger matches; importance does not decide relevance.
+- Limits per event: session start 5 memories, 5 todos and 4 notes; each prompt 3 memories and
+  notes together; subagent start 5 memories. Importance 5 memories may exceed the limit, up to 8.
+- `crew db reset --include-notes` also clears todos and memories.
+- Database schema v6. Old todo and memory note kinds move to their new tables on first use,
+  in one transaction. If rows move, a backup is written as `crew.db.v5.bak` next to `crew.db`.
+
+- Dashboard: Project tab with todos by urgency and the rules agents follow, grouped by when they
+  apply. Mark a todo done, change its status, or remove a rule, each with undo. Removing a rule
+  retires it; it is not deleted.
+
+### Changed
+- Note kinds are now fixed to `decision`, `command` and `fact` (default `fact`).
+  `crew-notes.mjs add` with an old kind still works and stores the item in its new table.
+- `AGENTS_CREW_NOTES=off` turns off injection for notes, todos and memories.
+- The `crew-note` command and the orchestrator skill cover the three stores.
+- `crew-reviewer` reproduces blockers and says how each finding was verified. `crew-docs` has a
+  shell to run validators and safe examples. `crew-tester` shows regression tests failing
+  before the fix. `crew-ui` and `crew-ui-reviewer` ask for screenshots. `crew-builder` and
+  `crew-architect` cover old data and rollback. `crew-debugger` returns ranked hypotheses when
+  it cannot reproduce. `crew-security` separates new from pre-existing issues. `crew-idiotic`
+  lists at most 15 complaints.
+
 ## [0.3.0] - 2026-12-19
 
 ### Added

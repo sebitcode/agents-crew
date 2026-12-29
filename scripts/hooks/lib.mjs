@@ -576,7 +576,7 @@ export function statusSummary({ version, roles, mode, t, ui, config, notes, back
     if (t.blocksBin) enable.push(`${BLOCKS_PATH_HINT} (caveman-blocks)`);
   } else enable.push("install caveman-blocks (see caveman docs)");
   if (t.crewBin) enable.push(`add ${crewBinDir()} to PATH, then restart the terminal (crew CLI)`);
-  if (notes?.state === "on") repo.push(`[on] notes ${notes.count}`);
+  if (notes?.state === "on") repo.push(`[on] notes ${notes.count}, todos ${notes.todos?.count ?? 0}, memories ${notes.memories?.count ?? 0}`);
   else if (notes?.state === "unsupported") repo.push("[--] notes (Node 22.13+ needed)");
   if (!t.caveman) enable.push("install caveman (see its docs)");
   if (!logOn) enable.push("AGENTS_CREW_LOG=on (crew log)");

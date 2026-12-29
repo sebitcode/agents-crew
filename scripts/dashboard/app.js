@@ -378,6 +378,7 @@
 
   // Never drops a request: a call while busy sets pending, re-run once afterwards.
   function refresh() {
+    if (state.tab === "project") return pjLoad();
     if (state.tab === "data") return loadData();
     if (state.tab === "sessions") return loadSessions();
     if (state.running) { state.pending = true; return Promise.resolve(); }
@@ -394,7 +395,7 @@
 
   function setAuto(on) {
     if (state.timer) { clearInterval(state.timer); state.timer = null; }
-    if (on) state.timer = setInterval(function () { if (!document.hidden && state.tab === "overview") refresh(); }, 15000);
+    if (on) state.timer = setInterval(function () { if (!document.hidden && (state.tab === "overview" || state.tab === "project")) refresh(); }, 15000);
   }
 
   // ---- Data tab: read-only browser over the raw SQLite tables ----
@@ -1036,8 +1037,437 @@
     $("a-plugin-body").hidden = !open;
   });
 
+  // ---- Project tab: todos and memories (the rules agents follow). All of it is user text: textContent only.
+  var PJ_STATUS = { open: "Open", doing: "In progress", blocked: "Blocked", done: "Done" };
+  var PJ_KIND = { preference: "Preference", complaint: "Complaint", convention: "Convention", gotcha: "Gotcha" };
+  var PJ_RANK = { doing: 0, open: 1, blocked: 2, done: 3 };
+  // A memory with several triggers is listed once, under the first of these that it has.
+  var PJ_GROUPS = [["always", "Always", "when a session opens"], ["path", "With certain files", "when the prompt names them"],
+    ["topic", "On certain topics", "when the prompt mentions them"], ["role", "For certain roles", "when they are dispatched"]];
+  var PJ_DAY = 86400000, PJ_IDLE_DAYS = 60, PJ_NEW_DAYS = 14;
+  // pending: writes in flight, by "T<id>" / "M<id>". epoch: bumped when a write starts and ends.
+  var pj = { data: null, repo: "", q: "", unused: false, open: null, doneOpen: false, side: "todos",
+    seq: 0, epoch: 0, pending: {}, sig: "", toast: null, error: null, sayTimer: null };
+
+  function pjTime(v) { var t = Date.parse(v || ""); return isFinite(t) ? t : null; }
+  // A plain date is stored as midnight UTC and keeps its day; a real time is shown in local time.
+  function pjDay(v) {
+    var t = pjTime(v);
+    if (t === null) return "";
+    var o = { day: "numeric", month: "short" };
+    if (t % PJ_DAY === 0) o.timeZone = "UTC";
+    if (Math.abs(t - Date.now()) > 180 * PJ_DAY) o.year = "numeric";
+    return new Date(t).toLocaleDateString([], o);
+  }
+  // Same rule as the server: a date without a time is late from the next day.
+  function pjLate(t) {
+    var due = pjTime(t.due);
+    if (due === null || t.status === "done") return false;
+    return Date.now() >= (due % PJ_DAY === 0 ? due + PJ_DAY : due);
+  }
+  // Never used, or last used more than 60 days ago. A memory under 14 days old has had no chance yet.
+  function pjIdle(m) {
+    var now = Date.now(), created = pjTime(m.created), last = pjTime(m.last_used);
+    if (created !== null && now - created < PJ_NEW_DAYS * PJ_DAY) return false;
+    return last === null || now - last > PJ_IDLE_DAYS * PJ_DAY;
+  }
+  function pjPlain(s) { return String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""); }
+  function pjMatch(text) { return !pj.q || pjPlain(text).indexOf(pjPlain(pj.q)) !== -1; }
+  function pjTrigger(t) { return t.type === "always" ? "always" : ({ path: "file", topic: "topic", role: "role" }[t.type] || t.type) + ": " + t.value; }
+  function pjKeywords(v) { return (Array.isArray(v) ? v : String(v || "").split(",")).filter(Boolean).join(", "); }
+  function pjWhere(x) { return x.scope === "global" ? "global" : repoName(x.repo, baseCounts(pj.data.repos)); }
+  function pjById(list, id) { for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i]; return null; }
+
+  // Text with `commands`: the parts between backticks become <code>.
+  function pjRich(node, text) {
+    clear(node);
+    String(text).split("`").forEach(function (part, i) {
+      if (part) node.appendChild(i % 2 ? el("code", { text: part }) : document.createTextNode(part));
+    });
+    return node;
+  }
+  function pjSay(text, urgent) {
+    var box = $(urgent ? "p-alert" : "p-live");
+    box.textContent = "";
+    setTimeout(function () { box.textContent = text.replace(/`/g, ""); }, 30);
+  }
+
+  // Todos and memories as they should look now, with the writes still in flight applied.
+  function pjTodoRows() {
+    return pj.data.todos.map(function (t) {
+      var p = pj.pending["T" + t.id];
+      if (!p) return t;
+      var c = {};
+      for (var k in t) c[k] = t[k];
+      c.status = p.status;
+      c.done_at = p.status === "done" ? new Date().toISOString() : null;
+      c.overdue = pjLate(c);
+      return c;
+    });
+  }
+  function pjMemoryRows() {
+    return pj.data.memories.filter(function (m) { var p = pj.pending["M" + m.id]; return !(p && p.retired); });
+  }
+  function pjTodoOrder(a, b) {
+    var x = pjTime(a.due), y = pjTime(b.due);
+    return ((PJ_RANK[a.status] === undefined ? 1 : PJ_RANK[a.status]) - (PJ_RANK[b.status] === undefined ? 1 : PJ_RANK[b.status])) ||
+      (x === y ? 0 : x === null ? 1 : y === null ? -1 : x - y) || b.priority - a.priority || b.id - a.id;
+  }
+
+  // ---- Project: focus ----
+  function pjFind(key) {
+    var list = $("p-content").querySelectorAll("[data-k]");
+    for (var i = 0; i < list.length; i++) if (list[i].getAttribute("data-k") === key) return list[i];
+    return null;
+  }
+  // Focuses the control with this key; when it is not on screen, the heading of its list.
+  function pjFocus(key) {
+    if (!key) return;
+    var n = pjFind(key);
+    if (n && n.getClientRects().length && !n.closest("details:not([open]) > ul")) { n.focus(); return; }
+    var head = $(/^(rm-|o-M|h-rules)/.test(key) ? "p-h-rules" : "p-h-todos");
+    if (head.getClientRects().length) head.focus(); else $("p-q").focus();
+  }
+  // The control to focus when the item holding `key` leaves its list: the next one, else the previous.
+  function pjNeighbor(key) {
+    var node = pjFind(key), fallback = /^rm-/.test(key) ? "h-rules" : "h-todos";
+    if (!node) return fallback;
+    var same = node.closest("[data-sec]").querySelectorAll('[data-k^="' + key.replace(/\d+$/, "") + '"]');
+    var i = Array.prototype.indexOf.call(same, node), next = same[i + 1] || same[i - 1];
+    return next ? next.getAttribute("data-k") : fallback;
+  }
+
+  // ---- Project: rendering ----
+  function pjOpenButton(key, text) {
+    var open = pj.open === key;
+    var b = el("button", { type: "button", class: "p-open", "data-k": "o-" + key, "aria-expanded": open ? "true" : "false" },
+      el("span", { class: open ? "" : "p-clip", text: text }));
+    b.addEventListener("click", function () { pj.open = open ? null : key; pjRender(); });
+    return b;
+  }
+  function pjTick(t) {
+    var done = t.status === "done";
+    var icon = svg("svg", { viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": "2.5", "aria-hidden": "true" });
+    icon.appendChild(svg("path", { d: "M3 8.5l3.2 3.2L13 4.8" }));
+    var b = el("button", { type: "button", class: done ? "p-tick on" : "p-tick", "data-k": "tick-" + t.id,
+      "aria-label": (done ? "Reopen" : "Mark done") + " T" + t.id + ": " + t.text });
+    if (pj.pending["T" + t.id]) b.setAttribute("aria-disabled", "true");
+    b.appendChild(icon);
+    b.addEventListener("click", function () { pjSetStatus(t.id, t.status, done ? "open" : "done", false); });
+    return b;
+  }
+  function pjTodoItem(t) {
+    var key = "T" + t.id, sub = [];
+    if (t.status === "done" && t.done_at) sub.push("Done " + pjDay(t.done_at));
+    else if (t.due) sub.push("Due " + pjDay(t.due));
+    sub.push("priority " + t.priority, pjWhere(t));
+    var badge = t.overdue && (t.status === "doing" || t.status === "blocked")
+      ? el("span", { class: "badge p-badge " + (t.status === "doing" ? "running" : "blocked"), text: PJ_STATUS[t.status] }) : el("span");
+    var li = el("li", { class: "p-item" }, pjTick(t),
+      el("div", null, pjOpenButton(key, t.text), el("span", { class: "sub", text: sub.join(" \u00B7 ") })), badge);
+    if (pj.open === key) {
+      // Buttons, not a select: on Windows the arrow keys on a closed select would save every status passed over.
+      var set = el("div", { class: "p-status p-tog", role: "group", "aria-label": "Status of " + key });
+      Object.keys(PJ_STATUS).forEach(function (s) {
+        var b = el("button", { type: "button", class: "p-sm", "data-k": "st-" + s + "-" + t.id, "aria-pressed": s === t.status ? "true" : "false", text: PJ_STATUS[s] });
+        if (pj.pending[key]) b.setAttribute("aria-disabled", "true");
+        b.addEventListener("click", function () { pjSetStatus(t.id, t.status, s, false); });
+        set.appendChild(b);
+      });
+      var dates = [];
+      [["Created", t.created], ["updated", t.updated], ["due", t.due], ["done", t.done_at]].forEach(function (d) {
+        if (d[1]) dates.push(d[0] + " " + pjDay(d[1]));
+      });
+      var words = pjKeywords(t.keywords);
+      li.appendChild(el("div", { class: "p-more" },
+        set,
+        el("span", { class: "sub", text: key + (words ? " \u00B7 keywords: " + words : "") }),
+        el("span", { class: "sub", text: dates.join(" \u00B7 ") })));
+    }
+    return li;
+  }
+  function pjRuleItem(m) {
+    var key = "M" + m.id;
+    var uses = m.hits ? fmtNum(m.hits) + (m.hits === 1 ? " use" : " uses") + (m.last_used ? ", last " + pjDay(m.last_used) : "") : "never used";
+    var chips = el("div", { class: "p-trigs" });
+    (m.triggers || []).forEach(function (t) { chips.appendChild(el("span", { class: "p-trig", text: pjTrigger(t) })); });
+    var rm = el("button", { type: "button", class: "danger p-sm", "data-k": "rm-" + m.id, "aria-label": "Remove " + key + ": " + m.rule, text: "Remove" });
+    if (pj.pending[key]) rm.setAttribute("aria-disabled", "true");
+    rm.addEventListener("click", function () { pjRetire(m); });
+    var li = el("li", { class: "p-item p-rule" },
+      el("div", null, pjOpenButton(key, m.rule),
+        el("span", { class: "sub", text: (PJ_KIND[m.kind] || m.kind) + " \u00B7 importance " + m.importance + " \u00B7 " + uses }), chips),
+      rm);
+    if (pj.open === key) {
+      li.appendChild(el("div", { class: "p-more" },
+        el("p", null, el("span", { class: "muted", text: "Why: " }), el("span", { text: m.why || "No reason recorded." })),
+        el("span", { class: "sub", text: key + " \u00B7 " + pjWhere(m) + (m.created ? " \u00B7 created " + pjDay(m.created) : "") })));
+    }
+    return li;
+  }
+  function pjList(items, fn) {
+    var ul = el("ul", { class: "p-list" });
+    items.forEach(function (x) { ul.appendChild(fn(x)); });
+    return ul;
+  }
+  function pjGroup(box, title, hint, items, fn) {
+    if (!items.length) return;
+    box.appendChild(el("div", { class: "p-group" },
+      el("div", { class: "p-group-head" }, el("h3", { text: title + " (" + items.length + ")" }), hint ? el("span", { class: "sub", text: hint }) : null),
+      pjList(items, fn)));
+  }
+  function pjEmpty(box, text, hint) {
+    var state = el("div", { class: "state" }, el("p", { text: text }));
+    if (hint) state.appendChild(pjRich(el("p"), hint));
+    box.appendChild(state);
+  }
+
+  function pjRenderLists() {
+    var todos = pjTodoRows().filter(function (t) { return pjMatch("T" + t.id + " " + t.text + " " + pjKeywords(t.keywords)); }).sort(pjTodoOrder);
+    var open = todos.filter(function (t) { return t.status !== "done"; });
+    var done = todos.filter(function (t) { return t.status === "done"; })
+      .sort(function (a, b) { return String(b.done_at || "").localeCompare(String(a.done_at || "")) || b.id - a.id; });
+    var onTime = function (s) { return open.filter(function (t) { return !t.overdue && (t.status === s || (s === "open" && PJ_RANK[t.status] === undefined)); }); };
+
+    var box = $("p-todos"); clear(box);
+    var un = el("div", { "data-sec": "un" });
+    pjGroup(un, "Overdue", "", open.filter(function (t) { return t.overdue; }), pjTodoItem);
+    pjGroup(un, "In progress", "", onTime("doing"), pjTodoItem);
+    pjGroup(un, "Open", "", onTime("open"), pjTodoItem);
+    pjGroup(un, "Blocked", "", onTime("blocked"), pjTodoItem);
+    box.appendChild(un);
+    if (!open.length) {
+      if (pj.q) pjEmpty(box, done.length ? "No unfinished todo matches the search." : "No todo matches the search.");
+      else pjEmpty(box, "Nothing pending.", 'Add one with `crew todo add "..."`');
+    }
+    if (done.length) {
+      var summary = el("summary", { "data-k": "det-done", text: "Done (" + done.length + "), removed after 30 days" });
+      var details = el("details", { class: "p-done", "data-sec": "done" }, summary, pjList(done, pjTodoItem));
+      details.open = pj.doneOpen;
+      details.addEventListener("toggle", function () { if (details.isConnected) pj.doneOpen = details.open; });
+      box.appendChild(details);
+    }
+
+    var rules = pjMemoryRows().filter(function (m) {
+      return pjMatch("M" + m.id + " " + m.rule + " " + m.why + " " + (PJ_KIND[m.kind] || m.kind) + " " + pjKeywords(m.keywords) + " " + (m.triggers || []).map(pjTrigger).join(" "));
+    });
+    var idle = rules.filter(pjIdle);
+    var shown = (pj.unused ? idle : rules).slice().sort(function (a, b) { return b.importance - a.importance || b.hits - a.hits || b.id - a.id; });
+    var group = function (m) {
+      for (var i = 0; i < PJ_GROUPS.length; i++) {
+        if ((m.triggers || []).some(function (t) { return t.type === PJ_GROUPS[i][0]; })) return PJ_GROUPS[i][0];
+      }
+      return "other";
+    };
+    box = $("p-rules"); clear(box);
+    var sec = el("div", { "data-sec": "rules" });
+    PJ_GROUPS.concat([["other", "Without a trigger", ""]]).forEach(function (g) {
+      pjGroup(sec, g[1], g[2], shown.filter(function (m) { return group(m) === g[0]; }), pjRuleItem);
+    });
+    box.appendChild(sec);
+    if (!shown.length) {
+      if (pj.q) pjEmpty(box, "No rule matches the search.");
+      else if (pj.unused) pjEmpty(box, "Every rule has been used recently, or is new.");
+      else pjEmpty(box, "Agents follow no saved rule.", 'Save one with `crew memory add "..." --why "..." --kind convention --topic ...`');
+    }
+
+    $("p-unused").textContent = "Not used recently (" + idle.length + ")";
+    $("p-unused").setAttribute("aria-pressed", pj.unused ? "true" : "false");
+    $("p-seg-todos").textContent = "Todos (" + open.length + ")";
+    $("p-seg-rules").textContent = "Rules (" + rules.length + ")";
+    ["todos", "rules"].forEach(function (s) { $("p-seg-" + s).setAttribute("aria-pressed", pj.side === s ? "true" : "false"); });
+    $("p-two").setAttribute("data-side", pj.side);
+    return { todos: todos.length, rules: shown.length };
+  }
+
+  function pjRenderRepos() {
+    var sel = $("p-repo"), repos = pj.data ? pj.data.repos.slice() : [];
+    if (pj.repo && repos.indexOf(pj.repo) === -1) repos.push(pj.repo);
+    var sig = JSON.stringify(repos);
+    if (!pj.data || sel.getAttribute("data-sig") === sig) return;
+    sel.setAttribute("data-sig", sig);
+    clear(sel);
+    sel.appendChild(el("option", { value: "", text: "All repos" }));
+    var names = baseCounts(repos);
+    repos.forEach(function (r) { sel.appendChild(el("option", { value: r, text: repoName(r, names), title: r })); });
+    sel.value = pj.repo;
+  }
+  function pjRenderError() {
+    var e = pj.error, box = $("p-banner");
+    if (!e) {
+      var had = box.contains(document.activeElement);
+      box.hidden = true;
+      $("p-err-title").textContent = ""; $("p-err-text").textContent = "";
+      if (had) pjFocus("h-todos");
+      return;
+    }
+    var title = pj.data ? "Could not refresh the project." : "Could not load the project.";
+    var text = e.message;
+    if (e.status === 503) {
+      title = "The crew database is not available.";
+      text = "The server has not opened it yet. Retry in a few seconds; if it keeps failing, run `crew server restart`.";
+    } else if (e.status === 404) text = "This dashboard server is older than this page. Run `crew server restart`.";
+    else if (!e.status) text = "The dashboard server did not answer. Check it with `crew server status`.";
+    if (pj.data) text += " The lists below may be out of date.";
+    box.hidden = false;
+    // Only touch the text when it changes, so a failing auto-refresh does not repeat itself.
+    if ($("p-err-title").textContent !== title || $("p-err-text").getAttribute("data-raw") !== text) {
+      $("p-err-title").textContent = title;
+      pjRich($("p-err-text"), text).setAttribute("data-raw", text);
+      pjSay(title + " " + text, true);
+    }
+  }
+  function pjRenderToast() {
+    var t = pj.toast, box = $("p-toast");
+    box.hidden = !t;
+    box.className = t && t.failed ? "p-toast p-failed" : "p-toast";
+    pjRich($("p-toast-text"), t ? t.text : "");
+    $("p-undo").hidden = !(t && t.undo);
+  }
+  // Redraws the tab. Focus stays on the same control, or goes to `focusKey`.
+  function pjRender(focusKey) {
+    var act = document.activeElement;
+    var key = focusKey || (act && $("p-content").contains(act) ? act.getAttribute("data-k") : null);
+    $("p-notoken").hidden = !!agToken();
+    pjRenderRepos();
+    pjRenderError();
+    $("p-loading").hidden = !(!pj.data && !pj.error);
+    $("p-content").hidden = !pj.data;
+    var counts = pj.data ? pjRenderLists() : null;
+    pjRenderToast();
+    if (key && pj.data) pjFocus(key);
+    return counts;
+  }
+
+  // ---- Project: loading and writing ----
+  function pjLoad() {
+    var seq = ++pj.seq, epoch = pj.epoch, repo = pj.repo;
+    if (!pj.data) pjRender();
+    return agApi("GET", "/api/project" + (repo ? "?repo=" + encodeURIComponent(repo) : "")).then(function (d) {
+      if (seq !== pj.seq) return;
+      // A write started or ended while this request ran: the answer may be older than it.
+      if (epoch !== pj.epoch) return pjLoad();
+      var next = { repos: (d && d.repos) || [], todos: (d && d.todos) || [], memories: (d && d.memories) || [] };
+      var sig = JSON.stringify(next), same = sig === pj.sig && !pj.error;
+      pj.data = next; pj.sig = sig; pj.error = null;
+      $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+      if (same) return;
+      pjRender();
+    }).catch(function (e) {
+      if (seq !== pj.seq) return;
+      pj.error = e || new Error("Unknown error");
+      pjRender();
+    });
+  }
+  function pjWriteError(e) {
+    if (e && e.status === 403) return "The dashboard token was rejected. Reopen the dashboard with `crew server open`.";
+    if (!e || !e.status) return "The dashboard server did not answer.";
+    return e.message;
+  }
+  // Starts a write: the change shows at once; a failure puts the item back and says why.
+  function pjWrite(o) {
+    var had = $("p-toast").contains(document.activeElement);
+    pj.pending[o.key] = o.pending;
+    pj.epoch++;
+    pj.toast = null;
+    if (o.before) o.before();
+    var target = o.focus || (had ? "h-todos" : null);
+    pjRender(target);
+    var moved = document.activeElement && document.activeElement.getAttribute("data-k");
+    o.send().then(function (res) {
+      delete pj.pending[o.key];
+      pj.epoch++; pj.sig = "";
+      o.done(res); // the data is null while another repo loads: the toast still applies
+      pjSay(pj.toast.text);
+      pjRender();
+    }, function (e) {
+      delete pj.pending[o.key];
+      pj.epoch++; pj.sig = "";
+      if (o.failed) o.failed();
+      pj.toast = { failed: true, text: o.failText + " " + pjWriteError(e) };
+      pjSay(pj.toast.text, true);
+      // Give the focus back to the item, unless the user has moved on since.
+      var act = document.activeElement, k = act && act.getAttribute("data-k");
+      pjRender(o.origin && (act === document.body || (moved && k === moved)) ? o.origin : null);
+      pjLoad();
+    });
+  }
+  function pjSetStatus(id, from, to, isUndo) {
+    var key = "T" + id;
+    if (pj.pending[key] || from === to) { pjRender(); return; }
+    var leaves = (from === "done") !== (to === "done");
+    var act = document.activeElement, origin = act && act.getAttribute("data-k");
+    pjWrite({
+      key: key, pending: { status: to },
+      // Undo goes to the restored item; a todo that changes list hands the focus to its neighbour.
+      focus: isUndo ? "tick-" + id : leaves ? pjNeighbor("tick-" + id) : null,
+      origin: origin || "tick-" + id,
+      send: function () { return agApi("PUT", "/api/todos/" + id, { status: to }); },
+      done: function (row) {
+        if (pj.data) pj.data.todos = pj.data.todos.map(function (t) { return t.id === id ? row : t; });
+        pj.toast = isUndo ? { text: "Undone. " + key + ": " + PJ_STATUS[to].toLowerCase() }
+          : { text: key + ": " + PJ_STATUS[to].toLowerCase(), undo: function () { pjSetStatus(id, to, from, true); } };
+      },
+      failText: "Could not set " + key + " to " + PJ_STATUS[to].toLowerCase() + "."
+    });
+  }
+  function pjRetire(m) {
+    var key = "M" + m.id;
+    if (pj.pending[key]) return;
+    pjWrite({
+      key: key, pending: { retired: true }, focus: pjNeighbor("rm-" + m.id), origin: "rm-" + m.id,
+      send: function () { return agApi("POST", "/api/memories/" + m.id + "/retire", {}); },
+      done: function () {
+        if (pj.data) pj.data.memories = pj.data.memories.filter(function (x) { return x.id !== m.id; });
+        pj.toast = { text: "Rule " + key + " removed.", undo: function () { pjRestore(m); } };
+      },
+      failText: "Could not remove " + key + "."
+    });
+  }
+  function pjRestore(m) {
+    var key = "M" + m.id;
+    if (pj.pending[key]) return;
+    var here = function () { return !pj.repo || m.scope === "global" || m.repo === pj.repo; };
+    var drop = function () { if (pj.data) pj.data.memories = pj.data.memories.filter(function (x) { return x.id !== m.id; }); };
+    pjWrite({
+      key: key, pending: { restoring: true }, focus: "rm-" + m.id,
+      before: function () { if (pj.data && here() && !pjById(pj.data.memories, m.id)) pj.data.memories.push(m); },
+      send: function () { return agApi("POST", "/api/memories/" + m.id + "/restore", {}); },
+      done: function (row) {
+        drop();
+        if (pj.data && here()) pj.data.memories.push(row);
+        pj.toast = { text: "Undone. Rule " + key + " is back." };
+      },
+      failed: drop,
+      failText: "Could not restore " + key + "."
+    });
+  }
+
+  $("p-repo").addEventListener("change", function () {
+    pj.repo = $("p-repo").value;
+    pj.data = null; pj.sig = ""; pj.open = null; pj.error = null;
+    pjLoad();
+  });
+  $("p-q").addEventListener("input", function () {
+    pj.q = $("p-q").value.trim();
+    var c = pjRender();
+    clearTimeout(pj.sayTimer);
+    if (pj.q && c) pj.sayTimer = setTimeout(function () { pjSay("Matches: " + c.todos + " todos, " + c.rules + " rules."); }, 500);
+  });
+  $("p-unused").addEventListener("click", function () {
+    pj.unused = !pj.unused;
+    var c = pjRender();
+    if (c) pjSay(c.rules + " rules shown.");
+  });
+  ["todos", "rules"].forEach(function (s) {
+    $("p-seg-" + s).addEventListener("click", function () { pj.side = s; pjRender(); });
+  });
+  $("p-retry").addEventListener("click", pjLoad);
+  $("p-undo").addEventListener("click", function () { if (pj.toast && pj.toast.undo) pj.toast.undo(); });
+  $("p-close").addEventListener("click", function () { pj.toast = null; pjRenderToast(); pjFocus("h-todos"); });
+
   // WAI-ARIA tabs: roving tabindex, arrow keys, Home/End. Activation follows focus.
-  var TABS = ["overview", "data", "sessions", "agents"];
+  var TABS = ["overview", "project", "data", "sessions", "agents"];
   function selectTab(name, focus) {
     state.tab = name;
     TABS.forEach(function (n) {
@@ -1047,7 +1477,7 @@
       $("view-" + n).hidden = !on;
     });
     if (focus) $("tab-" + name).focus();
-    if (name === "data") { data.tables = []; loadData(); } else if (name === "sessions") loadSessions(); else if (name === "agents") agLoad(); else refresh();
+    if (name === "data") { data.tables = []; loadData(); } else if (name === "sessions") loadSessions(); else if (name === "agents") agLoad(); else if (name === "project") pjLoad(); else refresh();
   }
   TABS.forEach(function (n, i) {
     $("tab-" + n).addEventListener("click", function () { if (state.tab !== n) selectTab(n, false); });
@@ -1067,7 +1497,7 @@
   $("repo").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
   $("since").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
   $("more").addEventListener("click", function () { state.limit = Math.min(MAX_LIMIT, state.limit + STEP); refresh(); });
-  document.addEventListener("visibilitychange", function () { if (!document.hidden && state.timer && state.tab === "overview") refresh(); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && state.timer && (state.tab === "overview" || state.tab === "project")) refresh(); });
   setAuto($("auto").checked);
   refresh();
 })();

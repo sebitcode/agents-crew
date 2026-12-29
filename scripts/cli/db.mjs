@@ -7,9 +7,9 @@ const USAGE = `Usage: crew db <command>
   info [--json]                 size, schema version, rows per table
   backup [dest]                 consistent copy of the database
   vacuum                        compact the database file
-  reindex                       rebuild stats from the event logs (notes stay)
+  reindex                       rebuild stats from the event logs (notes, todos and memories stay)
   reset [--include-notes] [--yes]
-                                clear stats; notes stay unless --include-notes`;
+                                clear stats; notes, todos and memories stay unless --include-notes`;
 
 const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
 const countsLine = (c) => Object.entries(c).map(([k, v]) => `${k}=${v}`).join(" ") || "none";
@@ -35,7 +35,7 @@ async function handle(argv) {
 
   if (cmd === "reset" && !flags.yes) {
     if (!process.stdin.isTTY) throw new Error("not a terminal: use --yes to confirm reset");
-    const what = flags["include-notes"] ? "stats AND notes" : "stats (notes stay)";
+    const what = flags["include-notes"] ? "stats AND notes, todos and memories" : "stats (notes, todos and memories stay)";
     if (!(await confirm(`Clear ${what}?`))) {
       out("cancelled");
       return 1;

@@ -34,6 +34,7 @@ Works in Claude Code, OpenAI Codex and OpenCode.
 | `crew-researcher` | External docs, APIs, comparisons        | balanced / medium     | No             |
 | `crew-architect`  | Designs the approach, splits the work   | deep / high           | No             |
 | `crew-builder`    | Implements a clear spec                 | balanced / medium (fast / low if mechanical) | Only listed files |
+| `crew-designer`   | Designs UI variants in a mockup to compare | deep / high (balanced / medium to refine) | Mockup file only |
 | `crew-ui`         | Builds and polishes UI, accessibility   | balanced / medium     | Only listed files |
 | `crew-ui-reviewer` | Analyses UI, recommends changes        | balanced / high       | No             |
 | `crew-idiotic`    | Never-satisfied client, broad complaints | balanced / medium   | No             |
@@ -42,6 +43,11 @@ Works in Claude Code, OpenAI Codex and OpenCode.
 | `crew-reviewer`   | Reviews the diff                        | balanced / high       | No             |
 | `crew-security`   | Security audit of the change            | deep / high           | No             |
 | `crew-docs`       | README, changelog, docstrings           | fast / low            | Docs only      |
+
+UI work with an open direction starts with `crew-designer`: it makes one HTML mockup with
+three variants, the lead shows it to you (as a private artifact where the host supports it,
+else as a local file), and `crew-ui` builds only the one you pick. Start it with
+`/agents-crew:crew-design <screen or idea>`, or just ask for a design.
 
 Tiers map to models per platform. In Claude Code: `fast` = Haiku,
 `balanced` = Sonnet, `deep` = Opus, `frontier` = the top model (last resort).
@@ -58,12 +64,15 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
 - `commands/` — `crew` (run a task with the crew), `crew-plan` (show the
   dispatch plan only), `crew-roles` (list roles), `crew-log` (what the crew did), `crew-stats` (stats),
   `crew-dashboard` (dashboard URL), `crew-config` (effective routes),
-  `crew-note` (context notes), `crew-cli` (run the `crew` CLI).
+  `crew-note` (context notes), `crew-todo` (todos), `crew-memory` (memories), `crew-design` (design UI variants before building), `crew-cli` (run the `crew` CLI).
 - `scripts/crew.mjs` — the `crew` CLI; subcommands live in `scripts/cli/`. See [crew CLI](#crew-cli).
 - `scripts/crew-log.mjs` — summarises the activity log.
 - `scripts/crew-config.mjs` — prints the effective routes and config files.
 - `scripts/crew-stats.mjs` — stats CLI (tables by role and model) over the SQLite index.
 - `scripts/crew-notes.mjs` — context notes CLI (add, rm, edit, search, categories, list, prune).
+- `scripts/crew-todo.mjs` — todos CLI (add, done, start, block, reopen, edit, rm, search, list).
+- `scripts/crew-memory.mjs` — memories CLI (add, edit, supersede, retire, restore, rm, search, list).
+- `scripts/lib/notes.mjs`, `scripts/lib/todos.mjs`, `scripts/lib/memories.mjs` — the three stores.
 - `scripts/crew-backup.mjs` — session backup CLI (list, run, show, prune); library in `scripts/lib/backup.mjs`.
 - `scripts/lib/` — shared code, including `crew-db.mjs` (SQLite index of the log).
 - `scripts/dashboard/` — local dashboard server, UI and auto start/stop lifecycle.
@@ -250,7 +259,10 @@ Commands (from a clone, `pnpm crew:config`, `pnpm crew:stats`, `pnpm crew:dashbo
 - `/agents-crew:crew-stats [--since ISO] [--repo PATH]` - stats per role and model.
 - `/agents-crew:crew-dashboard` - dashboard URL, or why it is not running. It never starts a server.
 - `/agents-crew:crew-config [--json]` - effective routes table, config files and warnings.
-- `/agents-crew:crew-note [add <text> | rm <id> | edit <id> | search <query> | categories | list]` - context notes (see Context notes).
+- `/agents-crew:crew-note [add <text> | rm <id> | edit <id> | search <query> | categories | list]` - context notes (see Notes, todos and memories).
+- `/agents-crew:crew-todo [add <text> | done <id> | start <id> | block <id> | reopen <id> | edit <id> | rm <id> | search <query> | list]` - todos.
+- `/agents-crew:crew-design <screen or idea>` - compare UI variants in a mockup, pick one, then build it.
+- `/agents-crew:crew-memory [add <rule> --why <reason> --kind K --topic a,b | edit <id> | supersede <old> <new> | retire <id> | restore <id> | rm <id> | search <query> | list]` - memories.
 
 ### Stats database and dashboard
 
@@ -313,6 +325,11 @@ When some finished runs have no token breakdown, a note says "cost known for N o
 model. Pick a session to see its dispatches. It refreshes every 15 seconds. You
 can filter by repo and time range.
 
+The **Project** tab shows todos by urgency and the rules (active memories) agents follow, grouped
+by when they apply. Mark a todo done or change its status, and remove rules you no longer need;
+both have undo. A removed rule is retired, not deleted: `crew memory restore <id>` brings it back.
+Changes need the same token as the Agents tab, so open the dashboard with `crew server open`.
+
 The **Agents** tab lists the plugin agents and your custom agents. You can edit
 an agent's description, tools and prompt, add an agent, disable or remove one,
 and reset an edited plugin agent. Changes apply in the next chat. The agent
@@ -329,7 +346,7 @@ Each write must pass the Origin and Sec-Fetch-Site checks, send JSON, and stay
 under 64 KB. The server listens on 127.0.0.1 only. `crew server stop` uses
 `POST /api/shutdown`.
 
-The **Data** tab browses the raw SQLite tables (session, dispatch, meta, agent_map),
+The **Data** tab browses the raw SQLite tables (session, dispatch, meta, agent_map, note, todo, memory),
 read-only: pick a table, search its text columns, sort by a column, page through rows
 and download the current filter as CSV (up to 5000 rows; cells starting with `=`, `+`,
 `-` or `@` get a leading `'` so spreadsheets do not run them). Auto-refresh pauses
@@ -356,9 +373,10 @@ A dispatch whose subagent never started (for example "Agent type not found") is 
 Security:
 
 - The dashboard listens on 127.0.0.1 only. It checks the Host header.
-- It refuses cross-site requests. Writes are limited to agent edits and need a
-  per-server token (see the Agents tab below).
-- It has no login. On a shared machine, other local users can read it.
+- It refuses cross-site requests. Writes are limited to agent edits, todo status,
+  and retiring or restoring a memory, and need a per-server token (see the Agents tab above).
+- It has no login. On a shared machine, other local users can read it, including
+  your notes, todos and memories.
 
 ## crew CLI
 
@@ -396,7 +414,7 @@ node <plugin-folder>/scripts/crew.mjs help
 
 | Command | What it does |
 |---------|--------------|
-| `crew log`, `crew stats`, `crew notes`, `crew backup`, `crew dashboard` | Same as the older `scripts/crew-*.mjs` scripts. Those paths still work. |
+| `crew log`, `crew stats`, `crew notes`, `crew todo`, `crew memory`, `crew backup`, `crew dashboard` | Same as the older `scripts/crew-*.mjs` scripts. Those paths still work. |
 | `crew config` | Show the effective routes and the config files in use |
 | `crew config get <key> [--repo]` | Read one value |
 | `crew config set <key> <value> [--repo]` | Write one value (keys are dot paths; use `pricing["claude-3.5-sonnet"].in` for ids with dots) |
@@ -407,7 +425,7 @@ node <plugin-folder>/scripts/crew.mjs help
 | `crew db backup [dest]` | Back up the database |
 | `crew db vacuum` | Compact the database |
 | `crew db reindex` | Rebuild the index from the log |
-| `crew db reset [--include-notes] [--yes]` | Clear the index |
+| `crew db reset [--include-notes] [--yes]` | Clear the index. `--include-notes` also clears notes, todos and memories |
 | `crew server start [--port N]` | Start the dashboard server |
 | `crew server stop` | Stop the dashboard server |
 | `crew server restart` | Restart the dashboard server |
@@ -492,22 +510,66 @@ Where custom agents run:
   It records the install targets. Agent changes and `crew update` refresh them.
 - **Codex**: no agents. Codex plugins cannot ship agents.
 
-## Context notes
+## Notes, todos and memories
 
-A small persistent notebook for durable facts: decisions, conventions, gotchas,
-useful commands, your preferences and complaints, open todos. The lead manages it
-by itself and silently (it never asks you and does not mention notes unless you ask);
-you can do the same with `/agents-crew:crew-note`.
+The crew keeps three stores in the stats database (`crew.db`). Each one has its own job:
 
-- At session start the most important notes are injected into the lead's context
-  (8 notes or about 1200 characters, most important first; up to 3 open todos always come on top).
-  On each prompt, up to 3 notes that match the prompt (keywords, words) are added
-  once per session. About every 15 prompts the lead gets a short reminder to record
-  or clean up notes. All of it goes to the model only; you see nothing.
-- Around compaction: when the context reaches 150k tokens (read from the transcript), the lead gets one silent reminder to save durable facts to notes, then again every further 150k. After a compaction, session start adds a one-line reminder to save facts from the summary and resets the counter. Tune with `notes: { compact_threshold_tokens, compact_step_tokens }` in `config.json` or `.agents-crew.json` (integers, 10000 or more).
+- **Todos** are pending or half-finished work. They stay until you finish or remove them.
+  Finished todos are deleted after 30 days. Unfinished ones are never deleted.
+- **Memories** are rules that prevent mistakes and record how you work (a preference,
+  a complaint, a convention or a gotcha). A memory is shown only when one of its triggers
+  matches (see below).
+- **Notes** are durable facts: decisions, useful commands and facts about the project.
+
+The lead manages all three by itself and silently. It never asks you and does not
+mention them unless you ask. You can do the same with `/agents-crew:crew-todo`,
+`/agents-crew:crew-memory` and `/agents-crew:crew-note`. The CLIs work on every platform.
+Only Claude Code and Codex inject them into the model; OpenCode has no hooks, so nothing
+is injected there.
+
+### Memories and triggers
+
+A memory has a rule, a reason (`--why`), a kind, an importance (1 to 5) and at least one trigger.
+Triggers decide when a memory is shown:
+
+- `--always`: shown at session start.
+- `--topic a,b`: shown when the prompt has these words. Matching compares words, not meaning,
+  so list synonyms and both languages (`--topic deploy,deployment,despliegue`).
+- `--path glob,glob`: shown when the prompt names a matching file. `*`, `**` and `?` work;
+  a glob without `/` matches the file name.
+- `--role crew-ui`: shown when that crew role starts as a subagent.
+
+Importance says how bad it is to forget a memory. It does not decide relevance. A memory with
+no matching trigger is not shown, even at importance 5.
+
+Limits per event:
+
+- Session start: up to 5 memories, 5 todos and 4 notes.
+- Each prompt: up to 3 memories and notes together, each shown once per session.
+- Subagent start: up to 5 memories for that role.
+- Memories with importance 5 may go over the limit, up to 8 per event.
+- Memories that do not fit end with `+N more: crew memory search "<word>"`.
+
+If more memories match than a limit allows, the higher score (trigger strength × importance) wins.
+Ties go to more matching triggers, then a repo memory over a global one, then the most recent.
+
+The code does not detect memories that contradict each other: both can be shown. The lead is told
+to follow the repo one over the global one, then the most recent. Use `supersede <old> <new>` to
+retire an old memory of the same scope.
+
+The CLI refuses a memory without `--why`, `--kind` or a trigger. It refuses an identical active rule
+in the same scope even with `--force`, and a similar active memory unless you pass `--force`. It also
+refuses a secret. The usefulness of a memory is for the agent to judge. At most 40 active memories per scope (global, and each repo).
+
+### Notes
+
+- Context: at session start the most important notes are injected into the lead's context,
+  after the memories and todos. On each prompt, up to 3 memories and notes that match the
+  prompt are added once per session. About every 15 prompts the lead gets a short reminder to
+  record or clean up. All of it goes to the model only; you see nothing.
+- Around compaction: when the context reaches 150k tokens (read from the transcript), the lead gets one silent reminder to save unfinished work to todos, corrections to memories and durable facts to notes, then again every further 150k. After a compaction, session start adds a one-line reminder to save facts from the summary and resets the counter. Tune with `notes: { compact_threshold_tokens, compact_step_tokens }` in `config.json` or `.agents-crew.json` (integers, 10000 or more).
 - Scope: `repo` (the repo root, found by `.git`) or `global` (every repo).
-- Kinds (fixed): `decision`, `convention`, `gotcha`, `command`, `fact`, `todo`, `complaint`, `preference`.
-  Preferences and complaints come first in the context, and are usually global.
+- Kinds (fixed): `decision`, `command`, `fact`.
 - Keywords (`--keywords a,b`, 1 to 8, lowercase) make search work. If missing they are taken from the text.
 - Category: a free slug per repo (`--category deploy`, default `general`). The lead reuses the ones
   already in use (`categories` lists them); a near-duplicate (`tests` for `test`) maps to the existing one.
@@ -516,12 +578,40 @@ you can do the same with `/agents-crew:crew-note`.
 - A note is 1 to 300 characters. Text that looks like a secret (API keys, tokens, private keys, `password=`) is rejected.
 - Same text twice only refreshes the note (keywords merge, the higher importance stays). Notes can expire (`--expires 7d`).
 - Cap: 40 per repo and 40 global. Over the cap, the lowest score goes first (importance, kind, recency, use); lead notes go before yours. Notes with effective importance 5 are never dropped.
-- Stored in the stats database (`crew.db`, table `note`), so they show in the dashboard Data tab (read-only). Needs Node 22.13+.
-- `AGENTS_CREW_NOTES=off` turns all of it off (injection, retrieval, reminders).
+- Stored in the stats database (`crew.db`): todos in table `todo`, memories in `memory`,
+  notes in `note`. The dashboard Project tab shows todos and active memories; the Data tab shows the
+  raw tables (read-only). Needs Node 22.13+.
+- Older versions kept todos and memories as note kinds. On first use the database moves those
+  rows into their own tables, in one step. If rows move, a backup is written next to the
+  database as `crew.db.v5.bak` (`crew.db.v5.<timestamp>.bak` if an old one is already there).
+  An older plugin version may keep using the same database: old-kind notes it writes are moved the
+  next time this version opens it. `crew-notes.mjs add` with an old kind still works: it stores the
+  item in its new table and prints a hint. A memory added that way has a placeholder reason
+  (`Added with crew-notes`); fix it with `crew-memory.mjs edit <id> --why "<reason>"`.
+- `crew db reset --include-notes` clears notes, todos and memories. Without the flag they stay.
+- `AGENTS_CREW_NOTES=off` turns off the injection for all three (session start, each prompt,
+  subagents) and the reminders. The CLIs still work.
 
 ```bash
-pnpm crew:notes add --kind gotcha --keywords pnpm,tests --category test --importance 4 "pnpm test:fast skips the slow lifecycle suite"
-pnpm crew:notes add --scope global --kind preference "answer in Spanish"
+# Todos
+pnpm crew:todo add "write the migration test" --priority 4 --due 7d
+pnpm crew:todo start 3                  # status doing
+pnpm crew:todo done 3                   # finished; deleted 30 days later
+pnpm crew:todo search migration         # finished ones too
+pnpm crew:todo list                     # this repo + global; --all, --done, --json
+
+# Memories
+pnpm crew:memory add "run pnpm test:fast before a release" --why "the full suite is slow" --kind gotcha --topic release,publish
+pnpm crew:memory add "answer in Spanish" --why "the user asked for it" --kind preference --always --scope global
+pnpm crew:memory add "check the hook timeout" --why "a slow hook blocks every session" --kind gotcha --path "scripts/hooks/*.mjs" --importance 4
+pnpm crew:memory supersede 4 7          # memory 4 is retired in favour of 7
+pnpm crew:memory retire 5               # stop using memory 5, keep it stored
+pnpm crew:memory restore 5              # use it again
+pnpm crew:memory search deploy staging  # best matches first
+pnpm crew:memory list                   # --all, --retired, --json
+
+# Notes
+pnpm crew:notes add --kind command --keywords pnpm,tests --category test --importance 4 "pnpm test:fast skips the slow lifecycle suite"
 pnpm crew:notes search deploy staging   # best matches first
 pnpm crew:notes edit 3 --importance 5   # re-rate; text is optional
 pnpm crew:notes categories              # categories in use, with counts
@@ -609,7 +699,8 @@ Install from GitHub:
 Commands: `/agents-crew:crew <task>`, `/agents-crew:crew-plan <task>`,
 `/agents-crew:crew-roles`, `/agents-crew:crew-log`, `/agents-crew:crew-stats`,
 `/agents-crew:crew-dashboard`, `/agents-crew:crew-config`,
-`/agents-crew:crew-note`.
+`/agents-crew:crew-note`, `/agents-crew:crew-todo`, `/agents-crew:crew-memory`,
+`/agents-crew:crew-design <screen or idea>`.
 
 ## Codex
 
