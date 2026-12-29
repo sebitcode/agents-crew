@@ -85,14 +85,14 @@ describe("backup library", () => {
     assert.ok(brotliDecompressSync(packed).equals(original));
   });
 
-  test("title is the first user text, cut to 48 chars; session id is sanitised", () => {
-    const src = transcript(join(projDir, "x.jsonl"), { title: "t".repeat(200) });
+  test("title is the first user text, cut to 200 chars; session id is sanitised", () => {
+    const src = transcript(join(projDir, "x.jsonl"), { title: "t".repeat(400) });
     bk.runBackup({ settings: SETTINGS, current: { path: src, id: "../../evil id" } });
     const [[id, e]] = [...bk.readIndex()];
     assert.equal(id, "______evil_id");
-    assert.equal(e.title.length, 48);
+    assert.equal(e.title.length, 200);
     assert.ok(e.title.endsWith("…"));
-    assert.equal(e.title_v, 4);
+    assert.equal(e.title_v, 5);
     assert.ok(existsSync(join(logDir, "backups", "2026-12", `${id}.jsonl.br`)));
     assert.equal(bk.safeId("a".repeat(150)).length, 100);
     assert.equal(bk.safeId(""), null);
@@ -107,10 +107,9 @@ describe("backup library", () => {
     return bk.readIndex().get(name);
   };
 
-  test("title: first two real user messages joined with a dot", () => {
-    const e = titled("t2", ["fix  the\nlogin", "then add tests", "third one"]);
-    assert.equal(e.title, "fix the login · then add tests");
-    assert.equal(e.messages, 3);
+  test("title: the first real user message, on one line", () => {
+    const e = titled("t2", ["fix  the\nlogin\n\nthen add tests", "third one"]);
+    assert.equal(e.title, "fix the login then add tests");
   });
 
   test("title: command, meta, caveat and tool_result entries are skipped", () => {
@@ -126,7 +125,7 @@ describe("backup library", () => {
       "real one",
       [{ type: "text", text: "real two" }],
     ]);
-    assert.equal(e.title, "real one · real two");
+    assert.equal(e.title, "real one");
   });
 
   test("title: one message gives that message alone; commands only gives the command name", () => {
@@ -134,34 +133,55 @@ describe("backup library", () => {
     assert.equal(titled("t5", ["<command-name>/caveman:ultracave</command-name><command-message>c</command-message><command-args></command-args>"]).title, "/caveman:ultracave");
   });
 
-  test("title: capped at 48 chars with an ellipsis; one long word is cut hard", () => {
-    const e = titled("t6", ["a".repeat(100), "b".repeat(100)]);
-    assert.equal(e.title, "a".repeat(47) + "…");
-    assert.equal(e.title.length, 48);
+  test("title: a long request is cut at a word, one long word is cut hard", () => {
+    const long = titled("t6", ["word ".repeat(100)]).title;
+    assert.ok(long.length <= 200 && long.length > 190 && long.endsWith("word …"), long);
+    assert.equal(titled("t7", ["see " + "a".repeat(400)]).title, "see " + "a".repeat(195) + "…");
   });
 
-  test("title: each message keeps 5 words, a leading /command is dropped, the cap cuts at a word", () => {
-    assert.equal(titled("t7", ["one two three four five six seven", "/caveman:ultracave alpha beta gamma delta epsilon"]).title, "one two three four five · alpha beta gamma …");
-    assert.equal(titled("t8", ["quiero un plugin que fuerce la cosa", "otra cosa muy larga aqui y mas"]).title, "quiero un plugin que fuerce · otra cosa muy …");
-    assert.equal(titled("t9", ["/caveman:ultracave", "hola"]).title, "/caveman:ultracave · hola");
+  test("title: a leading URL moves behind the text; a URL-only request stays", () => {
+    const u = "https://example.com/a/b?c=1";
+    assert.equal(titled("u1", [u + " - fix this page"]).title, "fix this page " + u);
+    assert.equal(titled("u2", [u]).title, u);
+    assert.equal(titled("u3", ["look at " + u]).title, "look at " + u);
+    assert.equal(titled("u4", ["/review " + u + "\nplease"]).title, "please " + u);
   });
 
-  test("an index entry without title_v 4 is retitled from its backup, source not needed", () => {
+  test("title: slash commands, path-like text and no user text", () => {
+    assert.equal(titled("s1", ["/caveman:ultracave", "hola"]).title, "hola");
+    assert.equal(titled("s2", ["/caveman:ultracave alpha beta"]).title, "alpha beta");
+    assert.equal(titled("s3", ["/usr/bin/x is broken"]).title, "/usr/bin/x is broken");
+    assert.equal(titled("s4", [{ type: "assistant", message: { role: "assistant", content: "hi" } }]).title, "");
+  });
+
+  test("title: injected blocks are left out, in Claude Code and Codex", () => {
+    const e = titled("i1", [[{ type: "text", text: "<ide_opened_file>x.js</ide_opened_file>" }, { type: "text", text: "rename it" }]]);
+    assert.equal(e.title, "rename it");
+    const codex = (text) => ({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }] } });
+    assert.equal(titled("i2", [codex("# AGENTS.md instructions for /w\n\n<INSTRUCTIONS>x</INSTRUCTIONS>"), codex("<environment_context>x</environment_context>"), codex("add a flag")]).title, "add a flag");
+  });
+
+  test("an index entry with an older title_v is retitled from its backup, source not needed", () => {
     const p = join(projDir, "old.jsonl");
     writeFileSync(p, [JSON.stringify({ type: "user", timestamp: "2026-12-01T10:00:00.000Z", message: { content: "alpha" } }), JSON.stringify({ type: "user", timestamp: "2026-12-01T10:00:01.000Z", message: { content: "beta" } })].join("\n") + "\n");
     bk.runBackup({ settings: SETTINGS, current: { path: p, id: "old" } });
     const ipath = join(logDir, "backups", "index.json");
     const idx = JSON.parse(readFileSync(ipath, "utf8"));
-    idx.old.title = "alpha";
-    delete idx.old.title_v;
+    idx.old.title = "alpha · beta";
+    idx.old.title_v = 4;
     writeFileSync(ipath, JSON.stringify(idx));
     unlinkSync(p);
     const r = bk.runBackup({ settings: SETTINGS, limit: 5, budgetMs: 10_000 });
     assert.equal(r.retitled, 1);
     const e = bk.readIndex().get("old");
-    assert.equal(e.title, "alpha · beta");
-    assert.equal(e.title_v, 4);
+    assert.equal(e.title, "alpha");
+    assert.equal(e.title_v, 5);
     assert.equal(bk.runBackup({ settings: SETTINGS }).retitled, 0);
+    const newer = JSON.parse(readFileSync(ipath, "utf8"));
+    Object.assign(newer.old, { title: "from a newer plugin", title_v: 6 });
+    writeFileSync(ipath, JSON.stringify(newer));
+    assert.equal(bk.runBackup({ settings: SETTINGS }).retitled, 0);
+    assert.equal(bk.readIndex().get("old").title, "from a newer plugin");
   });
 
   test("unchanged transcript is skipped; a change is backed up again", () => {
@@ -273,6 +293,138 @@ describe("backup library", () => {
     assert.equal(bad.warnings.filter((w) => /backup\./.test(w)).length, 3);
     writeFileSync(join(projDir, ".agents-crew.json"), JSON.stringify({ backup: 5 }));
     assert.ok(lib.loadConfig(projDir).warnings.some((w) => /backup must be an object/.test(w)));
+  });
+
+  test("normalizeEntries: parallel calls pair by id, failures are marked (Claude Code)", () => {
+    const b64 = Buffer.from("png").toString("base64");
+    const rows = [
+      { type: "assistant", message: { content: [{ type: "tool_use", id: "a", name: "Read", input: { file_path: "/a" } }, { type: "tool_use", id: "b", name: "Bash", input: { command: "false" } }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "b", is_error: true, content: "Exit code 1" }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "a", content: [{ type: "text", text: "error: just text" }, { type: "image", source: { type: "base64", media_type: "image/png", data: b64 } }] }, { type: "image", source: { type: "base64", media_type: "image/png", data: b64 } }] } },
+    ];
+    const e = bk.normalizeEntries(rows.map((r) => JSON.stringify(r)).join("\n"));
+    assert.deepEqual(e.map((x) => [x.kind, x.name, x.call, x.failed]), [
+      ["tool_use", "Read", "a", undefined],
+      ["tool_use", "Bash", "b", undefined],
+      ["tool_result", "Bash", "b", true],
+      ["tool_result", "Read", "a", undefined],
+      ["image", undefined, "a", undefined],
+      ["image", undefined, undefined, undefined],
+    ]);
+  });
+
+  test("normalizeEntries: Codex call ids; failed only when the harness header says so", () => {
+    const item = (payload) => JSON.stringify({ type: "response_item", payload });
+    const out = (output, call_id = "c") => item({ type: "function_call_output", call_id, output });
+    const failed = (output) => bk.normalizeEntries(out(output))[0].failed === true;
+    for (const bad of [
+      "Exit code: 2\nWall time: 1 seconds\nOutput:\nx",
+      "Chunk ID: ab\nWall time: 1 seconds\nProcess exited with code 1\nOutput:\n",
+      '{"output":"x","metadata":{"exit_code":1}}',
+      { success: false, content: "x" },
+      [{ type: "input_text", text: "Script failed\nWall time 1 seconds\nOutput:\n" }],
+    ]) assert.equal(failed(bad), true, JSON.stringify(bad));
+    for (const ok of [
+      "Exit code: 0\nOutput:\nProcess exited with code 1",
+      "Wall time: 1 seconds\nOutput:\nExit code: 1",
+      "error: command failed",
+      '{"output":"x","metadata":{"exit_code":0}}',
+      '{"success":false,"items":[]}',
+      "Wall time: 1 seconds\nlog:\nExit code: 1\n",
+      "{not json",
+      [{ type: "input_text", text: "Script completed\nWall time 1 seconds" }],
+    ]) assert.equal(failed(ok), false, JSON.stringify(ok));
+    const e = bk.normalizeEntries([item({ type: "function_call", call_id: "x", name: "shell", arguments: "{}" }), item({ type: "function_call", call_id: "y", name: "shell", arguments: '{"command":["bash","-lc","ls"]}' }), out("b", "y"), out("a", "x")].join("\n"));
+    assert.deepEqual(e.map((x) => [x.kind, x.call]), [["tool_use", "x"], ["tool_use", "y"], ["tool_result", "y"], ["tool_result", "x"]]);
+    assert.equal(bk.outlineEntries(e)[1].text, "bash -lc ls");
+  });
+
+  test("outlineEntries: one short line per entry", () => {
+    const use = (input) => ({ role: "tool", kind: "tool_use", name: "T", ts: null, text: typeof input === "string" ? input : JSON.stringify(input, null, 2) });
+    const o = bk.outlineEntries([
+      use({ description: "d", command: "pnpm test\necho done" }),
+      use({ path: "/src", pattern: "foo.*bar" }),
+      use(JSON.stringify({ file_path: "/big.js", content: "x".repeat(100) }, null, 2).slice(0, 60)),
+      { role: "user", kind: "text", ts: "t", text: "\n\n" + "word ".repeat(60) + "\nsecond" },
+      { role: "tool", kind: "tool_result", ts: null, call: "c", failed: true, text: "Wall time: 1 seconds\nOutput:\n\nboom" },
+    ]);
+    assert.deepEqual([o[0].text, o[1].text, o[2].text], ["pnpm test", "foo.*bar", "/big.js"]);
+    assert.ok(o[3].text.length <= 120 && o[3].text.endsWith("…") && !o[3].text.includes("second"));
+    assert.deepEqual(o[4], { n: 4, cat: "tool_result", ts: null, call: "c", failed: true, text: "boom" });
+  });
+
+  test("find: case and accent insensitive, plain text, snippet, cut results, beyond the cut, no image data", () => {
+    const long = "x".repeat(30_000) + " Zanahoria final";
+    const data = "QUJD".repeat(50);
+    const rows = [
+      { type: "user", message: { content: "Revisión del MÓDULO (v2) [a*] c:\\tmp 👍 fin" } },
+      { type: "assistant", message: { content: [{ type: "thinking", thinking: "modulo interno" }, { type: "tool_use", id: "a", name: "Bash", input: { command: 'dir C:\\src\\lib "x"' } }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "a", content: long }, { type: "image", source: { type: "base64", media_type: "image/png", data } }] } },
+      { type: "response_item", payload: { type: "function_call_output", output: [{ type: "input_image", image_url: "data:image/png;base64," + data }] } },
+    ];
+    const jsonl = rows.map((r) => JSON.stringify(r)).join("\n");
+    const index = bk.findIndex(bk.normalizeEntries(jsonl, { max: Infinity }));
+    const find = (q, o) => bk.findEntries(index, q, o);
+    assert.deepEqual(find("modulo").hits.map((h) => [h.n, h.cat]), [[0, "user"], [1, "thinking"]]);
+    assert.ok(find("MÓDULO").hits[0].snippet.includes("MÓDULO"));
+    assert.equal(find("mo\u0301dulo").total, 2, "decomposed query");
+    for (const q of ["(v2)", "[a*]", "c:\\tmp", "👍", "*", "["]) assert.equal(find(q).hits[0]?.n, 0, q);
+    assert.equal(find(".*").total, 0, "not a regular expression");
+    assert.equal(find("C:\\src\\lib").hits[0].n, 2, "unescaped tool input");
+    assert.equal(find('"command"').hits[0].n, 2, "input as shown");
+    assert.deepEqual(find("nothing here"), { total: 0, hits: [] });
+    assert.deepEqual(find("   "), { total: 0, hits: [] });
+    const cut = find("modulo", { limit: 1 });
+    assert.deepEqual([cut.total, cut.hits.length, find("modulo", { offset: 1 }).hits[0].n], [2, 1, 1]);
+    assert.equal(find("modulo", { kinds: ["thinking"] }).total, 1);
+    const far = find("zanahoria").hits[0];
+    assert.deepEqual([far.n, far.beyond, far.snippet.includes("Zanahoria final")], [3, true, true]);
+    assert.ok(far.snippet.length <= 122);
+    assert.equal(find("xxxx").hits[0].beyond, undefined);
+    assert.equal(find("QUJDQUJD").total, 0, "image data is never searched");
+    assert.equal(bk.normalizeEntries(jsonl)[3].truncated, true);
+  });
+
+  test("find: many snippets in large accented entries stay fast, with the same positions", () => {
+    const filler = "canción lorem ipsum ".repeat(5000);
+    const rows = Array.from({ length: 100 }, () => JSON.stringify({ type: "user", message: { content: filler + "İ ñandú 👍 ZZZ fin" } }));
+    const index = bk.findIndex(bk.normalizeEntries(rows.join("\n"), { max: Infinity }));
+    const t0 = Date.now();
+    const r = bk.findEntries(index, "nandu 👍 zzz");
+    const ms = Date.now() - t0;
+    assert.equal(r.total, 100);
+    assert.equal(r.hits[0].snippet, "…" + (filler + "İ ").slice(-40).replace(/\s+/g, " ") + "ñandú 👍 ZZZ fin");
+    assert.ok(ms < 2500, `${ms} ms`); // folding one char at a time took over 6 s
+  });
+
+  test("find: beyond follows the displayed text of a tool input, not the unescaped values", () => {
+    const use = (content) => JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "t", name: "Write", input: { content } }] } });
+    const hit = (content, q) => bk.findEntries(bk.findIndex(bk.normalizeEntries(use(content), { max: Infinity })), q).hits[0];
+    assert.equal(hit('say "a"\n'.repeat(2300) + 'x"NEEDLE', 'x"needle').beyond, true, "past the cut as displayed, before it unescaped");
+    assert.equal(hit('x"NEEDLE' + "y".repeat(30_000), 'x"needle').beyond, undefined);
+    assert.equal(hit("c:\\tmp " + "y".repeat(30_000) + " c:\\\\tmp", "c:\\\\tmp").beyond, undefined, "visible escaped, a literal one further on");
+  });
+
+  test("Codex block output reads as text: found by find, outlined past 20 KB, images not inlined", () => {
+    const out = (output) => JSON.stringify({ type: "response_item", payload: { type: "function_call_output", call_id: "c", output } });
+    const small = out([{ type: "input_text", text: 'open C:\\tmp\\a.txt "now"' }, { type: "input_image", image_url: "data:image/png;base64,QUJD" }]);
+    assert.equal(bk.normalizeEntries(small)[0].text, 'open C:\\tmp\\a.txt "now"\n[image]');
+    const index = bk.findIndex(bk.normalizeEntries(small, { max: Infinity }));
+    assert.deepEqual([bk.findEntries(index, "C:\\tmp\\a.txt").total, bk.findEntries(index, '"now"').total], [1, 1]);
+    const big = out([{ type: "input_text", text: "Script completed\nWall time 1 seconds\nOutput:\n" }, { type: "input_text", text: "real first line\n" + "y".repeat(30_000) }]);
+    assert.equal(bk.outlineEntries(bk.normalizeEntries(big))[0].text, "real first line");
+  });
+
+  test("retitle: a run without catch-up (SessionEnd) skips what does not fit its short budget", () => {
+    const p = transcript(join(projDir, "se.jsonl"));
+    bk.runBackup({ settings: SETTINGS, current: { path: p, id: "se" } });
+    const ipath = join(logDir, "backups", "index.json");
+    const idx = JSON.parse(readFileSync(ipath, "utf8"));
+    idx.se.title_v = 4;
+    idx.huge = { ...idx.se, bytes_raw: 40e6, last_ts: "2026-12-30T00:00:00.000Z" }; // newest, needs about 480 ms
+    idx.se.title_v = 4;
+    writeFileSync(ipath, JSON.stringify(idx));
+    assert.equal(bk.runBackup({ settings: SETTINGS }).retitled, 1, "the big one does not block the rest");
   });
 
   test("normalizeEntries: roles, kinds, tool names, truncation", () => {

@@ -90,7 +90,54 @@ function place(file, content, version, root, mode) {
   return { changed: true, skipped: null };
 }
 
-export function ensureLauncher({ root, version, dir }) {
+// The node that runs us, by its real path: fnm and others start it through a temporary folder.
+function nodePath(node) {
+  try {
+    return fs.realpathSync.native(node);
+  } catch {
+    return node;
+  }
+}
+
+// The .cmd text for one path. A variable stands for the user's folders: cmd reads the file in the
+// console's code page, so a non-ASCII user name must not be written into it.
+function cmdPath(file, env = process.env) {
+  for (const name of ["LOCALAPPDATA", "APPDATA", "USERPROFILE", "ProgramData"]) {
+    const base = String(env[name] ?? "").replace(/\\+$/, "");
+    if (base && file.toLowerCase().startsWith(`${base.toLowerCase()}\\`)) return `%${name}%${file.slice(base.length).replaceAll("%", "%%")}`;
+  }
+  return file.replaceAll("%", "%%");
+}
+
+// A bare `node` is looked up in PATH, where "." can come first. It stays as the fallback for a node
+// that was removed or moved by an upgrade.
+function cmdText(ver, winRoot, node) {
+  const lines = [
+    "@echo off",
+    `rem agents-crew v=${ver} root=${winRoot}`,
+    "setlocal",
+    // cmd.exe looks in the current folder before PATH: a repo could bring its own node.bat.
+    'set "NoDefaultCurrentDirectoryInExePath=1"',
+  ];
+  const script = cmdPath(`${winRoot}\\scripts\\crew.mjs`);
+  const exe = cmdPath(node);
+  const run = [`set "AC_NODE=node"`, `if exist "${exe}" set "AC_NODE=${exe}"`, `"%AC_NODE%" "${script}" %*`];
+  // Still non-ASCII (outside the user's folders): read these lines as UTF-8, then restore the code page.
+  if (/[^\x00-\x7f]/.test(exe + script)) {
+    const chcp = '"%SystemRoot%\\System32\\chcp.com"';
+    lines.push(
+      `for /f "tokens=2 delims=:" %%c in ('%SystemRoot%\\System32\\chcp.com') do set "AC_CP=%%c"`,
+      `${chcp} 65001 >nul`,
+      ...run.slice(0, -1),
+      // On one line, so that it is read before the code page changes back.
+      // `call` reads %errorlevel% when its turn comes: keep node's before chcp sets its own.
+      `${run.at(-1)} & call set "AC_EL=%%errorlevel%%" & call ${chcp} %%AC_CP: =%% >nul & call exit /b %%AC_EL%%`,
+    );
+  } else lines.push(...run);
+  return lines.map((line) => `${line}\r\n`).join("");
+}
+
+export function ensureLauncher({ root, version, dir, node = process.execPath }) {
   const win = process.platform === "win32";
   const target = path.join(dir || "", win ? CMD : SH);
   try {
@@ -104,8 +151,10 @@ export function ensureLauncher({ root, version, dir }) {
 
     const shRoot = win ? root.replace(/\\/g, "/") : root;
     const shScript = `${shRoot.replace(/\/+$/, "")}/scripts/crew.mjs`.replace(/'/g, "'\\''");
+    const exe = nodePath(node);
+    const shNode = (win ? exe.replace(/\\/g, "/") : exe).replace(/'/g, "'\\''");
     const sh =
-      `#!/bin/sh\n# agents-crew v=${ver} root=${shRoot}\nexec node '${shScript}' "$@"\n`;
+      `#!/bin/sh\n# agents-crew v=${ver} root=${shRoot}\nnode='${shNode}'\n[ -x "$node" ] || node=node\nexec "$node" '${shScript}' "$@"\n`;
     const r1 = place(path.join(dir, SH), sh, ver, root, 0o755);
     changed ||= r1.changed;
     skipped ||= r1.skipped;
@@ -115,8 +164,7 @@ export function ensureLauncher({ root, version, dir }) {
         skipped ||= "unsafe path";
       } else {
         const winRoot = root.replace(/\//g, "\\").replace(/\\+$/, "");
-        const cmd =
-          `@echo off\r\nrem agents-crew v=${ver} root=${winRoot}\r\nnode "${winRoot}\\scripts\\crew.mjs" %*\r\n`;
+        const cmd = cmdText(ver, winRoot, exe);
         const r2 = place(path.join(dir, CMD), cmd, ver, root);
         changed ||= r2.changed;
         skipped ||= r2.skipped;

@@ -569,6 +569,21 @@ function fitAlways(list) {
   return end < 0 ? list : list.slice(0, end);
 }
 
+// Whether a trigger matches this event ("session", "prompt" or "subagent"): (trigger) => boolean.
+export function triggerTest(event, { prompt, role, repo } = {}) {
+  const ev = EVENTS[event];
+  const words = event === "prompt" ? textWords(prompt) : null;
+  const paths = event === "prompt" ? promptPaths(prompt, repo) : [];
+  return (t) => {
+    if (!ev.types.includes(t.type)) return false;
+    if (t.type === "always") return true;
+    if (t.type === "role") return t.value === role;
+    if (t.type === "path") return paths.some((p) => globMatch(t.value, p));
+    const need = triggerWords(t.value);
+    return need.length > 0 && need.every((w) => words.has(w));
+  };
+}
+
 // Memories to inject for an event: "session" (always), "prompt" (topic, path) or "subagent" (role,
 // always). Only approved memories with a matching trigger. Session and subagent order: score (best match
 // weight * importance), more triggers matched, repo over global, path over topic, newest. Prompt order:
@@ -580,16 +595,7 @@ function fitAlways(list) {
 export function matchMemories(db, { repo, event, prompt, role, exclude = [] } = {}) {
   const ev = EVENTS[event];
   if (!ev) throw new RangeError(`unknown event ${event}`);
-  const words = event === "prompt" ? textWords(prompt) : null;
-  const paths = event === "prompt" ? promptPaths(prompt, repo) : [];
-  const hit = (t) => {
-    if (!ev.types.includes(t.type)) return false;
-    if (t.type === "always") return true;
-    if (t.type === "role") return t.value === role;
-    if (t.type === "path") return paths.some((p) => globMatch(t.value, p));
-    const need = triggerWords(t.value);
-    return need.length > 0 && need.every((w) => words.has(w));
-  };
+  const hit = triggerTest(event, { prompt, role, repo });
   const skip = new Set(exclude);
   const found = [];
   for (const m of activeVisible(db, repo)) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// crew: one command for logs, stats, notes, todos, memories, backups, dashboard, database, config, agents and updates.
+// crew: one command for logs, stats, notes, todos, memories, backups, dashboard, database, config, agents, setup and updates.
 // Subcommands load lazily so `crew log` stays fast.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -21,6 +21,7 @@ const USAGE = `Usage: crew <command> [args]
   agents     list | add | edit | rm crew agents
   update     update Claude Code, Codex, caveman, CodeGraph and the plugin
   setup      install and check caveman, caveman-blocks and CodeGraph
+  init       set up this git repo (CodeGraph index, caveman-blocks, config)
   version    print the version
   help       show this help
 
@@ -42,6 +43,7 @@ const MODULES = {
   server: "./cli/server.mjs",
   update: "./cli/update.mjs",
   setup: "./cli/setup.mjs",
+  init: "./cli/init.mjs",
 };
 
 function version() {

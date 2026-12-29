@@ -161,6 +161,8 @@ describe("crew setup: states", () => {
     assert.match(row(r.text, "caveman-blocks"), /ok +0\.1\.0/);
     assert.match(row(r.text, "codegraph"), /ok +1\.6\.7/);
     assert.match(r.text, /Nothing to install/);
+    assert.match(r.text, /Next: run `crew init` inside a repo/);
+    assert.doesNotMatch((await box.setup({ check: true })).text, /crew init/);
     assert.deepEqual(installs(box), []);
     assert.deepEqual(r.downloads, []);
     assertSafe(box);
@@ -229,6 +231,7 @@ describe("crew setup: consent", () => {
       const r = await box.setup(opts);
       assert.equal(r.code, code, r.text);
       assert.match(r.text, message);
+      assert.doesNotMatch(r.text, /run `crew init`/);
       assert.deepEqual(installs(box), []);
       assert.deepEqual(r.downloads, []);
     });

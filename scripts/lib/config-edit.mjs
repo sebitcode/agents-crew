@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { findUp, logDir, validateConfigData } from "../hooks/lib.mjs";
+import { CONFIG_MAX_BYTES, findUp, logDir, validateConfigData } from "../hooks/lib.mjs";
 
 export class ConfigEditError extends Error {
   constructor(code, message) {
@@ -105,10 +105,15 @@ export function parseValue(text) {
   }
 }
 
+// loadConfig ignores a file over CONFIG_MAX_BYTES: such a file is never rewritten, and none is made.
+const tooBig = (path, why) => new ConfigEditError("TOO_BIG", `${path} ${why} ${CONFIG_MAX_BYTES / 1024} KB, so it is ignored. Nothing was written. Shrink it with \`crew config edit\`.`);
+
 function writeAtomic(path, data) {
+  const text = `${JSON.stringify(data, null, 2)}\n`;
+  if (Buffer.byteLength(text) > CONFIG_MAX_BYTES) throw tooBig(path, "would be larger than");
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`);
+  writeFileSync(tmp, text);
   let lastErr;
   for (let i = 0; i < 10; i++) {
     try {
@@ -148,6 +153,7 @@ function blocking(before, after, key) {
 
 function apply({ path, key, mutate }) {
   const kind = kindOf(path);
+  if (existsSync(path) && statSync(path).size > CONFIG_MAX_BYTES) throw tooBig(path, "is larger than");
   const data = readFileData(path);
   const before = structuredClone(data);
   const warningsBefore = validateConfigData(before, kind).warnings;
@@ -220,5 +226,6 @@ export function editFile({ path, editor } = {}) {
   const res = spawnSync(parts[0], [...parts.slice(1), path], { stdio: "inherit", shell: false });
   if (res.error) throw new ConfigEditError("EDITOR", `could not run editor ${parts[0]}: ${res.error.message}`);
   const data = readFileData(path);
-  return { path, warnings: validateConfigData(data, kindOf(path)).warnings };
+  const ignored = existsSync(path) && statSync(path).size > CONFIG_MAX_BYTES ? [`larger than ${CONFIG_MAX_BYTES / 1024} KB, the whole file is ignored`] : [];
+  return { path, warnings: [...ignored, ...validateConfigData(data, kindOf(path)).warnings] };
 }

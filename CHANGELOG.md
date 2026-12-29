@@ -6,6 +6,62 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
+After updating, open one new chat before you use `crew` in a terminal: that chat replaces the old launcher.
+
+### Security
+- A cloned repo can no longer run its own programs through CodeGraph or caveman
+  when `crew` starts them, including the automatic indexing at session start. Such a repo is skipped,
+  and `crew init` says why. Update if you use the automatic indexing.
+- Windows: the `crew` command no longer picks up programs from the folder you run it in, and it starts
+  the Node.js it was installed with.
+- `crew` ignores PATH entries that are relative or lie inside the current repo.
+- `crew init` refuses links and unexpected file types that could make it write outside the repo.
+- The index of a new clone at an old path is no longer synced automatically.
+- Control sequences in tool output and paths are removed.
+- `crew` indexes a repo only when its local git settings cannot start a program. A folder that arrives
+  with its own `.git` (an unpacked archive, a copy) is only partly covered: do not index one you do not
+  trust.
+
+### Added
+- `crew init` (and `/agents-crew:crew-init`) sets up the current git repo: CodeGraph index,
+  `caveman-blocks init` and, with `--with-config`, an empty `.agents-crew.json`. It shows the commands
+  before it asks, builds an unfinished index again and never commits. The session start hints suggest it
+  in place of the separate commands when the `crew` launcher exists, and `crew setup` ends by
+  pointing to it.
+- Dashboard Context tab: what a new chat of a listed repo would be given at session start, with each
+  message and at subagent start; the memories, todos and notes in it and why; what was left out; and
+  the settings that differ from the default, each with the file it is set in and the command to change
+  it, ready to copy. What was left out shows its text, and a repo whose folder is gone is marked.
+- Dashboard Sessions tab: the injected context that a backed-up chat recorded, folded at its place in
+  Conversation and in the detail panel of Log. The count of items opens them all in one list, with a
+  jump to the place of each one. Long texts show their start and a `Show all` button.
+- Dashboard data for chats: `/api/backup/outline` (one short line per entry), `/api/backup/find`
+  (text search in one chat), and `call` and `failed` on tool entries of `/api/backup`.
+
+### Changed
+- The session, prompt and subagent hooks build their text in `scripts/lib/inject.mjs`, shared with
+  the preview. Their output is unchanged.
+- Dashboard Sessions tab rebuilt. One chat list grouped by day, with titles, repo color, time and
+  message count; empty chats are folded. Each chat has two views that keep the same place:
+  Conversation (`Messages`, `With steps`, `My requests`) and Log (one row per action, a map of the
+  requests, filters, a detail panel and arrow keys). A call and its result are one step, failures show
+  without opening anything, and `Find in this chat` searches the whole chat. Long chats load as you
+  move. Auto-refresh now also updates this tab. The old category filters are replaced by the Log filters.
+- Dashboard, Project tab with all repos: todos are grouped by repo in foldable lists, and each rule
+  shows its repo. Click a repo name to show only that repo. Rules for every repo say `All repos`.
+- Session titles are the first real request, up to 200 characters, with a leading link moved to the
+  end. Existing backups are retitled at later session starts, or all at once by `crew:backup run`.
+- A repo with other local git settings, such as include files, aliases or its own filters (git-crypt,
+  nbstripout), is not indexed automatically; the next chat says why. Run `codegraph init` there yourself.
+  git-lfs is not affected.
+
+### Fixed
+- A config file over 64 KB is ignored with a warning, and `crew config` does not rewrite it.
+- Hooks no longer fail on input that is not a JSON object.
+- Windows: `crew` returns the right exit code when a path holds non-ASCII characters.
+
 ## [0.4.1] - 2026-12-29
 
 ### Added

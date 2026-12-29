@@ -30,7 +30,9 @@ export function installedEntry(env = process.env) {
 // Spawn plan for bin and args, no shell. A Windows .cmd/.bat needs cmd.exe: plain args go as they are,
 // others are quoted, and text that cmd.exe would expand inside quotes is refused.
 export function binPlan(bin, args, env = process.env, platform = process.platform) {
-  if (platform !== "win32" || !/\.(cmd|bat)$/i.test(bin)) return { cmd: bin, argv: args, opts: { shell: false } };
+  // cmd.exe looks in the current folder before PATH: turn that lookup off, for the child's children too.
+  const safe = platform === "win32" ? { env: { ...env, NoDefaultCurrentDirectoryInExePath: "1" } } : {};
+  if (platform !== "win32" || !/\.(cmd|bat)$/i.test(bin)) return { cmd: bin, argv: args, opts: { shell: false, ...safe } };
   if (bin.includes("%")) throw new Error(`cannot run ${bin}: cmd.exe expands "%" in a path. Move it to a folder without "%".`);
   const line = args.map((a) => {
     if (/^[A-Za-z0-9._@=:\\/-]+$/.test(a)) return a;
@@ -38,11 +40,10 @@ export function binPlan(bin, args, env = process.env, platform = process.platfor
     return `"${a}"`;
   });
   // /s strips the first and last quote of the line, so the whole line gets one extra pair (paths with spaces).
-  // cmd.exe looks in the current folder before PATH: turn that lookup off.
   return {
     cmd: env.ComSpec || env.COMSPEC || "cmd.exe",
     argv: ["/d", "/s", "/c", `""${bin}" ${line.join(" ")}"`],
-    opts: { shell: false, windowsVerbatimArguments: true, env: { ...env, NoDefaultCurrentDirectoryInExePath: "1" } },
+    opts: { shell: false, windowsVerbatimArguments: true, ...safe },
   };
 }
 

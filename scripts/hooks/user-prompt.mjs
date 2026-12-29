@@ -9,6 +9,7 @@
 
 import { crewMode, loadConfig, readStdin, emit } from "./lib.mjs";
 import { ensureServer, touchLease } from "../dashboard/lifecycle.mjs";
+import { joinBlocks, pressureBlock, promptFlags, triageBlock } from "../lib/inject.mjs";
 
 const input = await readStdin();
 
@@ -18,21 +19,18 @@ if (crewMode() !== "off") {
     if (touchLease(input.session_id)) ensureServer();
   } catch {}
 }
-const prompt = String(input.prompt ?? "").trim();
-
-const optedOut = /^(\/solo\b|solo:|no crew:)/i.test(prompt);
-const tooShort = prompt.length < 12 || (prompt.endsWith("?") && prompt.length < 80); // "ok", "continue", short questions
+const { prompt, optedOut, tooShort, slash } = promptFlags(input.prompt);
 
 const crewOn = crewMode() !== "off";
-const nag = crewOn && !optedOut && !tooShort && !prompt.startsWith("/");
+const nag = crewOn && !optedOut && !tooShort && !slash;
 
 // Context notes (silent, additionalContext only): matching memories, relevant notes and a maintenance nudge.
 // Lazy import, and only when a notes DB exists. AGENTS_CREW_NOTES=off disables it.
 // A short prompt still gets matching memories (promptNotes leaves out the rest).
-let noteText = "";
-if (crewOn && !optedOut && prompt && !prompt.startsWith("/") && String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {
+const noteBlocks = [];
+if (crewOn && !optedOut && prompt && !slash && String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {
   try {
-    noteText = await (await import("../lib/notes.mjs")).promptNotes({ cwd: input.cwd ?? process.cwd(), session: input.session_id, prompt });
+    noteBlocks.push(...(await (await import("../lib/notes.mjs")).promptBlocks({ cwd: input.cwd ?? process.cwd(), session: input.session_id, prompt })));
   } catch {}
 }
 
@@ -47,21 +45,9 @@ if (crewOn && !optedOut && String(process.env.AGENTS_CREW_NOTES ?? "on").toLower
       threshold: n.compact_threshold_tokens ?? nl.COMPACT_THRESHOLD,
       step: n.compact_step_tokens ?? nl.COMPACT_STEP,
     });
-    if (text) noteText = [noteText, text].filter(Boolean).join("\n");
+    if (text) noteBlocks.push(pressureBlock(text));
   } catch {}
 }
 
-if (nag || noteText) {
-  emit(
-    "UserPromptSubmit",
-    [
-      nag &&
-        "Agents Crew: triage. If not trivial, follow `crew-orchestrator`: " +
-          "set role, tier, effort per task. Delegate; do not do it yourself. " +
-          "First show one line: `Triage: <size> (<signal>), <roles to dispatch, or no dispatch because ...>`. Unknown cause = Large.",
-      noteText,
-    ]
-      .filter(Boolean)
-      .join("\n"),
-  );
-}
+const blocks = [...(nag ? [triageBlock()] : []), ...noteBlocks];
+if (blocks.length) emit("UserPromptSubmit", joinBlocks(blocks));

@@ -511,6 +511,44 @@ test("dashboard server", async (t) => {
     assert.ok(Buffer.from(await r.arrayBuffer()).equals(readFileSync(srcB)));
   });
 
+  await t.test("/api/backup/outline: one short item per entry, maps to /api/backup offsets", async () => {
+    const get = async (q) => (await fetch(base + "/api/backup/outline?" + q)).json();
+    const j = await get("id=sess-alpha");
+    assert.deepEqual([j.id, j.total, j.all, j.offset, j.limit, j.items.length], ["sess-alpha", 14, 14, 0, 10000, 14]);
+    assert.deepEqual(j.items[3], { n: 3, cat: "tool_use", ts: j.items[3].ts, name: "Bash", call: "tu1", text: "ls" });
+    assert.deepEqual([j.items[4].cat, j.items[4].call, j.items[4].text], ["tool_result", "tu1", "a.txt"]);
+    const page = await get("id=sess-alpha&offset=3&limit=2");
+    assert.deepEqual(page.items.map((i) => i.n), [3, 4]);
+    const some = await get("id=sess-alpha&kinds=user,tool_result");
+    assert.deepEqual([some.total, some.items.map((i) => i.n)], [2, [0, 4]]);
+    const full = await (await fetch(base + "/api/backup?id=sess-alpha&kinds=user,tool_result&offset=1&limit=1")).json();
+    assert.equal(full.entries[0].call, some.items[1].call);
+    assert.equal((await fetch(base + "/api/backup/outline?id=nope")).status, 404);
+    for (const bad of ["", "id=../x", "id=sess-alpha&limit=0", "id=sess-alpha&limit=20001", "id=sess-alpha&offset=-1", "id=sess-alpha&kinds=nope"]) {
+      assert.equal((await fetch(base + "/api/backup/outline?" + bad)).status, 400, bad);
+    }
+    assert.equal((await raw("/api/backup/outline?id=sess-alpha", { host: "evil.example" })).status, 403);
+    assert.equal((await raw("/api/backup/outline?id=sess-alpha", { method: "POST" })).status, 405);
+  });
+
+  await t.test("/api/backup/find: hits by outline position, bad queries", async () => {
+    const get = async (q) => (await fetch(base + "/api/backup/find?" + q)).json();
+    const j = await get("id=sess-alpha&q=REFACTOR");
+    assert.deepEqual(j, { id: "sess-alpha", q: "REFACTOR", total: 1, offset: 0, limit: 200, more: false, hits: [{ n: 0, cat: "user", snippet: "refactor the parser" }] });
+    const some = await get("id=sess-alpha&q=m&limit=2");
+    assert.equal(some.more, true);
+    assert.equal(some.hits.length, 2);
+    assert.ok(some.total > 2);
+    assert.equal((await get("id=sess-alpha&q=a.txt&kinds=tool_result")).hits[0].n, 4);
+    assert.equal((await get("id=sess-alpha&q=zzz")).total, 0);
+    assert.equal((await fetch(base + "/api/backup/find?id=nope&q=a")).status, 404);
+    for (const bad of ["id=sess-alpha", "id=sess-alpha&q=", "id=sess-alpha&q=%20%20", "id=sess-alpha&q=" + "a".repeat(201), "id=../x&q=a", "id=sess-alpha&q=a&limit=0", "id=sess-alpha&q=a&limit=1001", "id=sess-alpha&q=a&kinds=nope"]) {
+      assert.equal((await fetch(base + "/api/backup/find?" + bad)).status, 400, bad);
+    }
+    assert.equal((await raw("/api/backup/find?id=sess-alpha&q=a", { host: "evil.example" })).status, 403);
+    assert.equal((await raw("/api/backup/find?id=sess-alpha&q=a", { method: "POST" })).status, 405);
+  });
+
   await t.test("backup routes keep the Host and Sec-Fetch-Site checks", async () => {
     for (const path of ["/api/backups", "/api/backup?id=sess-beta", "/api/backup.jsonl?id=sess-beta"]) {
       assert.equal((await raw(path, { host: "evil.example" })).status, 403, path);

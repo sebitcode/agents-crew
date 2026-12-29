@@ -14,6 +14,7 @@ import {
   statSync, unlinkSync, utimesSync, writeFileSync, writeSync,
 } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
+import { homedir } from "node:os";
 import { brotliCompressSync, brotliDecompressSync, constants } from "node:zlib";
 import { logDir } from "../hooks/lib.mjs";
 
@@ -24,9 +25,11 @@ export const MAX_RAW_VIEW_BYTES = 50 * 1024 * 1024; // dashboard / show refuse t
 export const ENTRY_TEXT_MAX = 20 * 1024; // chars per normalised entry
 export const LOCK_STALE_MS = 10_000;
 const EST_MS_PER_MB = 12; // parse + compress at quality 3, measured; used only to time-box catch-up
-export const TITLE_MAX = 48;
-export const TITLE_WORDS = 5; // words kept from each of the two user messages
-export const TITLE_VERSION = 4; // index entries without title_v 4 get retitled (and images counted) from their .br backup
+export const TITLE_MAX = 200;
+export const TITLE_VERSION = 5; // index entries with a lower or no title_v get retitled (and images counted) from their .br backup
+export const SUMMARY_MAX = 120; // chars of one outline line and of one find snippet
+export const FIND_QUERY_MAX = 200; // chars
+const RETITLE_MS = 300; // retitle time for a run that asked for no catch-up (SessionEnd)
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024; // largest decoded image the dashboard serves
 export const IMAGE_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
 export const IMAGE_REF_RE = /^\d{1,7}(\.\d{1,4}){1,2}$/;
@@ -187,29 +190,40 @@ const oneLine = (t) => t.replace(/\s+/g, " ").trim();
 // Text the harness injects as a user turn; never typed by the human.
 const NOT_TYPED = ["<command-message>", "<local-command-stdout>", "<bash-input>", "<bash-stdout>", "<system-reminder>", "<environment_context>", "Caveat:"];
 
-// Session title: first two real user messages, each cut to TITLE_WORDS words (a leading /command is dropped
-// unless it is all there is), joined with " · ", at most TITLE_MAX chars. Longer cuts at a word boundary, adds "…".
-export function makeTitle(parts) {
-  const words = parts.slice(0, 2).map((p) => {
-    const w = String(p).split(/\s+/).filter(Boolean);
-    if (w.length > 1 && w[0].startsWith("/")) w.shift();
-    return w.slice(0, TITLE_WORDS).join(" ");
-  });
-  const t = oneLine(words.join(" · "));
-  if (t.length <= TITLE_MAX) return t;
-  let cut = t.slice(0, TITLE_MAX - 1);
+// Also injected as user text; skipped for titles only (the reader's categories do not use this list).
+const NOT_TITLE = [...NOT_TYPED, "# AGENTS.md instructions", "<user_instructions>", "<external_codex_apps_open_page>", "<local-command-caveat>", "<ide_opened_file>", "<ide_selection>", "<task-notification>", "[Request interrupted"];
+
+// At most max chars. Longer cuts at a word boundary (hard when that would lose over half), adds "…".
+function shorten(t, max) {
+  if (t.length <= max) return t;
+  let cut = t.slice(0, max - 1);
   const sp = cut.lastIndexOf(" ");
-  if (sp > 0) cut = cut.slice(0, sp + 1);
-  return cut + "…";
+  if (sp > max / 2) cut = cut.slice(0, sp + 1);
+  return cut.replace(/[\uD800-\uDBFF]$/, "") + "…";
 }
 
+const BARE_COMMAND = /^\/[\w:-]+$/;
+const URL_WORD = /^<?https?:\/\/\S+$/i;
+
+// Session title: the first real user request (a message that is only a /command is passed over when another
+// follows), one line, at most TITLE_MAX chars. A leading /command is dropped unless it is all there is;
+// leading URLs move to the end when there is other text.
+export function makeTitle(parts) {
+  const list = parts.map((p) => oneLine(String(p))).filter(Boolean);
+  const w = (list.find((p) => !BARE_COMMAND.test(p)) ?? list[0] ?? "").split(" ");
+  if (w.length > 1 && BARE_COMMAND.test(w[0])) w.shift();
+  const first = w.findIndex((x) => !URL_WORD.test(x) && !/^[-–—:|,.]+$/.test(x));
+  if (first > 0) w.push(...w.splice(0, first).filter((x) => URL_WORD.test(x)));
+  return shorten(w.join(" "), TITLE_MAX);
+}
+
+// Typed text of a user line: injected blocks are left out. tool_result blocks are not text blocks: they give "".
 function userText(o) {
   const c = o.message?.content ?? o.payload?.content;
-  if (typeof c === "string") return c;
-  if (Array.isArray(c)) {
-    return c.filter((b) => b && (b.type === "text" || b.type === "input_text") && typeof b.text === "string").map((b) => b.text).join("\n");
-  }
-  return "";
+  const blocks = typeof c === "string" ? [c]
+    : Array.isArray(c) ? c.filter((b) => b && (b.type === "text" || b.type === "input_text") && typeof b.text === "string").map((b) => b.text)
+    : [];
+  return blocks.map((t) => t.trimStart()).filter((t) => !NOT_TITLE.some((p) => t.startsWith(p))).join("\n");
 }
 
 // Base64 image blocks (user content, or inside a tool_result content array): { media_type, bytes } or null.
@@ -271,12 +285,12 @@ export function scanTranscript(text, fallbackCwd) {
     messages++;
     images += countImages(o.message?.content);
     if (role === "user" && texts.length < 2 && o.isMeta !== true && o.isCompactSummary !== true && o.isVisibleInTranscriptOnly !== true) {
-      const raw = oneLine(userText(o).slice(0, 600)); // tool_result blocks are not text blocks: they give ""
+      const raw = oneLine(userText(o).slice(0, 4000));
       if (!raw) continue;
       if (raw.startsWith("<command-name>")) {
         const m = /^<command-name>\s*([^<]*?)\s*<\/command-name>/.exec(raw);
         if (m?.[1] && cmds.length < 2) cmds.push(m[1]);
-      } else if (!NOT_TYPED.some((p) => raw.startsWith(p))) texts.push(raw);
+      } else texts.push(raw);
     }
   }
   const title = makeTitle(texts.length ? texts : cmds);
@@ -476,9 +490,12 @@ export function runBackup(opts = {}) {
     // Old entries (title_v below current): retitle from the .br backup; same budget and limit as the catch-up.
     let retitled = 0;
     const tRe = Date.now();
-    for (const [id, e] of index) {
-      if (e.title_v === TITLE_VERSION) continue;
-      if (retitled >= limit || Date.now() - tRe + ((Number(e.bytes_raw) || 0) / 1e6) * EST_MS_PER_MB > budgetMs) break;
+    // A run without catch-up (SessionEnd) gets a short budget, so a version bump never retitles everything there.
+    const reMs = budgetMs !== Infinity || opts.useIndex || opts.siblings || opts.dirs ? budgetMs : RETITLE_MS;
+    for (const [id, e] of [...index].sort((a, b) => entryTime(b[1]) - entryTime(a[1]))) {
+      if (e.title_v >= TITLE_VERSION) continue; // newer ones were titled by a newer plugin
+      if (retitled >= limit) break;
+      if (Date.now() - tRe + ((Number(e.bytes_raw) || 0) / 1e6) * EST_MS_PER_MB > reMs) continue; // too big for what is left
       try {
         const file = backupFilePath(id, e);
         if (!file) continue;
@@ -568,34 +585,83 @@ export function readBackup(id, { maxBytes = MAX_RAW_VIEW_BYTES } = {}) {
 
 // ---- Reading a transcript as a conversation ----
 
-const clip = (t) => {
+const clip = (t, max) => {
   const s = typeof t === "string" ? t : t == null ? "" : String(t);
-  return s.length > ENTRY_TEXT_MAX ? { text: s.slice(0, ENTRY_TEXT_MAX), truncated: true } : { text: s };
+  return s.length > max ? { text: s.slice(0, max), truncated: true } : { text: s };
 };
 
+const INDENT_DEPTH_MAX = 16; // a value nested deeper is written on one line: indenting grows with the depth
+const VALUE_DEPTH_MAX = 1000; // JSON.stringify recurses: a value nested deeper is not written at all
+
+// Levels of nesting of a parsed value, counted without recursion; stops just past `max`.
+function nesting(value, max) {
+  let deepest = 0;
+  const todo = [[value, 1]];
+  while (todo.length && deepest <= max) {
+    const [v, level] = todo.pop();
+    if (v === null || typeof v !== "object") continue;
+    if (level > deepest) deepest = level;
+    for (const child of Object.values(v)) if (child !== null && typeof child === "object") todo.push([child, level + 1]);
+  }
+  return deepest;
+}
+
+// A transcript value as text: indented, or compact when it is deeply nested or already past ENTRY_TEXT_MAX.
 function stringify(v) {
   if (typeof v === "string") return v;
   if (v === undefined || v === null) return "";
   try {
-    return JSON.stringify(v, null, 2);
+    const depth = nesting(v, VALUE_DEPTH_MAX);
+    if (depth > VALUE_DEPTH_MAX) return `[value nested more than ${VALUE_DEPTH_MAX} levels deep]`;
+    const compact = JSON.stringify(v);
+    return depth > INDENT_DEPTH_MAX || compact.length > ENTRY_TEXT_MAX ? compact : JSON.stringify(v, null, 2);
   } catch {
-    return String(v);
+    return "[value too large to show]";
   }
 }
 
 function blockText(content) {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
-    return content.map((b) => (typeof b === "string" ? b : isObj(b) ? (typeof b.text === "string" ? b.text : b.type === "image" ? "[image]" : stringify(b)) : stringify(b))).join("\n");
+    return content.map((b) => (typeof b === "string" ? b : isObj(b) ? (typeof b.text === "string" ? b.text : b.type === "image" || b.type === "input_image" ? "[image]" : stringify(b)) : stringify(b))).join("\n");
   }
   return stringify(content);
 }
 
+// A Codex output made of content blocks reads as their texts; anything else stays as it is.
+const outputText = (output) => (Array.isArray(output) && output.every((b) => typeof b?.type === "string") ? blockText(output) : stringify(output));
+
+// A Codex output is failed only when its harness says so: success flag, exit code in the header or metadata,
+// or "Script failed". A text header counts only with its "Output:" line; what follows belongs to the tool, as
+// does JSON text without the harness's metadata.
+function codexFailed(output) {
+  if (isObj(output)) return output.success === false || Number(output.metadata?.exit_code) > 0;
+  const s = typeof output === "string" ? output : Array.isArray(output) ? String(output[0]?.text ?? "") : "";
+  if (s.startsWith("{")) {
+    try {
+      const j = JSON.parse(s);
+      return isObj(j?.metadata) && codexFailed(j);
+    } catch {
+      return false;
+    }
+  }
+  if (/^Script failed\r?\nWall time/.test(s)) return true;
+  if (!/^(Exit code:|Chunk ID:|Wall time:)/.test(s)) return false;
+  const end = s.search(/^Output:/m);
+  if (end < 0) return false;
+  const head = s.slice(0, end);
+  const m = /^(?:Exit code:|Process exited with code) (-?\d+)\s*$/m.exec(head);
+  return !!m && Number(m[1]) !== 0;
+}
+
 // JSONL text -> [{ i, ts, role: user|assistant|system|tool, kind: text|tool_use|tool_result|thinking|other, name?, text, truncated?, meta? }]
 // meta: true marks harness-injected entries (system role, isMeta, compact summary, command output, system-reminder...).
+// call: the tool call id, on tool_use, its tool_result and the images inside that result.
+// failed: true on a tool_result the transcript states as failed.
 // Image entries are { i, ts, role, kind: "image", media_type, bytes, ref }; ref is "<line>.<block>" or "<line>.<block>.<sub>".
 // i is the 0-based line number in the file. Housekeeping lines (snapshots, hook output, api traces) are dropped.
-export function normalizeEntries(text) {
+// max: chars kept per entry (find passes Infinity to see the whole text).
+export function normalizeEntries(text, { max = ENTRY_TEXT_MAX } = {}) {
   const out = [];
   const toolNames = new Map();
   const lines = text.split("\n");
@@ -610,19 +676,22 @@ export function normalizeEntries(text) {
     if (!isObj(o)) continue;
     const ts = typeof o.timestamp === "string" ? o.timestamp : null;
     let metaLine = false; // isMeta, compact summary or transcript-only line: shown under "system"
-    const push = (role, kind, body, name) => {
+    const push = (role, kind, body, name, call, failed) => {
       const e = { i, ts, role, kind };
       if (name) e.name = String(name);
-      Object.assign(e, clip(body));
+      if (call) e.call = String(call);
+      if (failed) e.failed = true;
+      Object.assign(e, clip(body, max));
       const t = e.text.trimStart();
       if (role === "system" || metaLine || (role === "user" && kind === "text" && (t.startsWith("<command-name>") || NOT_TYPED.some((p) => t.startsWith(p))))) e.meta = true;
       out.push(e);
     };
     // Image entries never carry the data: the dashboard fetches it by ref (see extractImage).
-    const pushImage = (role, b, ref) => {
+    const pushImage = (role, b, ref, call) => {
       const info = imageInfo(b);
       if (!info) return false;
       const e = { i, ts, role, kind: "image", media_type: info.media_type, bytes: info.bytes, ref };
+      if (call) e.call = String(call);
       if (metaLine) e.meta = true;
       out.push(e);
       return true;
@@ -645,10 +714,10 @@ export function normalizeEntries(text) {
           else if (b.type === "redacted_thinking") push("assistant", "thinking", "[redacted]");
           else if (b.type === "tool_use") {
             if (b.id) toolNames.set(b.id, b.name);
-            push("tool", "tool_use", stringify(b.input), b.name);
+            push("tool", "tool_use", stringify(b.input), b.name, b.id);
           } else if (b.type === "tool_result") {
-            push("tool", "tool_result", blockText(b.content), toolNames.get(b.tool_use_id));
-            if (Array.isArray(b.content)) b.content.forEach((x, si) => pushImage("tool", x, `${i}.${bi}.${si}`));
+            push("tool", "tool_result", blockText(b.content), toolNames.get(b.tool_use_id), b.tool_use_id, b.is_error === true);
+            if (Array.isArray(b.content)) b.content.forEach((x, si) => pushImage("tool", x, `${i}.${bi}.${si}`, b.tool_use_id));
           } else if (b.type === "image") {
             if (!pushImage(role, b, `${i}.${bi}`)) push(role, "other", "[image]");
           }
@@ -663,12 +732,191 @@ export function normalizeEntries(text) {
       if (p.type === "message" && (p.role === "user" || p.role === "assistant")) push(p.role, "text", blockText(p.content));
       else if (p.type === "function_call") {
         if (p.call_id) toolNames.set(p.call_id, p.name);
-        push("tool", "tool_use", stringify(p.arguments), p.name);
-      } else if (p.type === "function_call_output") push("tool", "tool_result", stringify(p.output), toolNames.get(p.call_id));
+        push("tool", "tool_use", stringify(p.arguments), p.name, p.call_id);
+      } else if (p.type === "function_call_output") push("tool", "tool_result", outputText(p.output), toolNames.get(p.call_id), p.call_id, codexFailed(p.output));
       else if (p.type === "reasoning") push("assistant", "thinking", blockText(p.summary));
     }
   }
   return out;
+}
+
+// ---- Injected context ----
+
+export const CONTEXT_TOTAL_MAX = 2 * 1024 * 1024; // chars of all items of one chat together
+// Hook events whose plain output the host adds to the context.
+const PLAIN_STDOUT_EVENTS = new Set(["SessionStart", "UserPromptSubmit", "SubagentStart"]);
+const TOOL_EVENTS = new Set(["PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest"]);
+
+// The first lines that only the Agents Crew hooks write.
+const CREW_TEXT = /^(?:Agents Crew(?: active\.|: triage\.)|Toolkit:\n(?:CodeGraph (?:index at |is indexing |may be indexing |installed, repo not indexed|auto-index skipped: )|Caveman (?:on PATH\. Noisy command|Blocks (?:in |installed, repo not initialised))|crew CLI not on PATH: run it as )|Memory check: unfinished work -> todo|Context large \(~\d+k tokens\), compaction may come soon|Relevant notes:\n- N\d+ \[|Memories[^\n]*:\n- M\d+ \[(?:preference|complaint|convention|gotcha) ★)/;
+
+const COMMAND_SCAN = 4096; // chars of a hook command that are looked at
+const SCRIPT_END = /\.(?:mjs|cjs|js|sh|ps1|py)$/;
+
+const tildePath = (p) => {
+  const home = homedir();
+  return sameKey(p).startsWith(sameKey(home)) && /^[\\/]/.test(p.slice(home.length)) ? `~${p.slice(home.length).replace(/\\/g, "/")}` : p;
+};
+
+// Where a hook's text came from: the plugin in its command's path, a text that names itself, the script
+// it runs, or the kind of hook the transcript states. "unknown" otherwise; nothing is guessed. Only a
+// name leaves the command, never the command itself.
+function hookSource(command, text, hookKind) {
+  const cmd = typeof command === "string" ? command.slice(0, COMMAND_SCAN) : "";
+  const plugin = /[\\/]plugins[\\/]cache[\\/][^\\/"']+[\\/]([^\\/"']+)[\\/]/.exec(cmd)?.[1];
+  if (plugin) return plugin;
+  if (CREW_TEXT.test(text)) return "agents-crew";
+  // Whole words first, then their ending: one regex over the command would backtrack quadratically.
+  const script = cmd.match(/[\w.-]+/g)?.find((w) => SCRIPT_END.test(w) && w.lastIndexOf(".") > 0);
+  if (script) return `hook script ${script}`;
+  return /^SettingsHook/.test(String(hookKind ?? "")) ? "settings hook" : "unknown";
+}
+
+// Codex: harness text in a developer message, or in a user message it wrote itself. null: typed or other.
+function codexInjected(role, text) {
+  const t = text.trimStart();
+  const tag = /^<([A-Za-z_][A-Za-z_ ]{2,60})>/.exec(t)?.[1];
+  if (role === "developer") {
+    if (CREW_TEXT.test(t)) return { kind: "developer", source: "agents-crew" };
+    return { kind: "developer", source: tag ? `codex: ${tag}` : "unknown" };
+  }
+  if (t.startsWith("# AGENTS.md instructions")) return { kind: "instructions", source: "AGENTS.md" };
+  if (tag === "user_instructions") return { kind: "instructions", source: "codex: user_instructions" };
+  return tag === "environment_context" ? { kind: "environment", source: "codex: environment_context" } : null;
+}
+
+const typedByUser = (e) => e.role === "user" && !e.meta && (e.kind === "image" || (e.kind === "text" && !NOT_TITLE.some((p) => e.text.trimStart().startsWith(p))));
+// Prompts that the prompt hooks answer but that are not typed text.
+const OTHER_PROMPTS = ["<command-message>", "<command-name>", "<task-notification>"];
+const isPrompt = (e) => typedByUser(e) || (e.role === "user" && e.kind === "text" && OTHER_PROMPTS.some((p) => e.text.trimStart().startsWith(p)));
+
+// What the transcript records as added to the context, in file order:
+// { items: [{ n, event, source, kind, text, cut? }], note? }. `entries` is normalizeEntries(text): n is the
+// position there (the outline's n) of the entry that the item belongs to or precedes. The entries
+// themselves do not change. event is null for text that no hook added.
+export function injectedContext(text, entries, { itemMax = ENTRY_TEXT_MAX, totalMax = CONTEXT_TOTAL_MAX } = {}) {
+  const lines = text.split("\n");
+  const found = []; // { line, event, call, source, kind, text }
+  const commands = new Map(); // "event\0text" -> hook command, from the hook's own output line
+  let codex = false;
+  for (let line = 0; line < lines.length; line++) {
+    const raw = lines[line];
+    if (!raw.includes('"attachment"') && !raw.includes('"response_item"') && !raw.includes('"session_meta"')) continue;
+    let o;
+    try {
+      o = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (!isObj(o)) continue;
+    if (o.type === "session_meta") codex = true;
+    if (o.type === "response_item" && o.payload?.type === "message" && (o.payload.role === "developer" || o.payload.role === "user")) {
+      codex = true;
+      for (const b of Array.isArray(o.payload.content) ? o.payload.content : []) {
+        if (typeof b?.text !== "string" || !b.text) continue;
+        const what = codexInjected(o.payload.role, b.text);
+        if (what) found.push({ line, event: null, ...what, text: b.text });
+      }
+      continue;
+    }
+    const a = o.type === "attachment" ? o.attachment : null;
+    if (!isObj(a)) continue;
+    const event = typeof a.hookEvent === "string" ? a.hookEvent : null;
+    const call = typeof a.toolUseID === "string" ? a.toolUseID : null;
+    if (a.type === "hook_additional_context") {
+      const parts = (Array.isArray(a.content) ? a.content : [a.content]).filter((c) => typeof c === "string");
+      parts.forEach((c, i) => {
+        if (c) found.push({ line, event, call, kind: "hook_context", text: c, hookKind: Array.isArray(a.hookKinds) ? a.hookKinds[i] : null });
+      });
+    } else if (a.type === "hook_success") {
+      let added;
+      try {
+        added = JSON.parse(a.stdout)?.hookSpecificOutput?.additionalContext;
+      } catch {
+        // Plain output.
+      }
+      if (typeof added === "string") commands.set(`${event}\0${added}`, a.command);
+      else if (typeof a.content === "string" && a.content && (PLAIN_STDOUT_EVENTS.has(event) || o.rendered !== undefined)) {
+        found.push({ line, event, call, kind: "hook_output", text: a.content, source: hookSource(a.command, a.content, Array.isArray(a.hookKinds) ? a.hookKinds[0] : null) });
+      }
+    } else if (a.type === "instructions") {
+      for (const f of Array.isArray(a.files) ? a.files : []) {
+        if (typeof f?.content !== "string" || !f.content) continue;
+        found.push({ line, event: null, kind: "instructions", text: f.content, source: typeof f.path === "string" && f.path ? tildePath(f.path) : "unknown" });
+      }
+    } else if (a.type === "session_context" && isObj(a.context)) {
+      for (const [key, value] of Object.entries(a.context)) {
+        const body = stringify(value);
+        if (body) found.push({ line, event: null, kind: "session_context", text: body, source: `session context: ${key}` });
+      }
+    }
+  }
+
+  const calls = new Map();
+  entries.forEach((e, n) => {
+    if (e.kind === "tool_use" && e.call) calls.set(e.call, n);
+  });
+  // promptAt[n]: the prompt that a hook running just before entry n answers: since the last reply, the
+  // last typed, command or notification message, else the last message the host wrote for the user (an
+  // isMeta user line, a system entry here). The first position of its line, so not an image after the text.
+  // null: the prompt has no entry of its own.
+  const hostPrompt = (e) => {
+    if (e.role !== "system" || e.kind !== "text") return false;
+    try {
+      const o = JSON.parse(lines[e.i]);
+      return o.type === "user" && o.isMeta === true;
+    } catch {
+      return false;
+    }
+  };
+  const promptAt = [null];
+  let asked = null;
+  let other = null;
+  let userStart = null; // first position of the last user line with text or an image
+  entries.forEach((e, n) => {
+    if (e.role === "assistant" || e.role === "tool") asked = other = null;
+    else if (e.role === "user") {
+      if (userStart === null || entries[userStart].i !== e.i) userStart = n;
+      if (isPrompt(e)) asked = userStart;
+      else if (e.kind === "text") other = userStart;
+    } else if (hostPrompt(e)) other = n;
+    promptAt.push(asked ?? other);
+  });
+  // First position whose line is at or after `line`.
+  const from = (line) => {
+    let lo = 0;
+    let hi = entries.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (entries[mid].i < line) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const position = (x) => {
+    if (TOOL_EVENTS.has(x.event) && calls.has(x.call)) return calls.get(x.call);
+    const next = from(x.line);
+    const last = Math.max(0, entries.length - 1);
+    if (entries[next]?.i === x.line) return next;
+    // Session and subagent start precede what follows. Codex hook text follows the prompt it answers.
+    if (x.event === "SessionStart" || x.event === "SubagentStart") return Math.min(next, last);
+    if (codex) return next > 0 && typedByUser(entries[next - 1]) ? next - 1 : Math.min(next, last);
+    if (x.event === null || x.event === "UserPromptSubmit") {
+      // No prompt since the last reply (a queued one has no entry): it precedes what follows.
+      return promptAt[next] ?? Math.min(next, last);
+    }
+    return Math.max(0, next - 1); // tool and stop hooks come after what they belong to
+  };
+
+  let total = 0;
+  const items = found.map((x) => {
+    const source = x.source ?? hookSource(commands.get(`${x.event}\0${x.text}`), x.text, x.hookKind);
+    const c = clip(x.text, Math.max(0, Math.min(itemMax, totalMax - total)));
+    total += c.text.length;
+    return { n: position(x), event: x.event, source: source.slice(0, 300), kind: x.kind, text: c.text, ...(c.truncated ? { cut: true } : {}) };
+  });
+  if (items.length) return { items };
+  return { items, note: codex ? "this Codex rollout records no injected context" : "this transcript records no injected context" };
 }
 
 // Plain-text rendering for the CLI: one block per entry.
@@ -687,6 +935,143 @@ export function entryCategory(e) {
   if (e.role === "system" || e.meta || e.kind === "other") return "system";
   if (e.kind === "thinking" || e.kind === "tool_use" || e.kind === "tool_result") return e.kind;
   return e.role === "assistant" ? "assistant" : "user";
+}
+
+const SUMMARY_KEYS = ["command", "cmd", "file_path", "notebook_path", "pattern", "query", "url", "path", "description", "skill", "prompt"];
+const CODEX_HEADER = /^(Chunk ID:|Wall time|Process exited|Original token count:|Total output lines:|Output:|Script (completed|failed|running))/;
+
+const firstLine = (t, skip) => oneLine(String(t).split("\n").find((l) => l.trim() && !skip?.test(l)) ?? "");
+
+// The argument that says what a tool call does.
+function callSummary(text) {
+  let input;
+  try {
+    input = JSON.parse(text);
+  } catch {
+    // Clipped at ENTRY_TEXT_MAX: take the first known key that is still whole.
+    for (const k of SUMMARY_KEYS) {
+      const m = new RegExp(`"${k}": ?("(?:[^"\\\\]|\\\\.)*")`).exec(text);
+      if (m) {
+        try {
+          return firstLine(JSON.parse(m[1]));
+        } catch {}
+      }
+    }
+    return firstLine(text);
+  }
+  if (!isObj(input)) return firstLine(typeof input === "string" ? input : text);
+  const str = (v) => (Array.isArray(v) && v.every((x) => typeof x === "string") ? v.join(" ") : typeof v === "string" ? v : "");
+  const value = SUMMARY_KEYS.map((k) => str(input[k])).find(Boolean) ?? Object.values(input).map(str).find(Boolean);
+  return value ? firstLine(value) : oneLine(text);
+}
+
+// A Codex result starts with harness header lines: they are passed over.
+const resultSummary = (text) => firstLine(text, /^(Wall time:|Chunk ID:|Script )/.test(text) ? CODEX_HEADER : undefined);
+
+// One light item per normalised entry, in the same order: { n, cat, ts, name?, call?, failed?, text }.
+// n is the position in `entries`; text is one line of at most SUMMARY_MAX chars.
+export function outlineEntries(entries) {
+  return entries.map((e, n) => {
+    const o = { n, cat: entryCategory(e), ts: e.ts };
+    if (e.name) o.name = e.name;
+    if (e.call) o.call = e.call;
+    if (e.failed) o.failed = true;
+    const line = e.kind === "image" ? e.media_type : e.kind === "tool_use" ? callSummary(e.text) : e.kind === "tool_result" ? resultSummary(e.text) : firstLine(e.text);
+    o.text = shorten(line, SUMMARY_MAX);
+    return o;
+  });
+}
+
+// ---- Find in one chat ----
+
+// Case and accent insensitive form. Folding char by char gives the same result, which originalSpan relies on.
+export const foldText = (s) => String(s).normalize("NFD").toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/ς/g, "σ");
+
+const foldedLengths = new Map(); // non-ASCII code point -> length of its folded form
+
+// Positions in `text` of the positions `first` and `last` (first <= last) of foldText(text), in one pass.
+// ASCII folds one to one, so only the other code points are looked at.
+function originalSpan(text, first, last) {
+  const re = /[^\x00-\x7F]/gu;
+  let shift = 0; // folded position minus original position, so far
+  let start = -1;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const from = m.index + shift;
+    let len = foldedLengths.get(m[0]);
+    if (len === undefined) foldedLengths.set(m[0], (len = foldText(m[0]).length));
+    if (start < 0 && first < from + len) start = first < from ? first - shift : m.index;
+    if (last < from + len) return [start, last < from ? last - shift : m.index];
+    shift += len - m[0].length;
+  }
+  return [start < 0 ? Math.min(first - shift, text.length) : start, Math.min(last - shift, text.length)];
+}
+
+// Base64 payloads that ended up in an entry's text (data URLs, "data" fields) are blanked, keeping positions.
+const blankData = (t) => t.replace(/(data:[^;,"\s]{0,100};base64,|"data":\s?")([A-Za-z0-9+/=]{64,})/g, (m, head, data) => head + " ".repeat(data.length));
+
+// The string values of a tool input, unescaped: what a reader that renders the arguments shows.
+function inputValues(text) {
+  const out = [];
+  const walk = (v) => {
+    if (typeof v === "string") out.push(v);
+    else if (v && typeof v === "object") Object.values(v).forEach(walk);
+  };
+  try {
+    walk(JSON.parse(text));
+  } catch {}
+  return out.join("\n");
+}
+
+const haystack = (text) => ({ text, folded: foldText(text) });
+
+// Prepared search list of normalizeEntries(raw, { max: Infinity }). Positions match the clipped list and the outline.
+export function findIndex(entries) {
+  return entries.flatMap((e, n) => {
+    if (e.kind === "image") return [];
+    const text = blankData(e.text);
+    const values = e.kind === "tool_use" ? blankData(inputValues(e.text)) : "";
+    return [{ n, cat: entryCategory(e), hay: values ? [haystack(text), haystack(values)] : [haystack(text)] }];
+  });
+}
+
+function snippet(text, at, length) {
+  const [start, last] = originalSpan(text, at, at + length - 1);
+  const end = last + 1;
+  const from = Math.max(0, start - 40);
+  const to = Math.min(text.length, from + SUMMARY_MAX - 2);
+  const cut = text.slice(from, to).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, "");
+  return { end, snippet: (from > 0 ? "…" : "") + oneLine(cut) + (to < text.length ? "…" : "") };
+}
+
+// Whether the displayed text (the first ENTRY_TEXT_MAX chars) shows the match. A tool input also shows it in
+// its JSON escaped form.
+function shown(item, needle) {
+  const [main] = item.hay;
+  const forms = item.hay.length > 1 ? [needle, JSON.stringify(needle).slice(1, -1)] : [needle];
+  return forms.some((f) => {
+    const at = main.folded.indexOf(f);
+    return at >= 0 && originalSpan(main.text, at, at + f.length - 1)[1] < ENTRY_TEXT_MAX;
+  });
+}
+
+// Plain substring find, one hit per matching entry: { total, hits: [{ n, cat, snippet, beyond? }] }.
+// beyond: the match is not in the ENTRY_TEXT_MAX chars the reader shows. total counts every matching entry.
+export function findEntries(index, query, { offset = 0, limit = 200, kinds } = {}) {
+  const needle = foldText(query);
+  const hits = [];
+  let total = 0;
+  if (!needle.trim()) return { total, hits };
+  for (const item of index) {
+    if (kinds && !kinds.includes(item.cat)) continue;
+    const hay = item.hay.find((h) => h.folded.includes(needle));
+    if (!hay) continue;
+    if (total++ < offset || hits.length >= limit) continue;
+    const s = snippet(hay.text, hay.folded.indexOf(needle), needle.length);
+    const hit = { n: item.n, cat: item.cat, snippet: s.snippet };
+    if (!shown(item, needle)) hit.beyond = true;
+    hits.push(hit);
+  }
+  return { total, hits };
 }
 
 // Decoded image of a backup. raw: inflated JSONL (Buffer), ref: "<line>.<block>[.<sub>]" as in normalizeEntries.

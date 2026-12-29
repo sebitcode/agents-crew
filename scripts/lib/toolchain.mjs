@@ -5,9 +5,10 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { findOnPath } from "../hooks/lib.mjs";
+import { findOnPath, gitRoot } from "../hooks/lib.mjs";
 import { forwardSignals, groupOptions, killTree } from "./child-tree.mjs";
 import { binPlan } from "./claude-plugin.mjs";
+import { echoFilter, gitSafeEnv, guardedRoot, noteDropped, safePath, safePathEnv } from "./safety.mjs";
 
 export const TOOLS = ["caveman", "blocks", "codegraph"];
 const NAMES = { caveman: "caveman", blocks: "caveman-blocks", codegraph: "codegraph" };
@@ -41,14 +42,20 @@ export function context(opts) {
   // Windows variable names ignore case, but a copy of process.env does not: use upper case there.
   const env = platform === "win32" ? Object.fromEntries(Object.entries(source).map(([k, v]) => [k.toUpperCase(), v])) : { ...source };
   for (const key of Object.keys(env)) if (GIT_LOCATION.test(key)) delete env[key];
+  const home = (platform === "win32" ? env.USERPROFILE : env.HOME) || homedir();
+  // No tool is looked up, and no child searches, where the repo of the current folder can put programs.
+  const guard = guardedRoot(gitRoot(opts.cwd ?? process.cwd()), home);
+  const dropped = safePathEnv(env, platform, { root: guard });
   return {
     platform,
     env,
+    guard,
+    dropped,
     persistedPath: opts.persistedPath,
     // As the user has it. env.PATH grows during a run; this shows what a new shell would miss.
     userPath: env.PATH,
     win: platform === "win32",
-    home: (platform === "win32" ? env.USERPROFILE : env.HOME) || homedir(),
+    home,
     log: opts.log ?? console.log,
     write: opts.write ?? ((chunk) => process.stdout.write(chunk)),
     powershell: opts.powershell,
@@ -83,8 +90,9 @@ export function run(ctx, bin, args, { timeout = ctx.timeouts.check, cwd = ctx.ho
     let child;
     let timer;
     try {
-      const plan = binPlan(bin, args, env);
-      child = spawn(plan.cmd, plan.argv, { cwd, env, ...plan.opts, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...groupOptions });
+      const safe = gitSafeEnv(env, ctx.platform, { root: ctx.guard });
+      const plan = binPlan(bin, args, safe);
+      child = spawn(plan.cmd, plan.argv, { cwd, env: safe, ...plan.opts, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...groupOptions });
       untrack = forwardSignals(child);
     } catch (error) {
       finish(null, error);
@@ -95,10 +103,13 @@ export function run(ctx, bin, args, { timeout = ctx.timeouts.check, cwd = ctx.ho
       killTree(child);
       grace = setTimeout(() => finish(null), 2000);
     }, timeout);
-    const take = (list) => (chunk) => {
-      if (list) list.push(chunk);
-      all.push(chunk);
-      if (echo) ctx.write(chunk);
+    const take = (list) => {
+      const filter = echoFilter();
+      return (chunk) => {
+        if (list) list.push(chunk);
+        all.push(chunk);
+        if (echo) ctx.write(filter(chunk));
+      };
     };
     child.stdout.on("data", take(out));
     child.stderr.on("data", take(null));
@@ -158,7 +169,8 @@ export async function locate(ctx, tool) {
       ? [join(ctx.env.CODEGRAPH_INSTALL_DIR || join(local, "codegraph"), "current", "bin")]
       : [ctx.env.CODEGRAPH_BIN_DIR || join(ctx.home, ".local", "bin")];
   }
-  for (const dir of dirs.filter(Boolean)) {
+  // A folder from an override variable gets the same rules as a PATH entry.
+  for (const dir of dirs.filter((d) => d && safePath(d, { platform: ctx.platform, root: ctx.guard }).path)) {
     const bin = findOnPath(name, { ...ctx.env, PATH: dir }, ctx.platform);
     if (bin) return { bin, offPath: dir };
   }
@@ -470,11 +482,14 @@ export async function runSetup(opts = {}) {
   const selected = TOOLS.filter((t) => !opts.only?.length || opts.only.includes(t));
   // blocks depends on caveman, so caveman is always checked.
   const checked = selected.includes("blocks") && !selected.includes("caveman") ? ["caveman", ...selected] : selected;
+  noteDropped(ctx);
   ctx.log("Checking (with smoke tests in temporary folders)...");
   const state = await checkAll(ctx, checked);
   const finish = () => {
     printTable(ctx, state, selected);
-    return selected.every((t) => ["ok", "limited"].includes(state.get(t).state)) ? 0 : 1;
+    const ok = selected.every((t) => ["ok", "limited"].includes(state.get(t).state));
+    if (ok && !opts.check) ctx.log("\nNext: run `crew init` inside a repo to set it up.");
+    return ok ? 0 : 1;
   };
   if (opts.check) return finish();
 

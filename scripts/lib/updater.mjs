@@ -6,6 +6,7 @@ import { basename, dirname, join, sep } from "node:path";
 import { ROOT, crewBinDir } from "../hooks/lib.mjs";
 import { readInstallTargets } from "../install-opencode.mjs";
 import { SLUG, installedEntry, showCommand, updateSteps } from "./claude-plugin.mjs";
+import { noteDropped } from "./safety.mjs";
 import { codexHasPlugin, codexUpdateSteps } from "./codex-plugin.mjs";
 import { ensureLauncher } from "./launcher.mjs";
 import {
@@ -379,6 +380,7 @@ export async function runUpdate(opts = {}) {
   }
 
   const selected = TARGETS.filter((t) => !only || only.includes(t));
+  noteDropped(ctx);
   ctx.log("Checking versions...");
   const inspected = new Map(
     await Promise.all(selected.map(async (t) => [t, await (t === "crew" ? inspectCrew(ctx, root) : TOOL[t].inspect(ctx))])),

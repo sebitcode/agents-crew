@@ -8,8 +8,9 @@
 // Optional: the crew works without it.
 // Set AGENTS_CREW_MODE=off to disable.
 
-import { crewMode, emit, logEvent, readStdin, roleOf, toolkit, toolkitLines } from "./lib.mjs";
+import { crewMode, emit, logEvent, readStdin, roleOf, toolkit } from "./lib.mjs";
 import { touchLease } from "../dashboard/lifecycle.mjs";
+import { joinBlocks, subagentBlocks } from "../lib/inject.mjs";
 
 try {
   const input = await readStdin();
@@ -22,17 +23,18 @@ try {
     logEvent({ event: "started", session_id: input.session_id, agent_id: input.agent_id ?? null, role });
   }
   if (role && crewMode() !== "off") {
-    const lines = toolkitLines(toolkit(input.cwd ?? process.cwd()), "crew");
-    const out = lines.length ? ["Toolkit:", ...lines] : [];
+    const t = toolkit(input.cwd ?? process.cwd());
+    let memoryLines = [];
     if (String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {
       try {
         const { subagentMemories } = await import("../lib/memories.mjs");
-        out.push(...(await subagentMemories(input.cwd ?? process.cwd(), role)));
+        memoryLines = await subagentMemories(input.cwd ?? process.cwd(), role);
       } catch {
         // Optional.
       }
     }
-    if (out.length) emit("SubagentStart", out.join("\n"));
+    const blocks = subagentBlocks({ t, memoryLines });
+    if (blocks.length) emit("SubagentStart", joinBlocks(blocks));
   }
 } catch {
   // Printing nothing is a valid success.

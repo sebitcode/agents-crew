@@ -114,7 +114,7 @@ Without a terminal and without `--yes` nothing is installed.
   `pnpm setup`, open a new terminal and try again.
 - **caveman-blocks** comes with caveman. If only blocks is missing, `caveman setup --yes` can turn
   modules you turned off back on, so it runs only when you confirm it (or `--yes --only blocks`).
-  Its blocks need Python 3.10+. Start them per repo with `caveman-blocks init`.
+  Its blocks need Python 3.10+. Start them per repo with [`crew init`](#crew-init).
 - **CodeGraph** 1.6.7: its official install script, then `codegraph install --yes`, which also writes
   `~/.claude/CLAUDE.md`. The pinned SHA-256 covers that script only: the bundle it downloads from
   GitHub Releases is not verified by us.
@@ -125,6 +125,54 @@ only `caveman setup --yes` runs, with no upgrade. States: `ok`, `unconfigured`, 
 partly, see the note), `missing`, `broken`, `skipped`. Healthy tools are never upgraded or
 downgraded; broken ones are reported with a fix, not reinstalled. The exit code is 0 only when every
 selected tool is `ok` or `limited` (`--dry-run` exits 0 after the plan).
+
+## crew init
+
+`crew setup` prepares the machine; `crew init` prepares one git repo for the tools above. Run it
+anywhere inside the repo:
+
+```bash
+crew init            # show the table, ask [y/N], run the missing steps
+crew init --check    # the table only
+```
+
+| Step | Runs | Result |
+|------|------|--------|
+| `codegraph` | `codegraph init --yes --local-only` | `.codegraph/`, local and not in git; later chats keep it synced |
+| `blocks` | `caveman-blocks init` | `.blocks/` and `AGENTS.md`: commit them |
+| `config` | writes `{}` | `.agents-crew.json`, only with `--with-config` or `--only config`; commit it |
+
+Each step has a status:
+
+| Status | Meaning |
+|--------|---------|
+| `ready` | Already set up; left alone |
+| `missing` | Not set up yet; `crew init` runs it |
+| `incomplete` | A `crew init` run did not finish the CodeGraph index; it is built again |
+| `in progress` | Another `crew init` or a chat's start-up hook is indexing now; nothing to run |
+| `skipped` | The tool is not installed; run `crew setup` |
+| `refused` | Something in the repo is unsafe: a link, a git repository inside `.codegraph`, or a local git setting that could run a program. The message names it |
+
+`ready` with "came with the repo, review it" means the files are tracked by git, or `crew` did not
+build that index. `refused` exits 1, also with `--check`.
+
+`crew` only runs CodeGraph in a repo whose own git settings are known to be harmless. A repo with other
+local settings (include files, aliases, custom filters or merge drivers) is not indexed automatically;
+if the repo is yours, run `codegraph init` yourself. A folder that arrives with its own `.git` (an
+unpacked archive, a copy, a shared drive) is only partly covered: do not index one you do not trust.
+
+It never commits or stages anything. It shows the commands before it asks, and lists the files to
+commit at the end; files touched by a failed step are listed apart, so you can check them first.
+`blocks` edits an existing `AGENTS.md`, and an existing `.agents-crew.json` is never overwritten.
+Change settings with `crew config set <key> <value> --repo`.
+
+Options: `--yes` (do not ask), `--dry-run` (table and commands), `--with-config`,
+`--only codegraph,blocks,config`. Without a terminal and without `--yes` nothing changes.
+
+Exit code 1: a step failed, no tool was installed so nothing was set up, a tool named in `--only` is
+not installed, you said no, there is no terminal and no `--yes`, or the folder is not a git repo (the
+home folder and filesystem roots are refused). `--check` exits 0 whatever the table shows, except for
+a missing `--only` tool or an unusable folder. In Claude Code: `/agents-crew:crew-init`.
 
 ## How it works
 
@@ -183,7 +231,7 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
 - `commands/` — `crew` (run a task with the crew), `crew-plan` (show the
   dispatch plan only), `crew-roles` (list roles), `crew-log` (what the crew did), `crew-stats` (stats),
   `crew-dashboard` (dashboard URL), `crew-config` (effective routes),
-  `crew-setup` (companion tools),
+  `crew-setup` (companion tools), `crew-init` (set up the current repo),
   `crew-note` (context notes), `crew-todo` (todos), `crew-memory` (memories), `crew-design` (design UI variants before building), `crew-cli` (run the `crew` CLI).
 - `scripts/crew.mjs` — the `crew` CLI; subcommands live in `scripts/cli/`. See [crew CLI](#crew-cli).
 - `scripts/crew-log.mjs` — summarises the activity log.
@@ -282,15 +330,16 @@ default:
   It runs at most once per repo every 10 minutes, only inside a git repo, and
   never when the repo root is your home folder or a filesystem root. Set
   `AGENTS_CREW_CODEGRAPH_AUTO=off` to turn it off; the lead then suggests
-  `codegraph init` and never runs it. OpenCode has no hooks, so there you run
-  `codegraph init` yourself.
+  `crew init` and never runs it. OpenCode has no hooks, so there you run
+  `crew init` yourself.
 - **Caveman** (`caveman` on `PATH`): noisy commands such as test suites run
   through `caveman shrink -- <cmd>`, and compacted output is recovered with the
   `caveman_retrieve` tool.
 - **Caveman Blocks** (`caveman-blocks`, on `PATH` or in `~/.caveman/bin/`):
   in a repo with `.blocks/`, agents check `.blocks/INDEX.md` before writing a
   throwaway script. If the repo has no `.blocks/`, the lead suggests
-  `caveman-blocks init`; it never runs it. If the binary is only in
+  [`crew init`](#crew-init) (or `caveman-blocks init` when there is no `crew`
+  launcher); it never runs it. If the binary is only in
   `~/.caveman/bin/` and that folder is not on `PATH`, the lead and the
   start-up summary give the full path (`~/.caveman/bin/caveman-blocks init`)
   and tell you to add `~/.caveman/bin` to `PATH`.
@@ -478,6 +527,12 @@ while this tab is open; Refresh reloads the current page.
 
 The **Sessions** tab reads the transcript backups (see [Session backups](#session-backups)).
 
+The dashboard can show what Agents Crew would add to a new chat of a listed repo (the **Context**
+tab): the blocks, the memories, todos and notes in them and why, what was left out, and the settings in
+use with the command that changes each one. It reads only: nothing is counted, pruned or started. It uses the dashboard's own environment, so
+a chat started with other `AGENTS_CREW_*` variables can differ. For a backed-up chat it shows the
+injected text that the transcript recorded.
+
 How the database stays in sync:
 
 - Only one process writes at a time. The indexer uses a write lock.
@@ -564,6 +619,7 @@ node <plugin-folder>/scripts/crew.mjs help
 | `crew agents enable <id>` | Enable an agent |
 | `crew agents disable <id> [--force]` | Disable an agent |
 | `crew agents reset <id>` | Return an edited plugin agent to the plugin version |
+| `crew init [--check] [--yes] [--dry-run] [--with-config] [--only LIST]` | Set up the current git repo (see [crew init](#crew-init)) |
 | `crew update [--check] [--yes] [--dry-run] [--only LIST]` | Update Claude Code, Codex, caveman, CodeGraph and the plugin (see [Update](#update)) |
 | `crew version`, `crew help` | Print the version, or the help |
 
@@ -810,6 +866,8 @@ OpenCode has no hooks, so run `pnpm crew:backup run` by hand there.
   modification time did not change is skipped.
 - Where: `~/.agents-crew/backups/<YYYY-MM>/<session_id>.jsonl.br` and `index.json`
   (title, first message, counts, sizes). `AGENTS_CREW_LOG_DIR` moves them.
+- Title: the first real request of the chat on one line, at most 200 characters; a leading link
+  moves to the end. Older backups are retitled a few at a time (`crew:backup run` does all).
 - What is read: only `*.jsonl` files in the folder of the `transcript_path` the host sends
   in the hook input, or files recorded in the index from earlier runs. If the host sends no
   `transcript_path`, nothing is backed up. Backups hold your whole conversation, including
@@ -818,10 +876,19 @@ OpenCode has no hooks, so run `pnpm crew:backup run` by hand there.
   backups go first. Settings go in `config.json` or `.agents-crew.json`:
   `{ "backup": { "enabled": true, "keep_days": 90, "max_mb": 500 } }`.
 - `AGENTS_CREW_BACKUP=off` turns it off. The status summary shows `[on] backups N (X MB)`.
-- Dashboard: the **Sessions** tab lists the backups with search, shows a conversation
-  as text (tool calls and thinking are collapsed; no HTML or markdown is rendered) and
-  downloads the raw JSONL. The dashboard stays on 127.0.0.1 and has no login: it is for the
+- Dashboard: the **Sessions** tab lists the backups by day, with search by title or repo, and
+  downloads the raw JSONL. Each chat has two views: **Conversation** reads like a chat (tool calls
+  and thinking are folded into steps), and **Log** shows one row per action with a map of the
+  requests, filters and the detail of the selected row. Both search the whole chat, and everything is
+  shown as text: no HTML or markdown is rendered. The dashboard stays on 127.0.0.1 and has no login: it is for the
   user of this machine. A backup larger than 50 MB is not opened there (413); use the CLI.
+- Routes: `/api/backup?id=` pages the entries (`offset`, `limit`, `kinds`); tool calls, their results
+  and result images share a `call` id, and a failed result has `failed: true`.
+  `/api/backup/outline?id=` gives one short item per entry (`n`, `cat`, `ts`, `name`, `call`,
+  `failed`, `text`); `limit` defaults to 10000 (max 20000). Item `n` is its offset in `/api/backup`.
+  `/api/backup/find?id=&q=` searches the whole text of one chat (case and accents ignored, plain text,
+  `q` up to 200 characters, `limit` 200, max 1000) and returns `n`, `cat`, a `snippet` and
+  `beyond: true` when the match is past the cut text the reader shows.
 
 ```bash
 pnpm crew:backup list [--json]
@@ -876,7 +943,7 @@ Commands: `/agents-crew:crew <task>`, `/agents-crew:crew-plan <task>`,
 `/agents-crew:crew-roles`, `/agents-crew:crew-log`, `/agents-crew:crew-stats`,
 `/agents-crew:crew-dashboard`, `/agents-crew:crew-config`,
 `/agents-crew:crew-note`, `/agents-crew:crew-todo`, `/agents-crew:crew-memory`,
-`/agents-crew:crew-design <screen or idea>`, `/agents-crew:crew-setup`.
+`/agents-crew:crew-design <screen or idea>`, `/agents-crew:crew-setup`, `/agents-crew:crew-init`.
 
 ## Codex
 

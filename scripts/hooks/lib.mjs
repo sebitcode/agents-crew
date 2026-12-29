@@ -1,9 +1,10 @@
 // Shared helpers for the Agents Crew hooks. No dependencies.
 // A hook must never crash the session: every helper fails soft.
 
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve, parse as parsePath } from "node:path";
+import { codegraphDir } from "../lib/safety.mjs";
 import { fileURLToPath } from "node:url";
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -21,7 +22,8 @@ export async function readStdin() {
     let raw = "";
     process.stdin.setEncoding("utf8");
     for await (const chunk of process.stdin) raw += chunk;
-    return raw.trim() ? JSON.parse(raw) : {};
+    const input = raw.trim() ? JSON.parse(raw) : {};
+    return isObj(input) ? input : {}; // `null`, a list or a number is not a hook input
   } catch {
     return {};
   }
@@ -144,6 +146,18 @@ function findUpFile(start, name) {
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
+export const CONFIG_MAX_BYTES = 64 * 1024; // a larger config file is ignored
+export const CONFIG_MAX_WARNINGS = 50;
+const clipName = (s) => (String(s).length > 80 ? `${String(s).slice(0, 80)}...` : String(s));
+// A bad value as it is shown in a warning.
+const shownValue = (v) => {
+  try {
+    return clipName(JSON.stringify(v));
+  } catch {
+    return "(nested too deeply)";
+  }
+};
+
 // Validate one parsed config object. kind: "user" | "repo" (recorded as the source of each route/model).
 // Returns { cfg: { routes, models, modelSources, pricing, budget, backup, notes, count }, warnings: [msg] };
 // warning texts carry no file path. Invalid entries are skipped. Routes accept any role in the catalog.
@@ -160,7 +174,7 @@ export function validateConfigData(data, kind) {
   else {
     for (const [role, entry] of Object.entries(data.routes ?? {})) {
       if (!roles.has(role)) {
-        warn(`unknown role ${JSON.stringify(role)}, skipped`);
+        warn(`unknown role ${shownValue(role)}, skipped`);
         continue;
       }
       if (!isObj(entry)) {
@@ -170,7 +184,7 @@ export function validateConfigData(data, kind) {
       for (const [field, valid] of [["tier", VALID_TIERS], ["effort", VALID_EFFORTS]]) {
         if (entry[field] === undefined) continue;
         if (!valid.includes(entry[field])) {
-          warn(`routes.${role}.${field} ${JSON.stringify(entry[field])} invalid (use ${valid.join("|")}), skipped`);
+          warn(`routes.${role}.${field} ${shownValue(entry[field])} invalid (use ${valid.join("|")}), skipped`);
           continue;
         }
         const cur = cfg.routes.get(role) ?? { source: {} };
@@ -179,18 +193,18 @@ export function validateConfigData(data, kind) {
         cfg.routes.set(role, cur);
         cfg.count++;
       }
-      for (const k of Object.keys(entry)) if (k !== "tier" && k !== "effort") warn(`routes.${role}.${k} unknown key, skipped`);
+      for (const k of Object.keys(entry)) if (k !== "tier" && k !== "effort") warn(`routes.${role}.${clipName(k)} unknown key, skipped`);
     }
   }
   if (data.models !== undefined && !isObj(data.models)) warn("models must be an object, ignored");
   else {
     for (const [tier, model] of Object.entries(data.models ?? {})) {
       if (!VALID_TIERS.includes(tier)) {
-        warn(`models.${tier} unknown tier, skipped`);
+        warn(`models.${clipName(tier)} unknown tier, skipped`);
         continue;
       }
       if (!VALID_MODELS.includes(model)) {
-        warn(`models.${tier} ${JSON.stringify(model)} invalid (use ${VALID_MODELS.join("|")}), skipped`);
+        warn(`models.${tier} ${shownValue(model)} invalid (use ${VALID_MODELS.join("|")}), skipped`);
         continue;
       }
       cfg.models.set(tier, model);
@@ -202,21 +216,21 @@ export function validateConfigData(data, kind) {
   else {
     for (const [model, entry] of Object.entries(data.pricing ?? {})) {
       if (!isObj(entry)) {
-        warn(`pricing.${model} must be an object, skipped`);
+        warn(`pricing.${clipName(model)} must be an object, skipped`);
         continue;
       }
       const clean = {};
       let bad = false;
       for (const [k, v] of Object.entries(entry)) {
-        if (!["in", "out", "cw5m", "cw1h", "cr"].includes(k)) warn(`pricing.${model}.${k} unknown key, skipped`);
+        if (!["in", "out", "cw5m", "cw1h", "cr"].includes(k)) warn(`pricing.${clipName(model)}.${clipName(k)} unknown key, skipped`);
         else if (typeof v !== "number" || !Number.isFinite(v) || v < 0) {
-          warn(`pricing.${model}.${k} ${JSON.stringify(v)} must be a number >= 0, entry skipped`);
+          warn(`pricing.${clipName(model)}.${clipName(k)} ${shownValue(v)} must be a number >= 0, entry skipped`);
           bad = true;
         } else clean[k] = v;
       }
       if (bad) continue;
       if (!Object.keys(clean).length) {
-        warn(`pricing.${model} has no prices, skipped`);
+        warn(`pricing.${clipName(model)} has no prices, skipped`);
         continue;
       }
       const key = model.toLowerCase();
@@ -227,36 +241,36 @@ export function validateConfigData(data, kind) {
   else {
     for (const [k, v] of Object.entries(data.budget ?? {})) {
       if (k === "session_usd" || k === "daily_usd") {
-        if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) warn(`budget.${k} ${JSON.stringify(v)} must be a number > 0, skipped`);
+        if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) warn(`budget.${clipName(k)} ${shownValue(v)} must be a number > 0, skipped`);
         else cfg.budget[k] = v;
       } else if (k === "warn_at") {
-        if (typeof v !== "number" || !Number.isFinite(v) || v <= 0 || v > 1) warn(`budget.warn_at ${JSON.stringify(v)} must be a number > 0 and <= 1, skipped`);
+        if (typeof v !== "number" || !Number.isFinite(v) || v <= 0 || v > 1) warn(`budget.warn_at ${shownValue(v)} must be a number > 0 and <= 1, skipped`);
         else cfg.budget.warn_at = v;
-      } else warn(`budget.${k} unknown key, skipped`);
+      } else warn(`budget.${clipName(k)} unknown key, skipped`);
     }
   }
   if (data.backup !== undefined && !isObj(data.backup)) warn("backup must be an object, ignored");
   else {
     for (const [k, v] of Object.entries(data.backup ?? {})) {
       if (k === "enabled") {
-        if (typeof v !== "boolean") warn(`backup.enabled ${JSON.stringify(v)} must be true or false, skipped`);
+        if (typeof v !== "boolean") warn(`backup.enabled ${shownValue(v)} must be true or false, skipped`);
         else cfg.backup.enabled = v;
       } else if (k === "keep_days") {
-        if (!Number.isInteger(v) || v < 1) warn(`backup.keep_days ${JSON.stringify(v)} must be an integer >= 1, skipped`);
+        if (!Number.isInteger(v) || v < 1) warn(`backup.keep_days ${shownValue(v)} must be an integer >= 1, skipped`);
         else cfg.backup.keep_days = v;
       } else if (k === "max_mb") {
-        if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) warn(`backup.max_mb ${JSON.stringify(v)} must be a number > 0, skipped`);
+        if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) warn(`backup.max_mb ${shownValue(v)} must be a number > 0, skipped`);
         else cfg.backup.max_mb = v;
-      } else warn(`backup.${k} unknown key, skipped`);
+      } else warn(`backup.${clipName(k)} unknown key, skipped`);
     }
   }
   if (data.notes !== undefined && !isObj(data.notes)) warn("notes must be an object, ignored");
   else {
     for (const [k, v] of Object.entries(data.notes ?? {})) {
       if (k === "compact_threshold_tokens" || k === "compact_step_tokens") {
-        if (!Number.isInteger(v) || v < 10000) warn(`notes.${k} ${JSON.stringify(v)} must be an integer >= 10000, skipped`);
+        if (!Number.isInteger(v) || v < 10000) warn(`notes.${clipName(k)} ${shownValue(v)} must be an integer >= 10000, skipped`);
         else cfg.notes[k] = v;
-      } else warn(`notes.${k} unknown key, skipped`);
+      } else warn(`notes.${clipName(k)} unknown key, skipped`);
     }
   }
   return { cfg, warnings };
@@ -282,6 +296,10 @@ export function loadConfig(cwd) {
     for (const [kind, path] of files) {
       let text;
       try {
+        if (statSync(path).size > CONFIG_MAX_BYTES) {
+          cfg.warnings.push(`${path}: larger than ${CONFIG_MAX_BYTES / 1024} KB, the whole file is ignored`);
+          continue;
+        }
         text = readFileSync(path, "utf8");
       } catch {
         continue; // absent or unreadable: not an override file
@@ -316,6 +334,8 @@ export function loadConfig(cwd) {
       Object.assign(cfg.notes, part.notes);
       cfg.count += part.count;
     }
+    const more = cfg.warnings.length - CONFIG_MAX_WARNINGS;
+    if (more > 0) cfg.warnings.splice(CONFIG_MAX_WARNINGS, more, `${more} more warnings`);
     if ((cfg.budget.session_usd !== undefined || cfg.budget.daily_usd !== undefined) && cfg.budget.warn_at === undefined) cfg.budget.warn_at = 0.8;
   } catch {
     // Fail soft: defaults only.
@@ -325,8 +345,9 @@ export function loadConfig(cwd) {
 
 // Default route per role from routing.md (first row per role wins; builder has a
 // fast/low variant) and tier -> Claude Code model from platforms.md, then config overrides.
+// `overrides` replaces loadConfig(cwd), e.g. empty maps for the defaults alone.
 // `routeSource`: role -> "default" | "user" | "repo" (highest layer that set a field).
-export function routeInfo(cwd) {
+export function routeInfo(cwd, overrides) {
   const routes = new Map();
   const routeSource = new Map();
   const variants = new Map();
@@ -345,7 +366,7 @@ export function routeInfo(cwd) {
       modelSource.set(r[0], "default");
     }
   }
-  const config = loadConfig(cwd);
+  const config = overrides ?? loadConfig(cwd);
   for (const [role, o] of config.routes) {
     const base = routes.get(role) ?? {};
     routes.set(role, { ...base, ...(o.tier && { tier: o.tier }), ...(o.effort && { effort: o.effort }) });
@@ -429,7 +450,10 @@ export function shorten(text, max = 60) {
 // Optional companion tools (CodeGraph, Caveman). Detection only: never installs or inits.
 // Full path of executable `name` found on PATH, or null.
 export function findOnPath(name, env = process.env, platform = process.platform) {
-  const dirs = String(env.PATH ?? "").split(platform === "win32" ? ";" : ":").filter(Boolean);
+  // A relative entry would mean "whatever the current folder holds".
+  const dirs = String(env.PATH ?? "").split(platform === "win32" ? ";" : ":")
+    // Windows allows an entry in quotes.
+    .map((d) => (platform === "win32" ? d.replace(/^"(.*)"$/, "$1") : d)).filter((d) => d && isAbsolute(d));
   // Windows runs only PATHEXT files; an extensionless file there is usually a bash shim (e.g. for Git Bash).
   const exts = platform === "win32"
     ? String(env.PATHEXT || ".exe;.cmd;.bat").split(";").filter(Boolean)
@@ -466,6 +490,26 @@ export function findUp(start, name, check = (p) => statSync(p).isDirectory()) {
   return false;
 }
 
+// Git top level of `cwd`, or null. `.git` is a file in worktrees.
+export function gitRoot(cwd) {
+  const git = findUp(resolve(String(cwd || process.cwd())), ".git", existsSync);
+  return git ? dirname(git) : null;
+}
+
+// Real path, so that a symlinked or junctioned home is recognised.
+function pathKey(p) {
+  let real = resolve(p);
+  try {
+    real = realpathSync.native(real);
+  } catch {
+    // Missing or unreadable: compare the name as given.
+  }
+  return process.platform === "win32" ? real.toLowerCase() : real;
+}
+// The home folder and filesystem roots are never set up as a repo.
+export const unsafeRoot = (root, home = homedir()) =>
+  pathKey(root) === pathKey(home) || pathKey(root) === pathKey(parsePath(resolve(root)).root);
+
 // The crew CLI launcher lives in <logDir>/bin. Returns its full path when it exists but is not on PATH, else false.
 export const crewBinDir = () => join(logDir(), "bin");
 function crewBinFile() {
@@ -478,6 +522,27 @@ function crewBinFile() {
   return norm(dirname(found)) === norm(crewBinDir()) ? false : file;
 }
 
+// The launcher as a word that can be pasted into PowerShell or a POSIX shell.
+export function shellWord(file, home = homedir(), platform = process.platform) {
+  const win = platform === "win32";
+  const slashed = (p) => (win ? p.replace(/\\/g, "/") : p);
+  const path = slashed(file);
+  const base = `${slashed(home).replace(/\/$/, "")}/`;
+  // Both shells expand ~ themselves, so a space in the user folder needs no quotes.
+  if (path.startsWith(base) && /^[\w./-]+$/.test(path.slice(base.length))) return `~/${path.slice(base.length)}`;
+  if (/^[\w./:-]+$/.test(path)) return path;
+  // No quoted form runs in both: PowerShell needs the call operator.
+  return win ? `& '${file.replace(/'/g, "''")}'` : `'${file.replace(/'/g, "'\\''")}'`;
+}
+
+// How the user can start `crew init` here: null without our launcher or outside a git repo it accepts.
+function crewInitCmd(start, crewBin) {
+  const root = gitRoot(start);
+  if (!root || unsafeRoot(root)) return null;
+  if (crewBin) return `${shellWord(crewBin)} init`;
+  return existsSync(join(crewBinDir(), process.platform === "win32" ? "crew.cmd" : "crew")) ? "crew init" : null;
+}
+
 export function toolkit(cwd) {
   try {
     const start = String(cwd || process.cwd());
@@ -487,18 +552,20 @@ export function toolkit(cwd) {
     // Then the bare name fails in the user's shell, so give the full path instead.
     const blocksOffPath =
       !blocksOnPath && (existsSync(join(home, "caveman-blocks")) || existsSync(join(home, "caveman-blocks.exe")));
+    const crewBin = crewBinFile();
     return {
       codegraph: onPath("codegraph"),
       // A project index holds codegraph.db. ~/.codegraph is CodeGraph's own settings folder, not an index.
-      codegraphIndex: findUp(start, ".codegraph", (p) => statSync(join(p, "codegraph.db")).isFile()),
+      codegraphIndex: findUp(start, codegraphDir(), (p) => statSync(join(p, "codegraph.db")).isFile()),
       caveman: onPath("caveman"),
       blocks: blocksOnPath || blocksOffPath,
       blocksBin: blocksOffPath ? BLOCKS_HOME_BIN : null,
       blocksRepo: findUp(start, ".blocks"),
-      crewBin: crewBinFile(),
+      crewBin,
+      initCmd: crewInitCmd(start, crewBin),
     };
   } catch {
-    return { codegraph: false, codegraphIndex: false, caveman: false, blocks: false, blocksBin: null, blocksRepo: false, crewBin: false };
+    return { codegraph: false, codegraphIndex: false, caveman: false, blocks: false, blocksBin: null, blocksRepo: false, crewBin: false, initCmd: null };
   }
 }
 
@@ -511,16 +578,20 @@ const BLOCKS_PATH_HINT = "add ~/.caveman/bin to PATH, then restart the terminal"
 export function toolkitLines(t, audience) {
   const lead = audience === "lead";
   const lines = [];
+  // The last background check refused this repo.
+  if (t.codegraph && t.codegraphSkipped && lead) {
+    lines.push(`CodeGraph auto-index skipped: ${t.codegraphSkipped}. If you trust this repo, run \`codegraph ${t.codegraphIndex ? "sync" : "init"}\` yourself.`);
+  }
   if (t.codegraph && t.codegraphIndex) {
     lines.push(
       `CodeGraph index at ${t.codegraphIndex}. Locate code with \`codegraph explore "<symbols or question>"\` (or codegraph_explore MCP tool) before Grep/Glob. Grep/Glob for literal strings, non-code files (md, json, yaml) and misses.`,
     );
   } else if (t.codegraph && t.codegraphIndexing && lead) {
     lines.push(
-      `CodeGraph is indexing ${t.codegraphIndexing} in the background (started at session start). Use Grep/Glob until \`codegraph status\` shows the index ready, then \`codegraph explore\`.`,
+      `CodeGraph may be indexing ${t.codegraphIndexing} in the background (requested at session start). Use Grep/Glob until \`codegraph status\` shows the index ready, then \`codegraph explore\`.`,
     );
-  } else if (t.codegraph && lead) {
-    lines.push("CodeGraph installed, repo not indexed. Suggest user run `codegraph init`; never run it yourself.");
+  } else if (t.codegraph && !t.codegraphSkipped && lead) {
+    lines.push(`CodeGraph installed, repo not indexed. Suggest user run \`${t.initCmd || "codegraph init"}\`; never run it yourself.`);
   }
   if (t.caveman) {
     lines.push(
@@ -529,17 +600,18 @@ export function toolkitLines(t, audience) {
   }
   if (t.blocks && t.blocksRepo) {
     lines.push(
-      `Caveman Blocks in ${t.blocksRepo}: check .blocks/INDEX.md before writing a throwaway script; run with \`${blocksCmd(t)} run <block> ...\`.`,
+      `Caveman Blocks in ${t.blocksRepo}: check .blocks/INDEX.md before writing a throwaway script; read a block (repo code) before \`${blocksCmd(t)} run <block> ...\`.`,
     );
   } else if (t.blocks && lead) {
-    const offPath = t.blocksBin
+    // `crew init` finds the binary itself, so only the direct command needs the PATH hint.
+    const offPath = t.blocksBin && !t.initCmd
       ? ` ~/.caveman/bin is not on PATH, so the bare name fails in the user's shell: give the full path, and tell the user to ${BLOCKS_PATH_HINT}.`
       : "";
     lines.push(
-      `Caveman Blocks installed, repo not initialised. User may run \`${blocksCmd(t)} init\`; never run it yourself.${offPath}`,
+      `Caveman Blocks installed, repo not initialised. User may run \`${t.initCmd || `${blocksCmd(t)} init`}\`; never run it yourself.${offPath}`,
     );
   }
-  if (t.crewBin && lead) lines.push(`crew CLI not on PATH: run it as \`${t.crewBin}\`.`);
+  if (t.crewBin && lead) lines.push(`crew CLI not on PATH: run it as \`${shellWord(t.crewBin)}\`.`);
   return lines;
 }
 
@@ -565,14 +637,21 @@ export function statusSummary({ version, roles, mode, t, ui, config, notes, back
   ];
   const repo = [];
   const enable = [];
+  // With `crew init` one entry covers the whole repo setup.
+  if (t.initCmd) {
+    const parts = [];
+    if (t.codegraph && !t.codegraphIndex && !t.codegraphIndexing) parts.push("CodeGraph index");
+    if (t.blocks && !t.blocksRepo) parts.push("Caveman Blocks");
+    if (parts.length) enable.push(`\`${t.initCmd}\` (set up this repo: ${parts.join(", ")})`);
+  }
   if (t.codegraph) {
-    if (!t.codegraphIndex && t.codegraphIndexing) repo.push("[..] CodeGraph index (indexing in background)");
+    if (!t.codegraphIndex && t.codegraphIndexing) repo.push("[..] CodeGraph index (background indexing requested)");
     else repo.push(`${mark(t.codegraphIndex)} CodeGraph index`);
-    if (!t.codegraphIndex && !t.codegraphIndexing) enable.push("`codegraph init` (index this repo)");
+    if (!t.initCmd && !t.codegraphIndex && !t.codegraphIndexing) enable.push("`codegraph init` (index this repo)");
   } else enable.push("install codegraph (crew setup)");
   if (t.blocks) {
     repo.push(`${mark(t.blocksRepo)} Caveman Blocks`);
-    if (!t.blocksRepo) enable.push(`\`${blocksCmd(t)} init\` (repo blocks)`);
+    if (!t.initCmd && !t.blocksRepo) enable.push(`\`${blocksCmd(t)} init\` (repo blocks)`);
     if (t.blocksBin) enable.push(`${BLOCKS_PATH_HINT} (caveman-blocks)`);
   } else enable.push("install caveman-blocks (crew setup)");
   if (t.crewBin) enable.push(`add ${crewBinDir()} to PATH, then restart the terminal (crew CLI)`);

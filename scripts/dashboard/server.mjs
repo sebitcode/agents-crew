@@ -8,14 +8,16 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, get as httpGet } from "node:http";
 import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as crewDb from "../lib/crew-db.mjs";
-import { loadConfig } from "../hooks/lib.mjs";
-import { CATEGORIES, ID_RE, IMAGE_REF_RE, MAX_RAW_VIEW_BYTES, entryCategory, extractImage, listBackups, normalizeEntries, readBackup, readIndex } from "../lib/backup.mjs";
+import { loadConfig, roleOf } from "../hooks/lib.mjs";
+import { CATEGORIES, FIND_QUERY_MAX, ID_RE, IMAGE_REF_RE, MAX_RAW_VIEW_BYTES, entryCategory, extractImage, findEntries, findIndex, foldText, injectedContext, listBackups, normalizeEntries, outlineEntries, readBackup, readIndex } from "../lib/backup.mjs";
 import { AgentError, addAgent, editAgent, getAgent, listAgents, removeAgent, resetAgent, setDisabled } from "../lib/agents.mjs";
 import { TODO_KEEP_DAYS, TODO_STATUSES, getTodo, isOverdue, listTodos, updateTodo } from "../lib/todos.mjs";
 import { approveMemory, getMemory, listMemories, memoryRev, restoreMemory, retireMemory } from "../lib/memories.mjs";
+import { canonRepo } from "../lib/notes.mjs";
+import { MOMENTS, NETWORK_PATH_ERROR, PREVIEW_PROMPT_MAX, isNetworkPath, previewContext } from "../lib/preview.mjs";
 import { dashboardDir, liveLeaseCount, manualServerInfoPath, portBusyPath, serverInfoPath } from "./lifecycle.mjs";
 
 const { byModel, byRole, chains, daily, dispatches, ingest, listTables, openDb, repos, sessions, summary, tableCsv, tablePage } = crewDb;
@@ -83,16 +85,22 @@ const hasTable = (db, name) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE t
 
 // `memories` are the approved ones, `pending` those waiting for approval (newest first).
 // Without repo: every repo plus global. With repo: that repo plus global. `repos` is never filtered.
-function project(db, { repo }) {
-  const where = { repo, all: !repo };
+// Repos that have todos or memories.
+function storeRepos(db) {
   const repos = new Set();
-  let todos = [];
-  let memories = [];
-  let pending = [];
   for (const table of ["todo", "memory"]) {
     if (!hasTable(db, table)) continue;
     for (const r of db.prepare(`SELECT DISTINCT repo FROM ${table} WHERE repo IS NOT NULL AND repo<>''`).all()) repos.add(r.repo);
   }
+  return repos;
+}
+
+function project(db, { repo }) {
+  const where = { repo, all: !repo };
+  const repos = storeRepos(db);
+  let todos = [];
+  let memories = [];
+  let pending = [];
   if (hasTable(db, "todo")) {
     const since = new Date(Date.now() - TODO_KEEP_DAYS * 86_400_000).toISOString();
     const done = listTodos(db, { ...where, done: true })
@@ -157,6 +165,30 @@ function writeProject(db, res, pp, body) {
   }
 }
 
+// The listed repo that `given` names, or null: those of the Project tab, of the dispatches and of the
+// backed up chats. The request only selects one of them; it is never used as a path of its own.
+function listedRepo(db, given) {
+  if (given.length > 1000 || !isAbsolute(given) || isNetworkPath(given)) return null;
+  const key = canonRepo(given);
+  const listed = [...repos(db, { limit: 1000 }).map((r) => r.repo), ...[...readIndex().values()].map((e) => e.cwd), ...storeRepos(db)];
+  return listed.find((r) => typeof r === "string" && isAbsolute(r) && !isNetworkPath(r) && canonRepo(r) === key) ?? null;
+}
+
+// GET /api/context: what a new chat of a repo would be given (lib/preview.mjs). Reads only: no ingest.
+async function handleContext(db, res, url) {
+  const p = url.searchParams;
+  const moment = p.get("moment") || "session";
+  if (!MOMENTS.includes(moment)) return fail(res, 400, `moment must be one of: ${MOMENTS.join(", ")}`);
+  const prompt = p.get("prompt") ?? "";
+  if (prompt.length > PREVIEW_PROMPT_MAX) return fail(res, 400, `prompt must be at most ${PREVIEW_PROMPT_MAX} characters`);
+  const role = moment === "subagent" ? roleOf(p.get("role")) : null;
+  if (moment === "subagent" && !role) return fail(res, 400, "role must be a known crew role");
+  if (isNetworkPath(p.get("repo") ?? "")) return fail(res, 400, NETWORK_PATH_ERROR);
+  const repo = listedRepo(db, p.get("repo") ?? "");
+  if (!repo) return fail(res, 400, "repo must be one of the repos the dashboard lists");
+  return sendJson(res, 200, await previewContext({ repo, moment, prompt, role }));
+}
+
 const ROUTES = {
   "/api/project": project,
   "/api/summary": summaryWithBudget,
@@ -171,7 +203,7 @@ const ROUTES = {
 
 const DATA_ROUTES = new Set(["/api/tables", "/api/table", "/api/table.csv"]);
 // Session backups (brotli transcripts). They live in files, not in the database, so no db is needed.
-const BACKUP_ROUTES = new Set(["/api/backups", "/api/backup", "/api/backup.jsonl", "/api/backup/image"]);
+const BACKUP_ROUTES = new Set(["/api/backups", "/api/backup", "/api/backup.jsonl", "/api/backup/image", "/api/backup/outline", "/api/backup/find", "/api/backup/context"]);
 
 const SECURITY_HEADERS = {
   "Content-Security-Policy":
@@ -285,7 +317,9 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
     }
   }
 
-  // Session backups: /api/backups (list), /api/backup (paged entries), /api/backup.jsonl (download).
+  // Session backups: /api/backups (list), /api/backup (paged entries), /api/backup.jsonl (download),
+  // /api/backup/outline (one short line per entry), /api/backup/find (text search in one chat),
+  // /api/backup/context (the text the host recorded as injected, placed by the outline's n).
   // The file is always found through the index by a validated id; no path is built from the request.
   function handleBackups(res, url) {
     try {
@@ -321,7 +355,12 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
         });
       }
       const jsonl = url.pathname === "/api/backup.jsonl";
-      const limit = jsonl ? 1 : num("limit", 200, 1, 1000);
+      const outline = url.pathname === "/api/backup/outline";
+      const find = url.pathname === "/api/backup/find";
+      const context = url.pathname === "/api/backup/context";
+      const q = find ? p.get("q") ?? "" : "";
+      if (find && (q.length > FIND_QUERY_MAX || !foldText(q).trim())) throw new RangeError(`q must be 1 to ${FIND_QUERY_MAX} characters, not only spaces`);
+      const limit = jsonl ? 1 : find ? num("limit", 200, 1, 1000) : outline || context ? num("limit", 10000, 1, 20000) : num("limit", 200, 1, 1000);
       const offset = jsonl ? 0 : num("offset", 0, 0, 999_999_999);
       const { entry, raw } = readBackup(id, { maxBytes: maxRawBytes });
       if (jsonl) {
@@ -342,6 +381,24 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
         const want = kinds.split(",");
         if (want.length > CATEGORIES.length || want.some((k) => !CATEGORIES.includes(k))) throw new RangeError("kinds must be a comma list of: " + CATEGORIES.join(", "));
         entries = entries.filter((e) => want.includes(entryCategory(e)));
+      }
+      if (find) {
+        // The whole text of every entry, prepared once per backup.
+        viewCache.find ??= findIndex(normalizeEntries(raw.toString("utf8"), { max: Infinity }));
+        const found = findEntries(viewCache.find, q, { offset, limit, kinds: kinds ? kinds.split(",") : null });
+        return sendJson(res, 200, { id, q, total: found.total, offset, limit, more: offset + found.hits.length < found.total, hits: found.hits });
+      }
+      if (context) {
+        // Built once per backup, from the same entry list that the outline numbers.
+        viewCache.context ??= injectedContext(raw.toString("utf8"), viewCache.entries);
+        const { items, note } = viewCache.context;
+        return sendJson(res, 200, { id, total: items.length, offset, limit, items: items.slice(offset, offset + limit), ...(note ? { note } : {}) });
+      }
+      if (outline) {
+        // Built once per backup. n stays the position in the whole chat, also under kinds.
+        viewCache.outline ??= outlineEntries(viewCache.entries);
+        const items = entries === viewCache.entries ? viewCache.outline : viewCache.outline.filter((o) => kinds.split(",").includes(o.cat));
+        return sendJson(res, 200, { id, total: items.length, all: viewCache.entries.length, offset, limit, items: items.slice(offset, offset + limit) });
       }
       const { file, source, ...meta } = entry;
       return sendJson(res, 200, { ...meta, total: entries.length, all: viewCache.entries.length, counts: viewCache.counts, offset, limit, entries: entries.slice(offset, offset + limit) });
@@ -529,7 +586,7 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
     if (req.method !== "GET") {
       // Read-only paths: 405 without touching the body or the token.
       const p = url.pathname;
-      if (GET_ONLY.has(p) || Object.hasOwn(STATIC, p) || Object.hasOwn(ROUTES, p) || DATA_ROUTES.has(p) || BACKUP_ROUTES.has(p)) {
+      if (GET_ONLY.has(p) || Object.hasOwn(STATIC, p) || Object.hasOwn(ROUTES, p) || DATA_ROUTES.has(p) || BACKUP_ROUTES.has(p) || p === "/api/context") {
         return fail(res, 405, "method not allowed", { Allow: "GET" });
       }
       const refusal = writeRefusal(req);
@@ -565,6 +622,16 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
     }
 
     if (BACKUP_ROUTES.has(url.pathname)) return handleBackups(res, url);
+
+    if (url.pathname === "/api/context") {
+      if (!currentDb) return fail(res, 503, "starting", { "Retry-After": "1" });
+      handleContext(currentDb, res, url).catch((e) => {
+        console.error("context preview failed: " + (e?.message ?? String(e)));
+        if (!res.headersSent) fail(res, 500, "context preview failed");
+        else res.end();
+      });
+      return;
+    }
 
     const fn = Object.hasOwn(ROUTES, url.pathname) ? ROUTES[url.pathname] : null;
     if (!fn && !DATA_ROUTES.has(url.pathname)) return fail(res, 404, "not found");

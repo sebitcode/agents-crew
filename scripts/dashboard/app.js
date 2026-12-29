@@ -379,6 +379,7 @@
   // Never drops a request: a call while busy sets pending, re-run once afterwards.
   function refresh() {
     if (state.tab === "project") return pjLoad();
+    if (state.tab === "context") return cxLoad();
     if (state.tab === "data") return loadData();
     if (state.tab === "sessions") return loadSessions();
     if (state.running) { state.pending = true; return Promise.resolve(); }
@@ -395,7 +396,7 @@
 
   function setAuto(on) {
     if (state.timer) { clearInterval(state.timer); state.timer = null; }
-    if (on) state.timer = setInterval(function () { if (!document.hidden && (state.tab === "overview" || state.tab === "project")) refresh(); }, 15000);
+    if (on) state.timer = setInterval(function () { if (!document.hidden && (state.tab === "overview" || state.tab === "project" || state.tab === "context" || state.tab === "sessions")) refresh(); }, 15000);
   }
 
   // ---- Data tab: read-only browser over the raw SQLite tables ----
@@ -501,164 +502,2124 @@
   $("d-next").addEventListener("click", function () { data.offset += data.limit; loadData(); });
 
   // ---- Sessions tab: brotli transcript backups, read-only. Text only (textContent), never HTML. ----
-  var sess = { items: [], id: null, q: "", total: 0, loaded: 0, convTotal: 0, seq: 0, listSeq: 0, timer: null };
-  var PAGE = 200;
+  // One chat list and two views of the open chat: Conversation and Log. Both share one position, the entry number sx.n.
+  var PAGE = 200, OUTLINE_PAGE = 10000, FIND_LIMIT = 1000, BLOCK_STEP = 30;
+  var sx = {
+    items: [], total: 0, q: "", listSeq: 0, listKey: "", timer: null, repos: null, extra: [],
+    chat: null, seq: 0, m: null, n: 0, data: {}, wait: {}, open: {},
+    view: "talk", mode: "msg", kept: "msg", filt: { a: true, think: true, call: true, sys: true, only: "" },
+    lo: 0, hi: 0, talkSeq: 0, growing: false, hold: 0,
+    rowEl: [], shown: [], selRow: -1, inline: false, detailKey: "", logSel: null, away: null, back: 0, pending: null, seek: false,
+    find: { q: "", hits: [], list: [], i: -1, total: 0, more: false, seq: 0, timer: null }
+  };
+  (function () {
+    try {
+      var v = JSON.parse(localStorage.getItem("crew-sess-view") || "null");
+      if (!v) return;
+      if (v.view === "log") sx.view = "log";
+      if (v.mode === "steps" || v.mode === "mine") sx.mode = sx.kept = v.mode;
+      var f = v.filt || {};
+      ["a", "think", "call", "sys"].forEach(function (k) { if (f[k] === false) sx.filt[k] = false; });
+      if (f.only === "failed" || f.only === "images" || f.only === "context") sx.filt.only = f.only;
+    } catch (err) { /* private mode or a broken value: keep the defaults */ }
+  })();
+  function sxSave() {
+    try { localStorage.setItem("crew-sess-view", JSON.stringify({ view: sx.view, mode: sx.kept, filt: sx.filt })); } catch (err) { /* private mode */ }
+  }
+  var sxNarrow = window.matchMedia("(max-width:900px)");
 
+  // ---- Formatting and small nodes ----
   function fmtBytes(n) {
     n = Number(n || 0);
     if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
     if (n >= 1024) return (n / 1024).toFixed(1) + " KB";
     return n + " B";
   }
-  function sizeLabel(r) {
-    var ratio = r.bytes_br ? " (" + (r.bytes_raw / r.bytes_br).toFixed(1) + "\u00D7)" : "";
-    return fmtBytes(r.bytes_raw) + " \u2192 " + fmtBytes(r.bytes_br) + ratio;
+  function plural(n, word) { return fmtNum(n) + " " + word + (n === 1 ? "" : "s"); }
+  function sxDate(ts) { var d = new Date(ts); return ts && !isNaN(d) ? d : null; }
+  // One formatter: a long log asks for thousands of times.
+  var SX_CLOCK = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
+  function sxClock(ts) { var d = sxDate(ts); return d ? SX_CLOCK.format(d) : ""; }
+  function sxDayKey(ts) { var d = sxDate(ts); return d ? d.getFullYear() + "-" + d.getMonth() + "-" + d.getDate() : ""; }
+  function sxDay(ts) {
+    var d = sxDate(ts);
+    if (!d) return "No date";
+    var now = new Date();
+    if (sxDayKey(ts) === sxDayKey(now.toISOString())) return "Today";
+    now.setDate(now.getDate() - 1);
+    if (sxDayKey(ts) === sxDayKey(now.toISOString())) return "Yesterday";
+    var o = { weekday: "short", month: "short", day: "numeric" };
+    if (d.getFullYear() !== new Date().getFullYear()) o.year = "numeric";
+    return d.toLocaleDateString([], o);
+  }
+  var SX_ICONS = { chev: "M5 2.5 9.5 7 5 11.5", fail: "M3.5 3.5l7 7M10.5 3.5l-7 7", up: "M2.5 9 7 4.5 11.5 9", down: "M2.5 5 7 9.5 11.5 5" };
+  function sxIcon(name) {
+    var s = svg("svg", { viewBox: "0 0 14 14", class: "sx-ic sx-ic-" + name, "aria-hidden": "true", focusable: "false" });
+    s.appendChild(svg("path", { d: SX_ICONS[name] }));
+    return s;
+  }
+  function sxFail(text) { return el("span", { class: "sx-fail" }, sxIcon("fail"), el("span", { text: text || "Failed" })); }
+  function sxButton(text, cls, fn) {
+    var b = el("button", { type: "button", text: text, class: cls || "" });
+    b.addEventListener("click", fn);
+    return b;
   }
 
-  function renderSessList() {
-    var ul = $("s-list"); clear(ul);
-    sess.items.forEach(function (r) {
-      var b = el("button", { type: "button", class: "sess-item", "aria-current": r.id === sess.id ? "true" : "false" },
-        el("span", { class: "m", text: fmtTime(r.last_ts) + " \u00B7 " + repoName(r.cwd) }),
-        el("span", { class: "t", text: r.title || "(no title)" }),
-        el("span", { class: "m", text: fmtNum(r.messages) + " msgs" + (r.images ? " \u00B7 \uD83D\uDDBC " + fmtNum(r.images) : "") + " \u00B7 " + sizeLabel(r) }));
-      b.addEventListener("click", function () { openSession(r); });
-      ul.appendChild(el("li", null, b));
+  // Lower case, no accents; map[i] is the position in `text` of folded char i.
+  function sxFold(text) {
+    if (/^[\x00-\x7f]*$/.test(text)) return { s: text.toLowerCase(), map: null };
+    var s = "", map = [], at = 0;
+    Array.from(text).forEach(function (ch) {
+      var f = ch.normalize("NFD").toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/ς/g, "σ");
+      for (var i = 0; i < f.length; i++) map.push(at);
+      s += f; at += ch.length;
     });
-    var shown = sess.items.length;
-    $("s-count").textContent = !sess.total ? (sess.q ? "No session matches this search." : "No backups yet. They are written at the end of each chat.")
-      : shown < sess.total ? "Showing " + fmtNum(shown) + " of " + fmtNum(sess.total) + ". Narrow the search to see others."
-      : fmtNum(sess.total) + (sess.total === 1 ? " session" : " sessions");
+    map.push(at);
+    return { s: s, map: map };
   }
+  // Writes text into node, with <mark> around the current find text. Text nodes only.
+  function sxMark(node, text) {
+    node.sxRaw = text;
+    var q = sx.find.q ? sxFold(sx.find.q).s : "";
+    if (!q) { node.textContent = text; return; }
+    var f = sxFold(text), from = 0, done = 0, count = 0;
+    clear(node);
+    while (count < 200) {
+      var at = f.s.indexOf(q, from);
+      if (at < 0) break;
+      var a = f.map ? f.map[at] : at, b = f.map ? f.map[at + q.length] : at + q.length;
+      if (a >= done) {
+        node.appendChild(document.createTextNode(text.slice(done, a)));
+        node.appendChild(el("mark", { text: text.slice(a, b) }));
+        done = b; count++;
+      }
+      from = at + q.length;
+    }
+    node.appendChild(document.createTextNode(text.slice(done)));
+  }
+  function sxText(tag, cls, text) {
+    var n = el(tag, { class: cls + " sx-mk" });
+    sxMark(n, text);
+    return n;
+  }
+  function sxRemark(root) {
+    var list = root.querySelectorAll(".sx-mk"), q = sx.find.q ? sxFold(sx.find.q).s : "";
+    for (var i = 0; i < list.length; i++) {
+      if (q && list[i].sxFull && sxFold(list[i].sxFull).s.indexOf(q) >= 0) list[i].sxOpen();
+      else sxMark(list[i], list[i].sxRaw);
+    }
+  }
+  // Text that may be very long: the start and a button for the rest. A find match further down opens it.
+  function sxLong(text, limit, tag, cls) {
+    var long = text.length > limit * 1.5;
+    if (long && sx.find.q && sxFold(text).s.indexOf(sxFold(sx.find.q).s) >= 0) long = false;
+    var body = sxText(tag, cls, long ? text.slice(0, limit) + "…" : text);
+    if (tag === "pre" && (long || text.length > 1500 || text.split("\n", 22).length > 20)) body.setAttribute("tabindex", "0");
+    if (!long) return body;
+    var more = sxButton("Show all " + fmtNum(text.length) + " characters", "sx-plain", function () {
+      body.sxOpen(); body.focus({ preventScroll: true });
+    });
+    body.sxFull = text;
+    body.sxOpen = function () { body.sxFull = null; sxMark(body, text); body.setAttribute("tabindex", "-1"); more.remove(); };
+    return el("div", null, body, more);
+  }
+
+  // ---- Repo colors: the same order as the Project tab, then repos that only have chats ----
+  function sxNorm(p) { return String(p || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase(); }
+  function sxColor(cwd) {
+    var p = sxNorm(cwd);
+    if (!p) return -1;
+    var repos = sx.repos || [], best = -1, len = 0;
+    for (var i = 0; i < repos.length; i++) {
+      var r = sxNorm(repos[i]);
+      if ((p === r || p.indexOf(r + "/") === 0) && r.length > len) { best = i; len = r.length; }
+    }
+    if (best >= 0) return best % 6;
+    var at = sx.extra.indexOf(p);
+    if (at < 0) at = sx.extra.push(p) - 1;
+    return (repos.length + at) % 6;
+  }
+  function sxRepo(cwd) {
+    var i = sxColor(cwd);
+    return el("span", { class: "p-repo sx-repo", title: cwd || "" },
+      el("span", { class: "p-dot" + (i < 0 ? "" : " p-c" + i), "aria-hidden": "true" }),
+      el("span", { class: "p-repo-name", text: repoName(cwd, baseCounts(sx.items.map(function (r) { return r.cwd; }))) }));
+  }
+
+  // ---- Chat list ----
+  function sxItem(r) {
+    var b = el("button", { type: "button", class: "sx-item", "data-id": r.id, "aria-current": sx.chat && r.id === sx.chat.id ? "true" : "false" },
+      el("span", { class: "sx-item-t", text: r.title || "(no title)" }),
+      el("span", { class: "sx-facts" }, sxRepo(r.cwd), el("span", { text: sxClock(r.last_ts) }),
+        r.messages ? el("span", { text: plural(r.messages, "message") }) : null,
+        r.images ? el("span", { text: plural(r.images, "image") }) : null));
+    b.addEventListener("click", function () {
+      if (sx.chat && r.id === sx.chat.id && sx.m) sxCloseList();
+      else sxOpen(r);
+    });
+    return el("li", null, b);
+  }
+  function renderSessList() {
+    var box = $("s-list");
+    var key = JSON.stringify([sx.q, sxDayKey(new Date().toISOString()), sx.repos, sx.items.map(function (r) { return [r.id, r.title, r.messages, r.last_ts, r.images, r.cwd]; })]);
+    var shown = sx.items.length;
+    $("s-count").textContent = !sx.total ? (sx.q ? "No chat matches this search." : "No saved chats yet. A copy is saved when a chat ends.")
+      : shown < sx.total ? "Showing " + fmtNum(shown) + " of " + fmtNum(sx.total) + ". Narrow the search to see others."
+      : plural(sx.total, "chat");
+    if (key === sx.listKey) return;
+    sx.listKey = key;
+    var focused = box.contains(document.activeElement) ? document.activeElement.getAttribute("data-id") : null, top = box.scrollTop;
+    clear(box);
+    var day = null, ul = null, empty = [];
+    sx.items.forEach(function (r) {
+      if (!r.messages) { empty.push(r); return; }
+      var d = sxDay(r.last_ts);
+      if (d !== day) { day = d; ul = el("ul"); box.appendChild(el("h3", { class: "sx-day", text: d })); box.appendChild(ul); }
+      ul.appendChild(sxItem(r));
+    });
+    if (empty.length) {
+      var list = el("ul");
+      empty.forEach(function (r) { list.appendChild(sxItem(r)); });
+      var det = el("details", { class: "sx-empties" }, el("summary", null, sxIcon("chev"), el("span", { text: plural(empty.length, "empty chat") })), list);
+      det.open = !!sx.q || empty.some(function (r) { return sx.chat && r.id === sx.chat.id; });
+      box.appendChild(det);
+    }
+    box.scrollTop = top;
+    if (focused) { var again = box.querySelector('[data-id="' + focused + '"]'); if (again) again.focus({ preventScroll: true }); }
+    sxNear();
+  }
+  function sxMarkList() {
+    var old = $("s-list").querySelector('[aria-current="true"]');
+    if (old) old.setAttribute("aria-current", "false");
+    var now = sx.chat && $("s-list").querySelector('[data-id="' + sx.chat.id + '"]');
+    if (now) now.setAttribute("aria-current", "true");
+  }
+  function sxSetList(open) {
+    $("sx").classList.toggle("sx-open", open);
+    $("sx-choose").setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  function sxOff(b, off) { b.setAttribute("aria-disabled", off ? "true" : "false"); }
+  function sxPosNode() {
+    if (!sx.m || $("sx-body").hidden) return null;
+    if (sx.view === "log") return sx.rowEl[sx.selRow] || null;
+    return sx.mode === "mine" ? $("sx-talk").querySelector('[aria-current="true"]') : sxCurNode();
+  }
+  // Closing the list without picking another chat goes back to where the reader was.
+  function sxCloseList() {
+    if (!$("sx").classList.contains("sx-open")) return;
+    var inside = $("sx-list").contains(document.activeElement);
+    sxSetList(false);
+    if ($("sx-list").offsetHeight) return;
+    window.scrollTo(0, sx.back);
+    if (!inside) return;
+    var node = sxPosNode() || $("s-title");
+    node.focus({ preventScroll: true });
+  }
+  function sxSibling(step) {
+    var list = sx.items.filter(function (r) { return r.messages; });
+    for (var i = 0; i < list.length; i++) if (sx.chat && list[i].id === sx.chat.id) return list[i + step] || null;
+    return null;
+  }
+  function sxNear() { sxOff($("sx-newer"), !sxSibling(-1)); sxOff($("sx-older"), !sxSibling(1)); }
 
   function loadSessions() {
-    var seq = ++sess.listSeq;
-    var p = new URLSearchParams(); p.set("limit", String(PAGE)); if (sess.q) p.set("q", sess.q);
-    return fetchJson("/api/backups?" + p.toString()).then(function (page) {
-      if (seq !== sess.listSeq) return;
+    var seq = ++sx.listSeq;
+    var p = new URLSearchParams(); p.set("limit", String(PAGE)); if (sx.q) p.set("q", sx.q);
+    var repos = sx.repos ? Promise.resolve(sx.repos) : fetchJson("/api/project").then(function (j) { return j.repos || []; }).catch(function () { return null; }); // null: ask again next time
+    return Promise.all([fetchJson("/api/backups?" + p.toString()), repos]).then(function (r) {
+      if (seq !== sx.listSeq) return;
       showError("");
-      sess.items = page.items; sess.total = page.total;
+      sx.items = r[0].items; sx.total = r[0].total; sx.repos = r[1];
       renderSessList();
+      sxNear();
       $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+      var now = sx.chat && sx.items.filter(function (x) { return x.id === sx.chat.id; })[0];
+      if (now && ["bytes_raw", "bytes_br", "last_ts", "messages"].some(function (k) { return now[k] !== sx.chat[k]; })) return sxReload(now);
     }).catch(function (e) {
-      if (seq === sess.listSeq) showError(e && e.message ? e.message : "Unknown error");
+      if (seq === sx.listSeq) showError(e && e.message ? e.message : "Unknown error");
     });
   }
 
-  var KIND_LABEL = { tool_use: "Tool use", tool_result: "Tool result", thinking: "Thinking" };
-  var ROLE_LABEL = { user: "User", assistant: "Assistant", system: "System", tool: "Tool" };
-  function imageNode(e) {
-    var kb = e.bytes >= 1024 * 1024 ? (e.bytes / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(e.bytes / 1024)) + " KB";
-    var type = String(e.media_type || "").replace(/^image\//, "") || "image";
-    var alt = "Pasted image (" + type + ", " + kb + ")";
-    var url = "/api/backup/image?id=" + encodeURIComponent(sess.id) + "&ref=" + encodeURIComponent(e.ref);
-    var img = el("img", { src: url, alt: alt, loading: "lazy", decoding: "async" });
-    var a = el("a", { href: url, target: "_blank", rel: "noopener", title: "Open the full image in a new tab" }, img);
-    return [a, el("span", { class: "cap", text: alt })];
-  }
-  function renderEntry(e) {
-    if (e.kind === "image") {
-      var parts = imageNode(e);
-      if (e.role === "tool") {
-        var isum = el("summary", null, el("span", { text: "Image in tool result" }), el("span", { text: " \u00B7 " + fmtTime(e.ts) }));
-        return el("details", { class: "msg tool image" }, isum, parts[0], parts[1]);
-      }
-      var irole = el("div", { class: "role" }, el("span", { text: ROLE_LABEL[e.role] || e.role }), el("span", { class: "when", text: fmtTime(e.ts) }));
-      return el("article", { class: "msg image " + e.role }, irole, parts[0], parts[1]);
+  // ---- Model: built once per chat, from the outline of the whole chat ----
+  function sxModel(items) {
+    var rows = [], turns = [{ u: -1, rows: [] }], calls = new Map(), nRow = new Array(items.length), last = null;
+    function add(kind, o) {
+      var r = { i: rows.length, n: o.n, kind: kind, name: o.name || "", ts: o.ts, text: o.text || "", res: null, imgs: [], members: [o.n], failed: !!o.failed };
+      rows.push(r); nRow[o.n] = r.i; last = r;
+      if (kind === "u") turns.push({ u: r.i, rows: [] }); else turns[turns.length - 1].rows.push(r.i);
+      r.turn = turns.length - 1;
+      return r;
     }
-    var when = el("span", { class: "when", text: fmtTime(e.ts) });
-    var cut = e.truncated ? el("span", { class: "cut", text: "Shown truncated at 20 KB. Download the JSONL for the full text." }) : null;
-    var pre = el("pre", { text: e.text || "(no text recorded)" });
-    if (e.kind === "tool_use" || e.kind === "tool_result" || e.kind === "thinking") {
-      var label = KIND_LABEL[e.kind];
-      var sum = el("summary", null, el("span", { text: label }), e.name ? el("span", { text: ": " }) : null, e.name ? el("span", { class: "name", text: e.name }) : null, el("span", { text: " \u00B7 " + fmtTime(e.ts) }));
-      return el("details", { class: "msg " + (e.kind === "thinking" ? "thinking" : "tool") }, sum, pre, cut);
-    }
-    var role = el("div", { class: "role" }, el("span", { text: ROLE_LABEL[e.role] || e.role }), when);
-    return el("article", { class: "msg " + e.role }, role, pre, cut);
-  }
-
-  // Category filter: chips toggle categories, the server filters (kinds=), so paging stays exact.
-  var CATS = [["user", "User"], ["assistant", "Assistant"], ["thinking", "Thinking"], ["tool_use", "Tool calls"], ["tool_result", "Tool results"], ["images", "Images"], ["system", "System"]];
-  var PRESETS = [["All", CATS.map(function (c) { return c[0]; })], ["Only user", ["user"]], ["Conversation", ["user", "assistant"]], ["Tools", ["tool_use", "tool_result"]]];
-  var catOn = {};
-  try {
-    var saved = JSON.parse(localStorage.getItem("crew-sess-kinds") || "null");
-    CATS.forEach(function (c) { catOn[c[0]] = Array.isArray(saved) ? saved.indexOf(c[0]) >= 0 : true; });
-  } catch (err) { CATS.forEach(function (c) { catOn[c[0]] = true; }); }
-  function activeKinds() { return CATS.map(function (c) { return c[0]; }).filter(function (k) { return catOn[k]; }); }
-  function setKinds(list) {
-    CATS.forEach(function (c) { catOn[c[0]] = list.indexOf(c[0]) >= 0; });
-    try { localStorage.setItem("crew-sess-kinds", JSON.stringify(activeKinds())); } catch (err) { /* private mode */ }
-    renderChips(sess.counts);
-    if (sess.id) loadConversation(false);
-  }
-  function renderChips(counts) {
-    sess.counts = counts || sess.counts || {};
-    $("s-filter").hidden = !sess.id;
-    var on = activeKinds().join(",");
-    var pr = $("s-presets"), ch = $("s-chips");
-    var pf = document.activeElement && document.activeElement.getAttribute("data-k");
-    clear(pr); clear(ch);
-    PRESETS.forEach(function (p) {
-      var b = el("button", { type: "button", text: p[0], "data-k": "p:" + p[0], "aria-pressed": p[1].join(",") === on ? "true" : "false" });
-      b.addEventListener("click", function () { setKinds(p[1]); });
-      pr.appendChild(b);
-    });
-    CATS.forEach(function (c) {
-      var n = sess.counts[c[0]] || 0;
-      var b = el("button", { type: "button", "data-k": c[0], "aria-pressed": catOn[c[0]] ? "true" : "false", text: (catOn[c[0]] ? "\u2713 " : "") + c[1] + " " + fmtNum(n) });
-      b.addEventListener("click", function () { catOn[c[0]] = !catOn[c[0]]; setKinds(activeKinds()); });
-      ch.appendChild(b);
-    });
-    if (pf) { var again = $("s-filter").querySelector('[data-k="' + pf + '"]'); if (again) again.focus(); }
-  }
-
-  function loadConversation(append) {
-    var seq = ++sess.seq, id = sess.id;
-    if (!append) { sess.last = null; sess.loaded = 0; clear($("s-log")); $("s-more").hidden = true; }
-    $("s-status").textContent = "Loading\u2026";
-    var p = new URLSearchParams(); p.set("id", id); p.set("offset", String(sess.loaded)); p.set("limit", String(PAGE));
-    var kinds = activeKinds(); if (kinds.length < CATS.length) p.set("kinds", kinds.join(","));
-    if (!kinds.length) { clear($("s-log")); $("s-more").hidden = true; $("s-status").textContent = "All categories are hidden. Turn one on above."; return Promise.resolve(); }
-    return fetchJson("/api/backup?" + p.toString()).then(function (page) {
-      if (seq !== sess.seq) return;
-      var log = $("s-log");
-      page.entries.forEach(function (e) {
-        // An image from a tool result goes inside that result's collapsed <details>.
-        if (e.kind === "image" && e.role === "tool" && sess.last && sess.last.i === e.i) {
-          var ip = imageNode(e); sess.last.node.appendChild(ip[0]); sess.last.node.appendChild(ip[1]); return;
+    function join(r, o, list) { list.push(o.n); nRow[o.n] = r.i; }
+    items.forEach(function (o) {
+      var call = o.call ? calls.get(o.call) : null;
+      if (o.cat === "user") {
+        if (last && last.kind === "u" && last.ts === o.ts) { if (!last.text) last.text = o.text; join(last, o, last.members); }
+        else add("u", o);
+      } else if (o.cat === "images") {
+        if (call) join(call, o, call.imgs);
+        else if (o.call) add("img", o).imgs.push(o.n);
+        else {
+          // A pasted image belongs to the request typed with it.
+          var r = last && last.kind === "u" && last.ts === o.ts ? last : null;
+          if (r) join(r, o, r.imgs);
+          else { r = add("u", o); r.text = ""; r.members = []; r.imgs.push(o.n); }
         }
-        var node = renderEntry(e);
-        sess.last = e.kind === "tool_result" ? { i: e.i, node: node } : null;
-        log.appendChild(node);
+      } else if (o.cat === "tool_use") {
+        var c = add("call", o);
+        if (o.call) calls.set(o.call, c);
+      } else if (o.cat === "tool_result") {
+        if (call && !call.res) { call.res = o; call.failed = !!o.failed; nRow[o.n] = call.i; }
+        else add("res", o).res = o;
+      } else add(o.cat === "assistant" ? "a" : o.cat === "thinking" ? "think" : "sys", o);
+    });
+    turns = turns.filter(function (t) { return t.u >= 0 || t.rows.length; });
+    var m = { rows: rows, turns: turns, nRow: nRow, blocks: [], nBlock: new Array(items.length), total: items.length, failed: 0, images: 0, counts: { a: 0, think: 0, call: 0, sys: 0 } };
+    var num = 0;
+    turns.forEach(function (t, ti) {
+      t.num = t.u >= 0 ? ++num : 0;
+      t.failed = 0;
+      var run = null;
+      if (t.u >= 0) m.blocks.push({ type: "u", turn: ti, rows: [rows[t.u]] });
+      t.rows.forEach(function (i) {
+        var r = rows[i];
+        if (r.failed) t.failed++;
+        if (r.kind === "a") { run = null; m.blocks.push({ type: "a", turn: ti, rows: [r] }); }
+        else { if (!run) m.blocks.push(run = { type: "run", turn: ti, rows: [] }); run.rows.push(r); }
+        m.counts[r.kind === "a" ? "a" : r.kind === "think" ? "think" : r.kind === "sys" ? "sys" : "call"]++;
       });
-      sess.loaded += page.entries.length; sess.convTotal = page.total;
-      renderChips(page.counts);
-      $("s-more").hidden = sess.loaded >= page.total;
-      $("s-status").textContent = page.total ? "Showing " + fmtNum(sess.loaded) + " of " + fmtNum(page.total) + " entries." + (page.all > page.total ? " " + fmtNum(page.all - page.total) + " hidden." : "") : (page.all ? "Nothing in the selected categories. " + fmtNum(page.all) + " hidden." : "No readable entries in this transcript.");
-    }).catch(function (e) {
-      if (seq === sess.seq) $("s-status").textContent = "Could not load this session. " + (e && e.message ? e.message : "");
+      if (t.u >= 0) rows[t.u].turn = ti;
+      t.rows.forEach(function (i) { rows[i].turn = ti; });
+      m.failed += t.failed;
+    });
+    m.requests = num;
+    rows.forEach(function (r) { if (r.imgs.length) m.images++; });
+    m.blocks.forEach(function (b, bi) {
+      b.i = bi;
+      b.n = b.rows[0].n;
+      b.rows.forEach(function (r) { [r.members, r.imgs, r.res ? [r.res.n] : []].forEach(function (list) { list.forEach(function (n) { m.nBlock[n] = bi; }); }); });
+    });
+    return m;
+  }
+  function sxRowOf(n) { return sx.m.rows[sx.m.nRow[n]] || sx.m.rows[0]; }
+  function sxTurnText(t) {
+    var r = t.u >= 0 ? sx.m.rows[t.u] : null;
+    return r ? r.text || "Image" : "Start of the chat";
+  }
+
+  // ---- Full text: reader pages of 200 entries, fetched when something needs them ----
+  function sxPage(p) {
+    var wait = sx.wait, data = sx.data, id = sx.chat.id;
+    if (data[p]) return Promise.resolve();
+    if (wait[p]) return wait[p];
+    var mine = wait[p] = fetchJson("/api/backup?id=" + encodeURIComponent(id) + "&offset=" + p * PAGE + "&limit=" + PAGE)
+      .then(function (j) { if (wait[p] === mine) data[p] = j.entries; }, function (e) { if (wait[p] === mine) delete wait[p]; throw e; });
+    return mine;
+  }
+  function sxPagesOf(rows) {
+    var set = {};
+    rows.forEach(function (r) {
+      r.members.concat(r.imgs, r.res ? [r.res.n] : []).forEach(function (n) { set[Math.floor(n / PAGE)] = true; });
+    });
+    return Object.keys(set).map(Number);
+  }
+  function sxHas(rows) { return sxPagesOf(rows).every(function (p) { return sx.data[p]; }); }
+  function sxNeed(rows) { return Promise.all(sxPagesOf(rows).map(sxPage)); }
+  function sxEntry(n) { var p = sx.data[Math.floor(n / PAGE)]; return (p && p[n % PAGE]) || { text: "" }; }
+
+  function sxDownload(text) {
+    return el("a", { href: "/api/backup.jsonl?id=" + encodeURIComponent(sx.chat.id), download: "", class: "sx-dl", text: text });
+  }
+  function sxWide(text) { return el("span", { class: "sx-wide", text: text }); }
+  function sxCut(e) {
+    return e.truncated ? el("p", { class: "sx-cut" }, el("span", { text: "Shown truncated at 20 KB. " }), sxDownload("Download the JSONL for the full text.")) : null;
+  }
+  function sxBeyond(row) {
+    var h = sx.find.list[sx.find.i];
+    return h && h.beyond && h.row === row.i ? el("p", { class: "sx-cut" }, el("span", { text: "The match is past the 20 KB shown here. " }), sxDownload("Download the JSONL to read it.")) : null;
+  }
+  function sxImage(n) {
+    var e = sxEntry(n);
+    var type = String(e.media_type || "").replace(/^image\//, "") || "image";
+    var label = "Image (" + type + ", " + fmtBytes(e.bytes) + ")";
+    var url = "/api/backup/image?id=" + encodeURIComponent(sx.chat.id) + "&ref=" + encodeURIComponent(e.ref);
+    var img = el("img", { src: url, alt: label, loading: "lazy", decoding: "async" });
+    var a = el("a", { href: url, target: "_blank", rel: "noopener", title: "Open the full image in a new tab" }, img);
+    return el("figure", { class: "sx-pic" }, a, el("figcaption", { text: label }));
+  }
+  function sxPics(row) {
+    if (!row.imgs.length) return null;
+    var box = el("div", { class: "sx-pics" });
+    row.imgs.forEach(function (n) { box.appendChild(sxImage(n)); });
+    return box;
+  }
+  function sxTexts(row, box, limit) {
+    row.members.forEach(function (n) {
+      var e = sxEntry(n);
+      if (e.text) box.appendChild(sxLong(e.text, limit, "div", "sx-text"));
+      var cut = sxCut(e);
+      if (cut) box.appendChild(cut);
     });
   }
 
-  function openSession(r) {
-    sess.id = r.id;
-    renderSessList();
-    $("s-title").textContent = r.title || "(no title)";
-    $("s-meta").textContent = repoName(r.cwd) + " \u00B7 " + fmtTime(r.first_ts) + " to " + fmtTime(r.last_ts) + " \u00B7 " + fmtNum(r.messages) + " messages \u00B7 " + sizeLabel(r);
-    var dl = $("s-dl"); dl.hidden = false; dl.setAttribute("href", "/api/backup.jsonl?id=" + encodeURIComponent(r.id));
-    sess.counts = {};
-    $("s-title").focus();
-    return loadConversation(false);
+  function sxName(r) {
+    return r.kind === "u" ? "You" : r.kind === "a" ? "Assistant" : r.kind === "think" ? "Thinking" : r.kind === "sys" ? "System"
+      : r.kind === "img" ? "Image" : r.name || (r.kind === "res" ? "Tool result" : "Tool");
+  }
+  function sxSummary(r) { return r.kind === "u" ? r.text || "Image" : r.kind === "res" ? r.text || "(empty result)" : r.text || "(no text recorded)"; }
+  function sxStatus(r) {
+    return r.failed ? sxFail() : r.kind === "call" && !r.res ? el("span", { class: "sx-noresult", text: "No result" }) : null;
+  }
+  function sxTook(r) {
+    var a = r.res && sxDate(r.ts), b = r.res && sxDate(r.res.ts);
+    return r.kind === "call" && a && b && b - a >= 1000 ? fmtDur(b - a) : "";
   }
 
-  $("s-more").addEventListener("click", function () { if (sess.id) loadConversation(true); });
+  function sxPre(label, text) {
+    return el("div", null, el("div", { class: "sx-lbl", text: label }), sxLong(text, 4000, "pre", "sx-out"));
+  }
+  // Arguments of a call, then what it returned. Needs the reader pages of the row.
+  function sxCallBody(r, box) {
+    if (r.kind === "call") {
+      var e = sxEntry(r.n), input = null;
+      try { input = JSON.parse(e.text); } catch (err) { /* cut at 20 KB or not JSON */ }
+      if (input && typeof input === "object" && !Array.isArray(input)) {
+        var used = {};
+        [["description", "Description"], ["command", "Command"], ["cmd", "Command"], ["file_path", "File"], ["old_string", "Removed"], ["new_string", "Added"], ["content", "Content"]].forEach(function (k) {
+          var v = input[k[0]];
+          if (typeof v !== "string") return;
+          used[k[0]] = true; box.appendChild(sxPre(k[1], v));
+        });
+        var rest = {}, any = false;
+        Object.keys(input).forEach(function (k) { if (!used[k]) { rest[k] = input[k]; any = true; } });
+        if (any) box.appendChild(sxPre(box.firstChild ? "Other arguments" : "Arguments", JSON.stringify(rest, null, 2)));
+      } else box.appendChild(sxPre("Arguments", e.text || "(none)"));
+      if (e.truncated) box.appendChild(sxCut(e));
+    }
+    if (r.res) {
+      var out = sxEntry(r.res.n);
+      box.appendChild(sxPre(r.failed ? "Error" : "Output", out.text || "(empty)"));
+      if (out.truncated) box.appendChild(sxCut(out));
+    } else box.appendChild(el("p", { class: "sx-muted", text: "No result. The chat ended or was stopped before this call returned." }));
+    var pics = sxPics(r);
+    if (pics) box.appendChild(pics);
+  }
+  function sxBody(r, box) {
+    if (r.kind === "call" || r.kind === "res") sxCallBody(r, box);
+    else {
+      sxTexts(r, box, r.kind === "sys" ? 600 : 6000);
+      var pics = sxPics(r);
+      if (pics) box.appendChild(pics);
+    }
+    var far = sxBeyond(r);
+    if (far) box.appendChild(far);
+  }
+  // Fills box with the detail of a row, at once when the pages are here.
+  function sxDetail(r, box) {
+    var id = sx.chat.id, ticket = (box.sxTicket || 0) + 1;
+    box.sxTicket = ticket;
+    if (sxHas([r])) { clear(box); sxBody(r, box); return Promise.resolve(); }
+    clear(box);
+    box.appendChild(el("p", { class: "sx-muted", text: "Loading…" }));
+    function mine() { return sx.chat.id === id && box.sxTicket === ticket; }
+    return sxNeed([r]).then(function () {
+      if (!mine()) return;
+      if (!sxHas([r])) return sxDetail(r, box); // the chat was read again meanwhile
+      clear(box); sxBody(r, box);
+    }, function (e) {
+      if (!mine()) return;
+      clear(box);
+      box.appendChild(el("p", { class: "sx-muted", text: "Could not load the full text. " + (e && e.message ? e.message : "") }));
+      box.appendChild(sxButton("Try again", "", function () { sxDetail(r, box); }));
+    });
+  }
+
+  // ---- Position ----
+  function sxSetN(n) {
+    sx.n = n;
+    var t = sxRowOf(n);
+    if (!t) return;
+    sxNowTurn(t.turn);
+    if (sx.view === "talk") sxTalkCurrent();
+  }
+  function sxNowTurn(ti) {
+    var map = $("sx-map"), old = map.querySelector('[aria-current="true"]'), now = map.children[ti];
+    if (old !== now) {
+      if (old) { old.setAttribute("aria-current", "false"); old.tabIndex = -1; }
+      if (now) {
+        now.setAttribute("aria-current", "true"); now.tabIndex = 0;
+        var off = now.offsetTop - map.offsetTop;
+        if (off < map.scrollTop || off + now.offsetHeight > map.scrollTop + map.clientHeight) map.scrollTop = off - 2;
+      }
+    }
+    var sel = $("sx-jump");
+    if (sel.selectedIndex !== ti) sel.selectedIndex = ti;
+    sxOff($("sx-turn-prev"), ti <= 0);
+    sxOff($("sx-turn-next"), ti >= sx.m.turns.length - 1);
+  }
+  function sxBarHeight() {
+    var top = $("sx-top"), find = $("sx-find");
+    if (getComputedStyle(top).position === "sticky" && getComputedStyle(top).display !== "contents") return top.offsetHeight;
+    return getComputedStyle(find).position === "sticky" ? find.offsetHeight : 0;
+  }
+  function sxBarSet() { $("sx").style.setProperty("--sx-bar", sxBarHeight() + "px"); }
+
+  // ---- The reader's place: what is first on screen, kept across redraws ----
+  function sxBelow(nodes, y) {
+    var a = 0, b = nodes.length;
+    while (a < b) { var mid = (a + b) >> 1; if (nodes[mid].getBoundingClientRect().bottom > y) b = mid; else a = mid + 1; }
+    return nodes[a] || null;
+  }
+  // Descends turn, chunk, row, so that rows the browser skips off screen are not laid out.
+  function sxLogFirst(y) {
+    var ol = $("sx-log").querySelector(".sx-turns");
+    if (!ol) return null;
+    for (var li = sxBelow(ol.children, y); li; li = li.nextElementSibling) {
+      var head = li.firstElementChild, btn = head.classList.contains("sx-row");
+      if (btn && li.getBoundingClientRect().top >= y - 8) return head;
+      var under = y + (btn ? head.offsetHeight : 0);
+      var chunk = sxBelow(Array.prototype.slice.call(li.children, 1).filter(function (c) { return c.classList.contains("sx-chunk"); }), under);
+      var item = chunk && sxBelow(chunk.children, under);
+      if (item) return item.firstElementChild;
+    }
+    return null;
+  }
+  function sxAnchor() {
+    if (!sx.m || $("sx-body").hidden) return null;
+    var y = sxBarHeight() + 4, node;
+    if (sx.view === "log") {
+      node = sxLogFirst(y);
+      return node && { n: sx.m.rows[Number(node.getAttribute("data-r"))].n, top: node.getBoundingClientRect().top };
+    }
+    if (sx.mode === "mine") {
+      node = sxBelow($("sx-talk").querySelectorAll(".sx-mine button"), y);
+      return node && { t: node.getAttribute("data-t"), top: node.getBoundingClientRect().top };
+    }
+    node = $("sx-blocks") && sxBelow($("sx-blocks").children, y);
+    if (!node) return null;
+    var block = sx.m.blocks[Number(node.getAttribute("data-b"))], n = block.n, step = false;
+    if (block.type === "run" && node.querySelector("details.sx-act").open) {
+      var li = sxBelow(node.querySelectorAll(".sx-steps>li"), y);
+      if (li) { node = li; n = sx.m.rows[Number(li.getAttribute("data-r"))].n; step = true; }
+    }
+    return { n: n, step: step, top: node.getBoundingClientRect().top };
+  }
+  function sxAnchorNode(a) {
+    if (sx.view === "log") {
+      var i = sx.m.nRow[a.n];
+      return sx.rowEl[i] || sx.rowEl[sxNearRow(i || 0)];
+    }
+    if (sx.mode === "mine") return $("sx-talk").querySelector('.sx-mine [data-t="' + a.t + '"]');
+    var node = sxBlockEl(sx.m.nBlock[a.n]);
+    return node && ((a.step && node.querySelector('[data-r="' + sx.m.nRow[a.n] + '"]')) || node);
+  }
+  function sxRestore(a) {
+    if (!a || !window.scrollY) return;
+    function fix() {
+      var node = sxAnchorNode(a);
+      if (!node) return;
+      var d = node.getBoundingClientRect().top - a.top;
+      if (Math.abs(d) >= 1) { sxHold(); window.scrollBy(0, d); }
+    }
+    fix();
+    // Log rows off screen have an estimated height until they are drawn: correct again after that.
+    if (sx.view === "log") requestAnimationFrame(function () { fix(); requestAnimationFrame(fix); });
+  }
+  function sxOnScreen(node) {
+    var r = node.getBoundingClientRect();
+    return r.bottom > sxBarHeight() + 4 && r.top < window.innerHeight;
+  }
+  // Brings the match itself on screen, also inside a box that scrolls.
+  function sxShowMark(box) {
+    var mark = box && (box.querySelector(".sx-in mark") || box.querySelector("mark"));
+    if (!mark) return;
+    var boxes = [mark.closest(".sx-out"), mark.closest(".sx-insp")];
+    boxes.forEach(function (c) {
+      if (!c) return;
+      var r = mark.getBoundingClientRect(), o = c.getBoundingClientRect();
+      if (r.top < o.top || r.bottom > o.bottom) c.scrollTop += r.top - o.top - o.height / 2;
+    });
+    var at = mark.getBoundingClientRect(), bar = sxBarHeight();
+    if (at.top < bar || at.bottom > window.innerHeight) { sxHold(); window.scrollBy(0, at.top - bar - (window.innerHeight - bar) / 2); }
+  }
+  function sxScrollTo(node) { window.scrollBy(0, node.getBoundingClientRect().top - sxBarHeight() - 12); }
+  // The spy must not move the position while the code scrolls.
+  function sxHold() {
+    sx.hold++;
+    requestAnimationFrame(function () { requestAnimationFrame(function () { sx.hold--; }); });
+  }
+
+  // ---- Conversation view ----
+  function sxStep(r) {
+    var det = el("details", { class: "sx-step" }), inner = el("div", { class: "sx-in" });
+    var what = sxText("span", "sx-what" + (r.kind === "call" ? " sx-mono" : ""), sxSummary(r));
+    det.appendChild(el("summary", null, sxIcon("chev"), el("span", { class: "sx-name" + (r.kind === "call" || r.kind === "res" ? " sx-mono" : " sx-muted"), text: sxName(r) }),
+      what, sxStatus(r), el("span", { class: "sx-took", text: sxTook(r) })));
+    det.appendChild(inner);
+    var filled = false;
+    det.sxFill = function () { if (!filled) { filled = true; det.sxDone = sxDetail(r, inner); } };
+    det.addEventListener("toggle", function () {
+      if (det.open) { sx.open["s" + r.n] = true; det.sxFill(); } else delete sx.open["s" + r.n];
+    });
+    if (sx.open["s" + r.n]) { det.open = true; det.sxFill(); }
+    return el("li", { "data-r": r.i }, det);
+  }
+  function sxRunHead(rows) {
+    var names = [], count = {}, think = rows.every(function (r) { return r.kind === "think"; });
+    var failed = rows.filter(function (r) { return r.failed; }).length;
+    rows.forEach(function (r) { var k = sxName(r); if (!count[k]) names.push(k); count[k] = (count[k] || 0) + 1; });
+    var end = rows[rows.length - 1], ms = sxDate(rows[0].ts) && sxDate((end.res || end).ts) ? sxDate((end.res || end).ts) - sxDate(rows[0].ts) : 0;
+    var shownNames = names.slice(0, 8).map(function (k) { return count[k] > 1 ? k + " ×" + count[k] : k; }).join(", ") + (names.length > 8 ? ", …" : "");
+    return el("summary", null, sxIcon("chev"), el("span", { text: think ? "Thinking" : plural(rows.length, "step") }),
+      think ? null : el("span", { class: "sx-muted", text: shownNames }),
+      ms >= 1000 ? el("span", { class: "sx-muted", text: fmtDur(ms) }) : null,
+      failed ? sxFail(failed + " failed") : null);
+  }
+  // Failures show without opening anything.
+  function sxPeeks(box, rows) {
+    var failed = rows.filter(function (r) { return r.failed; });
+    failed.slice(0, 5).forEach(function (r) {
+      box.appendChild(el("p", { class: "sx-peek" }, sxFail(sxName(r) + " failed"), sxText("code", "", r.text || "(no text recorded)"),
+        r.res && r.res.text ? sxText("span", "sx-muted", r.res.text) : null));
+    });
+    if (failed.length > 5) box.appendChild(el("p", { class: "sx-peek" }, el("span", { class: "sx-muted", text: "And " + plural(failed.length - 5, "more failure") + ". Open the steps to see them." })));
+  }
+  function sxRun(b) {
+    var list = el("ul", { class: "sx-steps" }), det = el("details", { class: "sx-act" });
+    det.appendChild(sxRunHead(b.rows));
+    det.appendChild(list);
+    det.sxRows = b.rows;
+    det.sxFill = function () {
+      if (det.sxFilled) return;
+      det.sxFilled = true;
+      det.sxRows.forEach(function (r) { list.appendChild(sxStep(r)); });
+    };
+    det.addEventListener("toggle", function () {
+      var key = "r" + b.n;
+      sx.open[key] = det.open;
+      if (det.open) det.sxFill();
+    });
+    var open = sx.open["r" + b.n] === undefined ? sx.mode === "steps" : sx.open["r" + b.n];
+    if (open) { det.open = true; det.sxFill(); }
+    var box = el("div", null, det);
+    sxPeeks(box, b.rows);
+    return box;
+  }
+  function sxRowSig(r) { return [r.n, r.kind, r.failed ? 1 : 0, r.res ? r.res.n : "", r.members.length, r.imgs.length, r.text].join("|"); }
+  function sxBlockSig(b) { return b.type + "/" + b.rows.map(sxRowSig).join("/"); }
+  // The chat grew inside a run: only the changed steps are replaced, so open ones stay as they are.
+  function sxPatchRun(node, was, now) {
+    var det = node.querySelector("details.sx-act"), box = det.parentNode;
+    det.sxRows = now.rows;
+    det.firstChild.replaceWith(sxRunHead(now.rows));
+    while (det.nextSibling) det.nextSibling.remove();
+    sxPeeks(box, now.rows);
+    if (!det.sxFilled) return;
+    var list = det.lastChild;
+    now.rows.forEach(function (r, k) {
+      var li = list.children[k];
+      if (!li) list.appendChild(sxStep(r));
+      else if (!was.rows[k] || sxRowSig(was.rows[k]) !== sxRowSig(r)) li.replaceWith(sxStep(r));
+    });
+    while (list.children.length > now.rows.length) list.lastChild.remove();
+  }
+  // Updates the rendered blocks after a reload; blocks that did not change are not touched.
+  function sxPatchTalk(was) {
+    sx.talkSeq++;
+    sx.growing = false;
+    for (var i = sx.lo; i < sx.hi; i++) {
+      var node = sxBlockEl(i), a = was.blocks[i], b = sx.m.blocks[i];
+      if (!node) continue;
+      if (!b) node.remove();
+      else if (sxBlockSig(a) === sxBlockSig(b)) continue;
+      else if (a.type === "run" && b.type === "run" && a.n === b.n) sxPatchRun(node, a, b);
+      else node.replaceWith(sxBlock(b));
+    }
+    sx.hi = Math.min(sx.hi, sx.m.blocks.length);
+    sxEdges();
+    if (sx.io) ["sx-earlier", "sx-later"].forEach(function (id) { sx.io.unobserve($(id)); sx.io.observe($(id)); });
+    sxTalkCurrent();
+  }
+  function sxBlock(b) {
+    var turn = sx.m.turns[b.turn], r = b.rows[0], node;
+    var prev = sx.m.blocks[b.i - 1];
+    if (b.type === "u") node = el("article", { class: "sx-block sx-you", tabindex: "-1", "aria-label": "Request " + turn.num });
+    else node = el("div", { class: "sx-block " + (b.type === "a" ? "sx-bot" : "sx-run"), tabindex: "-1" });
+    node.setAttribute("data-b", b.i);
+    if (sxDayKey(r.ts) && (!prev || sxDayKey(prev.rows[0].ts) !== sxDayKey(r.ts))) node.appendChild(el("p", { class: "sx-daysep", text: sxDay(r.ts) }));
+    if (b.type === "run") { node.appendChild(sxRun(b)); sxInjBlock(node, b.i); return node; }
+    var card = el("div", { class: "sx-msg" }, el("div", { class: "sx-who" }, el("b", { text: b.type === "u" ? "You" : "Assistant" }), el("span", { class: "sx-muted", text: sxClock(r.ts) })));
+    sxTexts(r, card, b.type === "u" ? 1500 : 6000);
+    var pics = sxPics(r);
+    if (pics) card.appendChild(pics);
+    var far = sxBeyond(r);
+    if (far) card.appendChild(far);
+    node.appendChild(card);
+    sxInjBlock(node, b.i);
+    return node;
+  }
+  function sxBlockRows(lo, hi) {
+    var rows = [];
+    for (var i = lo; i < hi; i++) if (sx.m.blocks[i].type !== "run") rows.push(sx.m.blocks[i].rows[0]);
+    return rows;
+  }
+  function sxBlockEl(bi) { return $("sx-talk").querySelector('[data-b="' + bi + '"]'); }
+  function sxCurNode() {
+    var bi = sx.m.nBlock[sx.n], node = bi === undefined ? null : sxBlockEl(bi);
+    if (!node) return null;
+    if (sx.m.blocks[bi].type === "run") {
+      var step = node.querySelector('[data-r="' + sx.m.nRow[sx.n] + '"]');
+      if (step && node.querySelector("details.sx-act").open) return step;
+    }
+    return node;
+  }
+  function sxTalkCurrent() {
+    var talk = $("sx-talk");
+    if (sx.mode === "mine") return;
+    var old = talk.querySelectorAll('[aria-current="true"]');
+    var now = sxCurNode();
+    for (var i = 0; i < old.length; i++) if (old[i] !== now) old[i].removeAttribute("aria-current");
+    if (now) now.setAttribute("aria-current", "true");
+  }
+  function sxEdges() {
+    $("sx-earlier").hidden = sx.lo <= 0;
+    $("sx-later").hidden = sx.hi >= sx.m.blocks.length;
+    $("sx-end").hidden = sx.hi < sx.m.blocks.length;
+  }
+  function sxTalkFail(e, again) {
+    var box = $("sx-talk");
+    box.appendChild(el("div", { class: "state", role: "alert" }, el("p", { text: "Could not load this part of the chat. " + (e && e.message ? e.message : "") }), sxButton("Try again", "", again)));
+  }
+  // Renders the blocks around the position. opt.open opens its step, opt.keep restores a screen offset.
+  function sxTalk(opt) {
+    opt = opt || {};
+    var talk = $("sx-talk"), ticket = ++sx.talkSeq, seq = sx.seq;
+    sx.growing = true;
+    sx.pending = null;
+    if (sx.mode === "mine") { clear(talk); sxMine(talk, opt); sx.growing = false; return Promise.resolve(); }
+    var m = sx.m, bi = m.nBlock[sx.n] || 0;
+    var lo = Math.max(0, bi - 8), hi = Math.min(m.blocks.length, bi + BLOCK_STEP);
+    sx.pending = opt;
+    return sxNeed(sxBlockRows(lo, hi)).then(function () {
+      if (seq !== sx.seq || ticket !== sx.talkSeq) return;
+      sx.pending = null;
+      sxHold();
+      clear(talk);
+      sx.lo = lo; sx.hi = hi;
+      var list = el("div", { id: "sx-blocks" });
+      for (var i = lo; i < hi; i++) list.appendChild(sxBlock(m.blocks[i]));
+      var earlier = sxButton("Show earlier messages", "sx-edge", function () { sxGrow(-1, true); });
+      var later = sxButton("Show later messages", "sx-edge", function () { sxGrow(1, true); });
+      earlier.id = "sx-earlier"; later.id = "sx-later";
+      talk.appendChild(earlier); talk.appendChild(list); talk.appendChild(later);
+      talk.appendChild(el("p", { id: "sx-end", class: "sx-daysep", text: "End of chat" }));
+      sxEdges();
+      sx.growing = false;
+      sxShow(opt);
+      if (sx.io) { sx.io.disconnect(); sx.io.observe(earlier); sx.io.observe(later); }
+    }).catch(function (e) {
+      if (seq !== sx.seq || ticket !== sx.talkSeq) return;
+      sx.growing = false;
+      clear(talk);
+      sxTalkFail(e, function () { sxTalk(opt); });
+    });
+  }
+  // Scrolls the rendered conversation to the position and marks it.
+  function sxShow(opt) {
+    var bi = sx.m.nBlock[sx.n], node = sxBlockEl(bi);
+    sxNowTurn(sxRowOf(sx.n).turn);
+    if (!node) return;
+    var b = sx.m.blocks[bi], target = node;
+    if (b.type === "run" && (opt.open || opt.reveal)) {
+      var run = node.querySelector("details.sx-act");
+      run.open = true; sx.open["r" + b.n] = true; run.sxFill();
+      var step = node.querySelector('[data-r="' + sx.m.nRow[sx.n] + '"]');
+      if (step) {
+        target = step;
+        if (opt.open) { var d = step.firstChild; d.open = true; sx.open["s" + sxRowOf(sx.n).n] = true; d.sxFill(); }
+      }
+    }
+    sxHold();
+    if (opt.keep !== undefined) window.scrollBy(0, target.getBoundingClientRect().top - opt.keep);
+    else if (opt.scroll !== false && (bi > 0 || target !== node || opt.focus)) sxScrollTo(target);
+    if (opt.focus) (target === node ? node : target.querySelector("summary")).focus({ preventScroll: true });
+    sxTalkCurrent();
+  }
+  // Adds blocks before (-1) or after (1) the rendered ones; the text on screen does not move.
+  function sxGrow(dir, byUser) {
+    if (sx.growing || !sx.chat || !sx.m || sx.mode === "mine" || !$("sx-blocks")) return;
+    var lo = dir < 0 ? Math.max(0, sx.lo - BLOCK_STEP) : sx.hi, hi = dir < 0 ? sx.lo : Math.min(sx.m.blocks.length, sx.hi + BLOCK_STEP);
+    if (hi <= lo) return;
+    sx.growing = true;
+    var seq = sx.seq, ticket = sx.talkSeq;
+    sxNeed(sxBlockRows(lo, hi)).then(function () {
+      if (seq !== sx.seq || ticket !== sx.talkSeq) return;
+      var list = $("sx-blocks"), frag = document.createDocumentFragment(), first = list.firstChild;
+      for (var i = lo; i < hi; i++) frag.appendChild(sxBlock(sx.m.blocks[i]));
+      sxHold();
+      if (dir < 0) {
+        var before = first.getBoundingClientRect().top;
+        list.insertBefore(frag, first);
+        sx.lo = lo; sxEdges();
+        window.scrollBy(0, first.getBoundingClientRect().top - before);
+      } else { list.appendChild(frag); sx.hi = hi; sxEdges(); }
+      sx.growing = false;
+      if (byUser) { var at = sxBlockEl(dir < 0 ? hi - 1 : lo); if (at) at.focus({ preventScroll: true }); }
+      // Observe again: the edge may still be near the screen.
+      if (sx.io) { var edge = $(dir < 0 ? "sx-earlier" : "sx-later"); sx.io.unobserve(edge); sx.io.observe(edge); }
+    }).catch(function (e) {
+      if (seq !== sx.seq || ticket !== sx.talkSeq) return;
+      sx.growing = false;
+      $("sx-found").textContent = "Could not load more of this chat. " + (e && e.message ? e.message : "");
+    });
+  }
+  sx.io = window.IntersectionObserver ? new IntersectionObserver(function (list) {
+    list.forEach(function (x) { if (x.isIntersecting) sxGrow(x.target.id === "sx-earlier" ? -1 : 1, false); });
+  }, { rootMargin: "400px 0px" }) : null;
+
+  function sxMine(talk, opt) {
+    var ol = el("ol", { class: "sx-mine" });
+    var now = sxRowOf(sx.n).turn;
+    sx.m.turns.forEach(function (t, ti) {
+      var r = sx.m.rows[t.u >= 0 ? t.u : t.rows[0]];
+      var b = el("button", { type: "button", "data-t": ti }, el("span", { class: "sx-muted", text: sxClock(r.ts) }), sxText("span", "sx-mine-t", sxTurnText(t)),
+        t.failed ? sxFail(t.failed + " failed") : null);
+      if (ti === now) b.setAttribute("aria-current", "true");
+      b.addEventListener("click", function () { sx.n = r.n; sxNowTurn(ti); sxMode("msg", { focus: true }, true); });
+      ol.appendChild(el("li", null, b));
+    });
+    talk.appendChild(ol);
+    var cur = ol.querySelector('[aria-current="true"]');
+    sxHold();
+    if (cur && opt.scroll !== false && now > 0) sxScrollTo(cur);
+    if (cur && opt.focus) cur.focus({ preventScroll: true });
+  }
+  // keep: the reader chose the mode, so it is remembered. A find changes it without that.
+  function sxMode(mode, opt, keep) {
+    sx.mode = mode;
+    if (keep) sx.kept = mode;
+    Object.keys(sx.open).forEach(function (k) { if (k.charAt(0) === "r") delete sx.open[k]; });
+    sxSave();
+    sxPressed();
+    return sxTalk(opt || {});
+  }
+  // While reading, the position follows the first block on screen.
+  function sxSpy() {
+    if (sx.hold || sx.growing || state.tab !== "sessions" || sx.view !== "talk" || sx.mode === "mine" || !sx.m || !$("sx-blocks")) return;
+    var bar = sxBarHeight(), cur = sxCurNode();
+    if (cur) { var c = cur.getBoundingClientRect(); if (c.bottom > bar + 4 && c.top < window.innerHeight) return; }
+    var nodes = $("sx-blocks").children, a = 0, b = nodes.length - 1;
+    while (a < b) {
+      var mid = (a + b) >> 1;
+      if (nodes[mid].getBoundingClientRect().bottom > bar + 16) b = mid; else a = mid + 1;
+    }
+    if (nodes[a]) sxSetN(sx.m.blocks[Number(nodes[a].getAttribute("data-b"))].n);
+  }
+
+  // ---- Log view ----
+  function sxVisible(r) {
+    var f = sx.filt, only = f.only === "failed" ? sx.m.failed && f.only : f.only === "images" ? sx.m.images && f.only : "";
+    if (only === "failed" && !r.failed) return false;
+    if (only === "images" && !r.imgs.length) return false;
+    if (sx.filt.only === "context" && sx.inj.items.length && !sx.inj.rows.has(r.i)) return false;
+    if (r.kind === "u") return true;
+    return f[r.kind === "a" ? "a" : r.kind === "think" ? "think" : r.kind === "sys" ? "sys" : "call"];
+  }
+  // The row that shows the position: its own, or the next one that the filters leave.
+  function sxNearRow(i) {
+    var list = sx.shown;
+    for (var a = 0, b = list.length; a < b;) { var mid = (a + b) >> 1; if (list[mid] < i) a = mid + 1; else b = mid; }
+    return list.length ? list[Math.min(a, list.length - 1)] : -1;
+  }
+  function sxRowButton(r, time) {
+    var b = el("button", { type: "button", class: "sx-row sx-k-" + r.kind, "data-r": r.i, tabindex: "-1" },
+      el("span", { class: "sx-time", text: time }),
+      el("span", { class: "sx-name" + (r.kind === "call" || r.kind === "res" ? " sx-mono" : ""), text: sxName(r) }),
+      el("span", { class: "sx-what" + (r.kind === "call" ? " sx-mono" : ""), text: sxSummary(r) }),
+      el("span", { class: "sx-state" }, sxStatus(r), r.imgs.length ? el("span", { class: "sx-muted", text: plural(r.imgs.length, "image") }) : null),
+      el("span", { class: "sx-took", text: sxTook(r) }));
+    sx.rowEl[r.i] = b;
+    sxInjTag(r);
+    return b;
+  }
+  var SX_CHUNK = 40;
+  function sxLog(sel) {
+    var box = $("sx-log"), m = sx.m, seen = "", count = 0;
+    sxParkDetail();
+    clear(box);
+    sx.rowEl = []; sx.shown = []; sx.selRow = -1;
+    var ol = el("ol", { class: "sx-turns", "aria-label": "Log of this chat" });
+    function time(r) { var t = sxClock(r.ts); if (t === seen) return ""; seen = t; return t; }
+    m.turns.forEach(function (t) {
+      var kids = t.rows.map(function (i) { return m.rows[i]; }).filter(sxVisible);
+      var head = t.u >= 0 ? m.rows[t.u] : null;
+      var keep = head && (sx.filt.only ? kids.length || sxVisible(head) : true);
+      if (!keep && !kids.length) return;
+      var li = el("li");
+      if (keep) { li.appendChild(sxRowButton(head, time(head))); sx.shown.push(head.i); count++; }
+      else li.appendChild(el("p", { class: "sx-start", text: t.u >= 0 ? "Request " + t.num : "Start of the chat" }));
+      // Rows off screen are skipped in chunks: skipping them one by one costs more on every frame than it saves.
+      for (var at = 0; at < kids.length; at += SX_CHUNK) {
+        var part = kids.slice(at, at + SX_CHUNK), sub = el("ol", { class: "sx-chunk" });
+        sub.style.containIntrinsicSize = "auto " + part.length * 30 + "px";
+        part.forEach(function (r) { sub.appendChild(el("li", null, sxRowButton(r, time(r)))); sx.shown.push(r.i); count++; });
+        li.appendChild(sub);
+      }
+      ol.appendChild(li);
+    });
+    if (sx.shown.length) box.appendChild(ol);
+    else box.appendChild(el("div", { class: "state" }, el("p", { text: "Nothing matches these filters." }), sxButton("Clear filters", "", sxClearFilters)));
+    $("sx-rows").textContent = count === m.rows.length ? plural(m.rows.length, "row") : fmtNum(count) + " of " + plural(m.rows.length, "row");
+    sxLogHits();
+    sxSelect(sxNearRow(m.nRow[sel === undefined ? sx.n : sel] || 0), { keepN: true });
+  }
+  function sxClearFilters() {
+    sx.filt = { a: true, think: true, call: true, sys: true, only: "" };
+    sxSave(); sxSyncFilters(); sxRefilter(); $("sx-f-a").focus();
+  }
+  function sxRefilter() {
+    var row = sx.rowEl[sx.selRow], seen = row && sxOnScreen(row);
+    sxLog(); sxMatches(false);
+    if (seen) sxReveal("nearest");
+  }
+  // Only two rows and the detail panel change.
+  function sxSelect(i, opt) {
+    opt = opt || {};
+    var old = sx.rowEl[sx.selRow], now = sx.rowEl[i];
+    if (old && old !== now) { old.removeAttribute("aria-current"); old.removeAttribute("aria-expanded"); old.tabIndex = -1; }
+    sx.selRow = now ? i : -1;
+    if (!now) { sxParkDetail(); $("sx-insp").hidden = true; return; }
+    var r = sx.m.rows[i];
+    if (!opt.keepN) { sx.n = r.n; sx.logSel = null; sx.away = null; }
+    now.setAttribute("aria-current", "true");
+    now.tabIndex = 0;
+    if (opt.focus) now.focus({ preventScroll: true });
+    if (opt.scroll) now.scrollIntoView({ block: opt.scroll });
+    sxNowTurn(r.turn);
+    sxPlaceDetail();
+    cancelAnimationFrame(sx.raf);
+    sx.raf = requestAnimationFrame(sxInspect);
+  }
+  function sxParkDetail() {
+    var insp = $("sx-insp");
+    if (insp.parentNode !== $("sx-side")) $("sx-side").appendChild(insp);
+  }
+  // Wide: a panel at the side. Narrow: under the selected row, when it is open.
+  function sxPlaceDetail() {
+    var insp = $("sx-insp"), row = sx.rowEl[sx.selRow], narrow = sxNarrow.matches;
+    if (!row) return;
+    if (narrow) {
+      row.setAttribute("aria-expanded", sx.inline ? "true" : "false");
+      if (sx.inline) { if (insp.previousSibling !== row) row.parentNode.insertBefore(insp, row.nextSibling); }
+      else sxParkDetail();
+      insp.hidden = !sx.inline;
+    } else {
+      row.removeAttribute("aria-expanded");
+      sxParkDetail();
+      insp.hidden = false;
+    }
+  }
+  function sxInspect() {
+    var insp = $("sx-insp"), r = sx.m && sx.m.rows[sx.selRow], seek = sx.seek;
+    if (!r || insp.hidden) return;
+    sx.seek = false;
+    sxInjDetail(r);
+    var hit = sx.find.list[sx.find.i];
+    // The same row with the same content is left as it is: its scroll and opened text stay.
+    var key = [r.n, r.res ? r.res.n : "", r.failed ? 1 : 0, r.members.length, r.imgs.length, !!(hit && hit.beyond && hit.row === r.i)].join("|");
+    var done = Promise.resolve();
+    if (key !== sx.detailKey) {
+      sx.detailKey = key;
+      var head = $("sx-insp-head"), took = sxTook(r);
+      clear(head);
+      head.appendChild(el("h3", { text: sxName(r) }));
+      head.appendChild(el("span", { class: "sx-muted", text: sxClock(r.ts) + (took ? ", took " + took : "") }));
+      var st = sxStatus(r);
+      if (st) head.appendChild(st);
+      if (r.kind === "call") {
+        var copy = sxButton("Copy command", "sx-plain", function () {
+          sxNeed([r]).then(function () {
+            var input = JSON.parse(sxEntry(r.n).text), text = input.command || input.cmd;
+            return navigator.clipboard.writeText(Array.isArray(text) ? text.join(" ") : text);
+          }).then(function () { copy.textContent = "Copied"; }, function () { copy.textContent = "Could not copy"; });
+        });
+        if (/^(Bash|PowerShell|shell|exec_command)/i.test(r.name)) head.appendChild(copy);
+      }
+      insp.scrollTop = 0;
+      done = sxDetail(r, $("sx-insp-body"));
+    }
+    if (seek) done.then(function () { requestAnimationFrame(function () { sxShowMark($("sx-insp-body")); }); });
+  }
+  function sxReveal(block, i) {
+    var row = sx.rowEl[i === undefined ? sx.selRow : i];
+    if (!row) return;
+    row.scrollIntoView({ block: block });
+    // Rows off screen have an estimated height until they are drawn: aim again once they are.
+    requestAnimationFrame(function () { if (row.isConnected) row.scrollIntoView({ block: block === "center" ? "center" : "nearest" }); });
+  }
+  function sxLogKey(e) {
+    var row = e.target.closest ? e.target.closest(".sx-row") : null;
+    if (!row || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    var at = sx.shown.indexOf(Number(row.getAttribute("data-r"))), to;
+    if (e.key === "ArrowDown") to = at + 1;
+    else if (e.key === "ArrowUp") to = at - 1;
+    else if (e.key === "PageDown") to = at + 10;
+    else if (e.key === "PageUp") to = at - 10;
+    else if (e.key === "Home") to = 0;
+    else if (e.key === "End") to = sx.shown.length - 1;
+    else return;
+    e.preventDefault();
+    sxSelect(sx.shown[Math.max(0, Math.min(sx.shown.length - 1, to))], { focus: true, scroll: "nearest" });
+  }
+  function sxLogClick(e) {
+    var row = e.target.closest ? e.target.closest(".sx-row") : null;
+    if (!row) return;
+    var i = Number(row.getAttribute("data-r"));
+    sx.inline = sx.selRow === i ? !sx.inline : true;
+    sxSelect(i, { focus: true });
+  }
+
+  // ---- Map: one block per request ----
+  var SX_BARS = 12;
+  function sxMap() {
+    var map = $("sx-map"), m = sx.m, top = map.scrollTop;
+    while (map.children.length > m.turns.length) map.lastChild.remove();
+    m.turns.forEach(function (t, ti) {
+      // Consecutive entries of one kind make one bar; a long request is squeezed into SX_BARS bars.
+      var kinds = [];
+      t.rows.forEach(function (i) {
+        var r = m.rows[i], k = r.failed ? "f" : r.kind === "a" ? "a" : "s";
+        if (k === "f" || kinds[kinds.length - 1] !== k) kinds.push(k);
+      });
+      if (kinds.length > SX_BARS) {
+        var out = [];
+        for (var j = 0; j < SX_BARS; j++) {
+          var part = kinds.slice(Math.floor(j * kinds.length / SX_BARS), Math.floor((j + 1) * kinds.length / SX_BARS));
+          out.push(part.indexOf("f") >= 0 ? "f" : part.indexOf("a") >= 0 ? "a" : "s");
+        }
+        kinds = out;
+      }
+      var bars = el("span", { class: "sx-bars", "aria-hidden": "true" }, el("i", { class: "sx-bu" }));
+      kinds.forEach(function (k) { bars.appendChild(el("i", { class: "sx-b" + k })); });
+      var start = sxTurnText(t), title = start.length > 120 ? start.slice(0, 120) + "…" : start, label = (t.num ? "Request " + t.num + ": " : "") + title;
+      var b = el("button", { type: "button", "data-t": ti, "data-k": title + "|" + kinds.join("") + "|" + t.rows.length + "|" + t.failed, tabindex: "-1", "aria-current": "false", title: label,
+        "aria-label": label + ". " + plural(t.rows.length, "step") + (t.failed ? ", " + t.failed + " failed" : "") },
+        bars, el("span", { class: "sx-num" }, el("span", { text: t.num ? String(t.num) : "Start" }), t.failed ? sxFail(t.failed + " failed") : null));
+      var old = map.children[ti];
+      if (!old) map.appendChild(b);
+      else if (old.getAttribute("data-k") !== b.getAttribute("data-k")) old.replaceWith(b);
+    });
+    map.scrollTop = top;
+  }
+  function sxGoTurn(ti, focus) {
+    var t = sx.m.turns[ti];
+    if (!t) return;
+    var r = sx.m.rows[t.u >= 0 ? t.u : t.rows[0]];
+    sx.n = r.n;
+    if (sx.view === "talk") {
+      sxNowTurn(ti);
+      sxGoTalk({ focus: focus });
+    } else {
+      var i = sx.shown.indexOf(r.i) >= 0 ? r.i : sxNearRow(r.i);
+      sxSelect(i, { keepN: true, focus: focus });
+      sxReveal("center");
+    }
+  }
+  function sxGoTalk(opt) {
+    var bi = sx.m.nBlock[sx.n];
+    if (sx.mode === "mine") return sxTalk(opt);
+    if (bi >= sx.lo && bi < sx.hi && sxBlockEl(bi)) {
+      // A target near the edge of the rendered part would be moved by the blocks loaded next.
+      sxShow(opt);
+      return Promise.resolve();
+    }
+    return sxTalk(opt);
+  }
+
+  // ---- Find in this chat ----
+  function sxFindClear() {
+    var f = sx.find;
+    clearTimeout(f.timer);
+    f.seq++; f.q = ""; f.hits = []; f.list = []; f.i = -1; f.total = 0; f.more = false;
+  }
+  function sxFindInput() {
+    var f = sx.find;
+    clearTimeout(f.timer);
+    f.seq++;
+    f.timer = setTimeout(sxFindRun, 300);
+  }
+  function sxSearching() {
+    $("sx").classList.toggle("sx-searching", !!$("sx-q").value);
+    sxBarSet();
+  }
+  // keep: the chat grew under an active find. The matches are updated and the reader is not moved.
+  function sxFindRun(keep) {
+    var f = sx.find, q = keep ? f.q : $("sx-q").value, seq = ++f.seq;
+    clearTimeout(f.timer);
+    if (!sx.m) return;
+    if (!q.trim()) { var a = sxAnchor(); sxFindClear(); sxFindApply(); sxRestore(a); return; }
+    if (!keep) $("sx-found").textContent = "Searching…";
+    fetchJson("/api/backup/find?id=" + encodeURIComponent(sx.chat.id) + "&q=" + encodeURIComponent(q) + "&limit=" + FIND_LIMIT).then(function (j) {
+      if (seq !== f.seq || !sx.m) return;
+      f.q = q; f.hits = j.hits; f.total = j.total; f.more = j.more;
+      if (keep) { if (sx.view === "log") sxLogHits(); sxMatches(false); }
+      else sxFindApply();
+    }).catch(function (e) {
+      if (seq !== f.seq) return;
+
+      $("sx-found").textContent = "Could not search. " + (e && e.message ? e.message : "");
+    });
+  }
+  function sxFindApply() {
+    var f = sx.find;
+    f.i = -1;
+    if (sx.view === "log") { sxLogHits(); }
+    sxMatches(true);
+    sxRemark($("sx-talk"));
+    sxRemark($("sx-insp-body"));
+    if (f.i >= 0) sxGoHit();
+    else if (sx.view === "log") sxInspect();
+    sxBarSet();
+  }
+  // One match per row, in chat order; in Log only rows that the filters leave.
+  function sxMatches(pick) {
+    var f = sx.find, seen = {}, old = f.list[f.i];
+    f.list = [];
+    f.hidden = 0;
+    f.hits.forEach(function (h) {
+      var row = sx.m.nRow[h.n];
+      if (row === undefined || seen[row]) return;
+      seen[row] = true;
+      if (sx.view === "log" && !sxVisible(sx.m.rows[row])) { f.hidden++; return; }
+      f.list.push({ n: h.n, row: row, snippet: h.snippet, beyond: h.beyond });
+    });
+    f.i = -1;
+    if (f.list.length) {
+      var at = old && !pick ? old.row : sx.m.nRow[sx.n] || 0;
+      for (var i = 0; i < f.list.length && f.list[i].row < at; i++) ;
+      f.i = i < f.list.length ? i : 0;
+    }
+    sxFoundText();
+  }
+  function sxFoundText() {
+    var f = sx.find, box = $("sx-found"), h = f.list[f.i];
+    sxOff($("sx-prev"), !f.list.length); sxOff($("sx-next"), !f.list.length);
+    clear(box);
+    if (!f.q) return;
+    var text = !f.list.length ? (f.hidden ? "No match in the rows shown." : "No match.") : fmtNum(f.i + 1) + " of " + fmtNum(f.list.length) + (f.list.length === 1 ? " match" : " matches");
+    if (f.hidden) text += " " + fmtNum(f.hidden) + " more hidden by the filters.";
+    if (f.more) text += " Only the first " + fmtNum(FIND_LIMIT) + " of " + fmtNum(f.total) + " matching entries are listed.";
+    box.appendChild(el("span", { text: text }));
+    if (h && h.beyond) box.appendChild(el("span", null, el("span", { text: " This match is past the 20 KB shown here. " }), sxDownload("Download the JSONL to read it.")));
+  }
+  // The Log rows that match show the text around the match.
+  function sxLogHits() {
+    var f = sx.find, list = $("sx-log").querySelectorAll(".sx-hit"), i;
+    for (i = 0; i < list.length; i++) {
+      list[i].classList.remove("sx-hit");
+      list[i].children[2].textContent = sxSummary(sx.m.rows[Number(list[i].getAttribute("data-r"))]);
+    }
+    if (!f.q) return;
+    var seen = {};
+    f.hits.forEach(function (h) {
+      var row = sx.m.nRow[h.n], b = sx.rowEl[row];
+      if (!b || seen[row]) return;
+      seen[row] = true;
+      b.classList.add("sx-hit");
+      sxMark(b.children[2], h.snippet);
+    });
+  }
+  function sxGoHit() {
+    var h = sx.find.list[sx.find.i];
+    if (!h) return;
+    sxFoundText();
+    sxBarSet();
+    if (sx.view === "log") {
+      sx.seek = true;
+      sx.logSel = null;
+      sx.away = null;
+      sx.inline = true;
+      sx.n = h.n;
+      sxSelect(h.row, { keepN: true });
+      sxReveal("center");
+    } else {
+      sx.n = h.n;
+      sxNowTurn(sx.m.rows[h.row].turn);
+      var opt = { open: true };
+      var done;
+      if (sx.mode === "mine" && sx.m.rows[h.row].kind !== "u") done = sxMode("msg", opt);
+      else {
+        var bi = sx.m.nBlock[h.n], node = sx.mode === "mine" ? null : sxBlockEl(bi);
+        // A block rendered before the search may have no note about the match.
+        if (node && sx.m.blocks[bi].type !== "run") node.replaceWith(sxBlock(sx.m.blocks[bi]));
+        done = sxGoTalk(opt);
+      }
+      var id = sx.chat.id;
+      done.then(function () {
+        var at = sx.chat.id === id && sx.mode !== "mine" && sxCurNode(), step = at && at.querySelector("details.sx-step");
+        return at && Promise.resolve(step && step.sxDone).then(function () { sxShowMark(at); });
+      });
+    }
+  }
+  function sxFindStep(step) {
+    var f = sx.find;
+    if ($("sx-q").value !== f.q) { sxFindRun(); return; }
+    if (!f.list.length) return;
+    f.i = (f.i + step + f.list.length) % f.list.length;
+    sxGoHit();
+  }
+
+  // ---- Chat: header, views, loading ----
+  function sxPressed() {
+    var list = $("view-sessions").querySelectorAll("button[data-v],button[data-mode]");
+    for (var i = 0; i < list.length; i++) {
+      var b = list[i];
+      b.setAttribute("aria-pressed", (b.getAttribute("data-v") || b.getAttribute("data-mode")) === (b.hasAttribute("data-v") ? sx.view : sx.mode) ? "true" : "false");
+    }
+  }
+  function sxSyncFilters() {
+    ["a", "think", "call", "sys"].forEach(function (k) {
+      $("sx-f-" + k).checked = sx.filt[k];
+      $("sx-c-" + k).textContent = sx.m ? fmtNum(sx.m.counts[k]) : "";
+    });
+    var only = $("sx-only");
+    only.options[1].textContent = "failed only (" + fmtNum(sx.m ? sx.m.failed : 0) + ")";
+    only.options[2].textContent = "with images (" + fmtNum(sx.m ? sx.m.images : 0) + ")";
+    only.options[1].disabled = !sx.m || !sx.m.failed;
+    only.options[2].disabled = !sx.m || !sx.m.images;
+    sxInjOption();
+    var at = { failed: 1, images: 2, context: 3 }[sx.filt.only];
+    only.value = at && !only.options[at].disabled ? sx.filt.only : "";
+  }
+  function sxLayout() {
+    $("sx").setAttribute("data-view", sx.view);
+    $("sx-talkbar").hidden = sx.view !== "talk";
+    $("sx-talk").hidden = sx.view !== "talk";
+    $("sx-map").hidden = sx.view !== "log";
+    $("sx-key").hidden = sx.view !== "log";
+    $("sx-filters").hidden = sx.view !== "log";
+    $("sx-vc").hidden = sx.view !== "log";
+    sxPressed();
+  }
+  // Draws the open view at the position.
+  function sxRender(opt) {
+    opt = opt || {};
+    sxLayout();
+    sxMatches(false);
+    if (sx.view === "log") {
+      sx.talkSeq++; clear($("sx-talk"));
+      // Back from Conversation without moving: the row that was selected is selected again.
+      var sel = sx.logSel && sx.logSel.pos === sx.n ? sx.logSel.n : undefined;
+      sx.logSel = null;
+      sxLog(sel);
+      var at = sx.m.nRow[sx.n] || 0;
+      if (!opt.keepScroll && at > 0) sxReveal("center", sxNearRow(at));
+      return Promise.resolve();
+    }
+    sxParkDetail(); clear($("sx-log")); sx.rowEl = []; sx.shown = []; sx.selRow = -1;
+    sxNowTurn(sxRowOf(sx.n).turn);
+    return sxTalk(opt);
+  }
+  // The Log was scrolled away from its selection: the position is what is on screen. The selection stays.
+  function sxTakePosition() {
+    var row = sx.rowEl[sx.selRow];
+    if (!row) return;
+    var sel = sx.m.rows[sx.selRow].n;
+    if (sxOnScreen(row)) { sx.n = sel; return; }
+    var a = sxAnchor();
+    if (a) { sx.n = a.n; sx.logSel = { n: sel, pos: a.n }; }
+  }
+  function sxView(v) {
+    if (v === sx.view) return;
+    var ready = sx.m && sx.m.rows.length && !$("sx-body").hidden;
+    if (ready && sx.view === "log") sxTakePosition();
+    sx.view = v; sx.away = null; sxSave();
+    if (ready) sxRender({ reveal: true });
+    else sxLayout();
+  }
+  function sxFacts() {
+    var r = sx.chat, out = $("sx-facts"), box = el("div");
+    var to = sxDayKey(r.first_ts) === sxDayKey(r.last_ts) ? sxClock(r.last_ts) : sxDay(r.last_ts) + ", " + sxClock(r.last_ts);
+    box.appendChild(sxRepo(r.cwd));
+    box.appendChild(el("span", { text: sxDay(r.first_ts) + ", " + sxClock(r.first_ts) + " to " + to }));
+    box.appendChild(el("span", { text: plural(r.messages, "message") }));
+    if (sx.m && sx.m.failed) box.appendChild(sxFail(plural(sx.m.failed, "failed call")));
+    var size = "(" + fmtBytes(r.bytes_raw) + ")", dl = sxDownload("");
+    dl.appendChild(sxWide("Download ")); dl.appendChild(el("span", { text: "JSONL " + size }));
+    dl.setAttribute("aria-label", "Download JSONL " + size);
+    box.appendChild(dl);
+    if (box.innerHTML === out.innerHTML) return;
+    clear(out);
+    while (box.firstChild) out.appendChild(box.firstChild);
+  }
+  function sxState(node) { var box = $("sx-state"); clear(box); if (node) box.appendChild(node); }
+  function sxOutline(id, seq) {
+    var items = [];
+    function next() {
+      return fetchJson("/api/backup/outline?id=" + encodeURIComponent(id) + "&offset=" + items.length + "&limit=" + OUTLINE_PAGE).then(function (j) {
+        items = items.concat(j.items);
+        return seq === sx.seq && j.items.length && items.length < j.total ? next() : items;
+      });
+    }
+    return next();
+  }
+  // The request picker, the map and the counters of the open chat.
+  function sxChrome() {
+    var sel = $("sx-jump"), m = sx.m;
+    m.turns.forEach(function (t, i) {
+      var text = (t.num ? t.num + " of " + m.requests + ": " : "") + sxTurnText(t).slice(0, 60);
+      if (!sel.options[i]) sel.appendChild(el("option", { text: text }));
+      else if (sel.options[i].textContent !== text) sel.options[i].textContent = text;
+    });
+    while (sel.options.length > m.turns.length) sel.remove(sel.options.length - 1);
+    sxMap();
+    sxSyncFilters();
+    sxFacts();
+  }
+  // keepFocus: opened with Newer or Older chat, the focus stays on the button.
+  function sxOpen(r, keepFocus) {
+    var seq = ++sx.seq;
+    sx.chat = r; sx.m = null; sx.n = 0; sx.data = {}; sx.wait = {}; sx.open = {}; sx.inline = false;
+    sx.detailKey = ""; sx.logSel = null; sx.away = null; sx.pending = null; sx.seek = false; sx.mode = sx.kept;
+    clear($("sx-map")); clear($("sx-jump"));
+    sxInjReset(); sxInjDetail(null); sxInjLine(); sxInjAll();
+    sxFindClear();
+    $("sx-q").value = "";
+    clear($("sx-found"));
+    sxSearching();
+    sxParkDetail(); clear($("sx-log")); clear($("sx-talk")); sx.rowEl = []; sx.shown = []; sx.selRow = -1;
+    $("sx").classList.remove("sx-none");
+    sxSetList(false);
+    sxMarkList();
+    sxNear();
+    var title = $("s-title");
+    title.textContent = r.title || "(no title)";
+    title.title = r.title || "";
+    sxFacts();
+    $("sx-body").hidden = true;
+    sxState(el("div", { class: "state" }, el("p", { text: "Loading this chat…" }), el("div", { class: "p-sk" }), el("div", { class: "p-sk" }), el("div", { class: "p-sk" })));
+    if (!keepFocus) title.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+    return sxOutline(r.id, seq).then(function (items) {
+      if (seq !== sx.seq) return;
+      sx.m = sxModel(items);
+      // After the chat is drawn, so that opening it is not slower.
+      var later = function () { setTimeout(function () { if (seq === sx.seq) sxInjLoad(); }, 0); };
+      if (!sxReadable(sx.m)) {
+        later();
+        sxState(el("p", { class: "state", text: r.messages ? "No readable entries in this transcript." : "This chat was closed before anything was written." }));
+        return;
+      }
+      sxState(null);
+      $("sx-body").hidden = false;
+      sxChrome();
+      return sxRender({ scroll: false }).then(later);
+    }).catch(function (e) {
+      if (seq !== sx.seq) return;
+      $("sx-body").hidden = true;
+      var again = sxButton("Try again", "primary", function () { sxOpen(r); });
+      sxState(el("div", { class: "state", role: "alert" }, el("p", null, el("strong", { text: "This chat could not be opened. " }), el("span", { text: e && e.message ? e.message : "" })), again));
+    });
+  }
+  function sxReadable(m) { return !!m && m.rows.some(function (x) { return x.kind !== "sys"; }); }
+  // A redraw may drop the keyboard focus: returns how to put it back where it was.
+  function sxFocusSpot(node) {
+    var spot = null;
+    function into(box, find) {
+      if (!spot && box.contains(node)) spot = function () {
+        if (node.isConnected && document.activeElement === node) return;
+        var to = find();
+        if (to && !to.contains(document.activeElement)) to.focus({ preventScroll: true });
+      };
+    }
+    var block = node.closest("[data-b]"), step = node.closest("[data-r]"), turn = node.getAttribute("data-t");
+    var bi = block && block.getAttribute("data-b"), ri = step && step.getAttribute("data-r");
+    into($("sx-map"), function () { return $("sx-map").children[turn]; });
+    into($("sx-facts"), function () { return $("sx-facts").querySelector("a"); });
+    into($("sx-insp"), function () { return $("sx-insp"); });
+    into($("sx-log"), function () { return sx.rowEl[sx.selRow]; });
+    into($("sx-talk"), function () {
+      if (turn !== null) return $("sx-talk").querySelector('[data-t="' + turn + '"]');
+      var b = bi !== null && sxBlockEl(bi);
+      return b && ((ri !== null && b.querySelector('[data-r="' + ri + '"] summary')) || b);
+    });
+    return spot;
+  }
+  // The open chat grew: draw the new part and leave the reader where they are.
+  function sxRedraw(was, m) {
+    var fresh = !sxReadable(was), a = fresh ? null : sxAnchor(), refocus = sxFocusSpot(document.activeElement);
+    var sel = sx.view === "log" && sx.selRow >= 0 ? was.rows[sx.selRow].n : null;
+    var scrolls = Array.prototype.map.call($("sx-insp-body").querySelectorAll(".sx-out"), function (x) { return x.scrollTop; });
+    sx.m = m;
+    sxInjMap();
+    sx.n = Math.min(sx.n, Math.max(0, m.total - 1));
+    sxState(null);
+    $("sx-body").hidden = false;
+    sxChrome();
+    var done = Promise.resolve();
+    if (fresh) done = sxRender({ scroll: false });
+    else if (sx.view === "log") {
+      sxLayout();
+      sxMatches(false);
+      sxLog(sel === null ? undefined : sel);
+    } else if (sx.pending || !$("sx-blocks") && sx.mode !== "mine") done = sxTalk(sx.pending || { scroll: false });
+    else if (sx.mode === "mine") { sxNowTurn(sxRowOf(sx.n).turn); done = sxTalk({ scroll: false }); }
+    else { sxNowTurn(sxRowOf(sx.n).turn); sxPatchTalk(was); }
+    sxRestore(a);
+    if (refocus) refocus();
+    Array.prototype.forEach.call($("sx-insp-body").querySelectorAll(".sx-out"), function (x, i) { x.scrollTop = scrolls[i] || 0; });
+    return done;
+  }
+  function sxReload(r) {
+    var seq = ++sx.seq;
+    sx.chat = r;
+    return sxOutline(r.id, seq).then(function (items) {
+      if (seq !== sx.seq) return;
+      var was = sx.m, m = sxModel(items);
+      $("s-title").textContent = r.title || "(no title)";
+      if (!sxReadable(m)) { sx.m = m; sxFacts(); return; }
+      // Full pages do not change when a chat grows; the last, partial one does.
+      if (!was || m.total < was.total) { sx.data = {}; sx.wait = {}; }
+      else Object.keys(sx.wait).forEach(function (p) { if (Number(p) >= Math.floor(was.total / PAGE)) { delete sx.data[p]; delete sx.wait[p]; } });
+      var need = [];
+      if (sxReadable(was)) {
+        if (sx.view === "log") { if (sx.selRow >= 0 && !$("sx-insp").hidden && m.rows[sx.selRow]) need = [m.rows[sx.selRow]]; }
+        else if (sx.mode !== "mine") for (var i = sx.lo; i < sx.hi && i < m.blocks.length; i++) {
+          if (m.blocks[i].type !== "run" && (!was.blocks[i] || sxBlockSig(was.blocks[i]) !== sxBlockSig(m.blocks[i]))) need.push(m.blocks[i].rows[0]);
+        }
+      }
+      return sxNeed(need).then(function () {
+        if (seq !== sx.seq) return;
+        var done = sxRedraw(was, m);
+        sxInjApply(); // the items move to the new blocks and rows
+        sxInjLoad();
+        if (sx.find.q && $("sx-q").value === sx.find.q) sxFindRun(true);
+        return done;
+      });
+    }).catch(function (e) {
+      if (seq === sx.seq) showError(e && e.message ? e.message : "Unknown error");
+    });
+  }
+
   $("s-q").addEventListener("input", function (e) {
-    clearTimeout(sess.timer);
+    clearTimeout(sx.timer);
     var v = e.target.value;
-    sess.timer = setTimeout(function () { sess.q = v.trim(); loadSessions(); }, 300);
+    sx.timer = setTimeout(function () { sx.q = v.trim(); loadSessions(); }, 300);
   });
+  $("sx-choose").addEventListener("click", function () {
+    if ($("sx").classList.contains("sx-open")) { sxCloseList(); return; }
+    sx.back = window.scrollY;
+    sxSetList(true);
+    window.scrollTo(0, 0);
+    $("s-q").focus();
+  });
+  $("sx-list").addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && $("sx").classList.contains("sx-open") && !(e.target.id === "s-q" && e.target.value)) { sxCloseList(); $("sx-choose").focus({ preventScroll: true }); }
+  });
+  $("sx-newer").addEventListener("click", function () { var r = sxSibling(-1); if (r) sxOpen(r, true); });
+  $("sx-older").addEventListener("click", function () { var r = sxSibling(1); if (r) sxOpen(r, true); });
+  Array.prototype.forEach.call($("view-sessions").querySelectorAll("button[data-v]"), function (b) {
+    b.addEventListener("click", function () { sxView(b.getAttribute("data-v")); });
+  });
+  Array.prototype.forEach.call($("view-sessions").querySelectorAll("button[data-mode]"), function (b) {
+    b.addEventListener("click", function () {
+      var mode = b.getAttribute("data-mode");
+      if (sx.m && mode !== sx.mode) sxMode(mode, { reveal: true }, true);
+      else { sx.kept = sx.mode = mode; sxSave(); sxPressed(); }
+    });
+  });
+  $("sx-turn-prev").appendChild(sxIcon("up"));
+  $("sx-turn-next").appendChild(sxIcon("down"));
+  $("sx-prev").appendChild(sxIcon("up"));
+  $("sx-next").appendChild(sxIcon("down"));
+  $("sx-turn-prev").addEventListener("click", function () { sxGoTurn($("sx-jump").selectedIndex - 1); });
+  $("sx-turn-next").addEventListener("click", function () { sxGoTurn($("sx-jump").selectedIndex + 1); });
+  $("sx-jump").addEventListener("change", function (e) { sxGoTurn(e.target.selectedIndex); });
+  $("sx-q").addEventListener("input", function () { sxSearching(); sxFindInput(); });
+  $("sx-q").addEventListener("keydown", function (e) {
+    if (e.key === "Enter") { e.preventDefault(); sxFindStep(e.shiftKey ? -1 : 1); }
+  });
+  $("sx-prev").addEventListener("click", function () { sxFindStep(-1); });
+  $("sx-next").addEventListener("click", function () { sxFindStep(1); });
+  ["a", "think", "call", "sys"].forEach(function (k) {
+    $("sx-f-" + k).addEventListener("change", function (e) { sx.filt[k] = e.target.checked; sxSave(); if (sx.m) sxRefilter(); });
+  });
+  $("sx-only").addEventListener("change", function (e) { sx.filt.only = e.target.value; sxSave(); if (sx.m) sxRefilter(); });
+  $("sx-log").addEventListener("click", sxLogClick);
+  $("sx-log").addEventListener("keydown", sxLogKey);
+  $("sx-map").addEventListener("click", function (e) {
+    var b = e.target.closest("button");
+    if (b) sxGoTurn(Number(b.getAttribute("data-t")));
+  });
+  $("sx-map").addEventListener("keydown", function (e) {
+    var b = e.target.closest("button"), map = $("sx-map");
+    if (!b) return;
+    var at = Number(b.getAttribute("data-t")), last = map.children.length - 1;
+    var to = e.key === "ArrowRight" || e.key === "ArrowDown" ? at + 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? at - 1 : e.key === "Home" ? 0 : e.key === "End" ? last : null;
+    if (to === null) return;
+    e.preventDefault();
+    to = Math.max(0, Math.min(last, to));
+    sxGoTurn(to);
+    map.children[to].focus({ preventScroll: true });
+  });
+  window.addEventListener("scroll", function () {
+    cancelAnimationFrame(sx.spy);
+    sx.spy = requestAnimationFrame(function () {
+      sxSpy();
+      if (sx.hold || state.tab !== "sessions" || !sx.m) return;
+      var node = sxPosNode();
+      // Where the reader is, when that is not where the position is: a new width returns here.
+      sx.away = node && !sxOnScreen(node) ? sxAnchor() : null;
+    });
+  }, { passive: true });
+  // A new width moves the text: bring the position back.
+  var sxWidth = window.innerWidth;
+  window.addEventListener("resize", function () {
+    if (window.innerWidth === sxWidth) return;
+    sxWidth = window.innerWidth;
+    if (state.tab !== "sessions" || !sx.m || !sx.m.rows.length) return;
+    sxHold();
+    cancelAnimationFrame(sx.resize);
+    sx.resize = requestAnimationFrame(function () {
+      sxHold();
+      sxBarSet();
+      if (sx.view === "log") { sxPlaceDetail(); sxInspect(); if (sx.away) sxRestore(sx.away); else sxReveal("nearest"); return; }
+      if (sx.away) { sxRestore(sx.away); return; }
+      var node = sx.mode === "mine" ? $("sx-talk").querySelector('[aria-current="true"]') : sxCurNode();
+      if (node && sxRowOf(sx.n).i > 0) sxScrollTo(node);
+    });
+  });
+  if (window.ResizeObserver) {
+    var sxBarWatch = new ResizeObserver(sxBarSet);
+    sxBarWatch.observe($("sx-top"));
+    sxBarWatch.observe($("sx-find"));
+  }
+
+  // ---- Context tab: what a new chat of a repo would be given, from /api/context. Reads only. ----
+  var cx = { gone: {}, repo: "", picked: false, moment: "session", role: "", repos: [], stores: [], seq: 0, query: "", sigs: {}, open: {}, text: "", timer: null };
+  var CX_GONE = "the folder of this repo no longer exists";
+  // Absolute and local: the server refuses network paths.
+  function cxAbsolute(p) { return /^([A-Za-z]:[\\/]|\/(?!\/))/.test(String(p || "")); }
+  function cxTokens(chars) { return "about " + fmtTokens(Math.ceil(chars / 4)) + " tokens"; }
+  function cxState(node) { var box = $("cx-state"); clear(box); if (node) box.appendChild(node); }
+  function cxProblem(title, text, again) {
+    cxState(el("div", { class: "panel state", role: "alert" }, el("p", null, el("strong", { text: title + " " }), el("span", { text: text })), again ? sxButton("Try again", "primary", again) : null));
+  }
+  function cxLoading() {
+    cxState(el("div", { class: "panel state" }, el("p", { text: "Loading…" }), el("div", { class: "p-sk" }), el("div", { class: "p-sk" }), el("div", { class: "p-sk" })));
+  }
+  function cxMatch(list, repo) {
+    var key = sxNorm(repo);
+    for (var i = 0; i < list.length; i++) if (sxNorm(list[i]) === key) return list[i];
+    return null;
+  }
+  function cxRepos() {
+    function get(path, pick) { return fetchJson(path).then(pick).catch(function () { return null; }); }
+    return Promise.all([
+      get("/api/backups?limit=200", function (j) { return j.items.map(function (r) { return r.cwd; }); }),
+      get("/api/project", function (j) { return j.repos || []; }),
+      get("/api/repos", function (j) { return j.map(function (r) { return r.repo; }); }),
+    ]).then(function (r) {
+      if (!r[0] && !r[1] && !r[2]) throw new Error("The dashboard did not answer.");
+      var list = [];
+      (r[0] || []).concat(r[1] || [], r[2] || [], cx.repo ? [cx.repo] : []).forEach(function (p) { if (cxAbsolute(p) && !cxMatch(list, p)) list.push(p); });
+      cx.stores = r[1] || [];
+      if (r[1]) sx.repos = r[1]; // the colors of the Project tab
+      cx.recent = (r[0] || []).filter(cxAbsolute)[0] || "";
+      cx.repos = list;
+    });
+  }
+  function cxRoles() {
+    return fetchJson("/api/agents").then(function (rows) {
+      var ids = (Array.isArray(rows) ? rows : []).map(function (a) { return a.id; }).filter(function (id) { return /^crew-/.test(id); });
+      var sel = $("cx-role");
+      if (sel.getAttribute("data-sig") === ids.join()) return;
+      sel.setAttribute("data-sig", ids.join());
+      clear(sel);
+      ids.forEach(function (id) { sel.appendChild(el("option", { value: id, text: id })); });
+      if (ids.indexOf(cx.role) < 0) cx.role = ids.indexOf("crew-builder") >= 0 ? "crew-builder" : ids[0] || "";
+      sel.value = cx.role;
+    }).catch(function () { /* the role select stays as it is */ });
+  }
+  function cxRepoSelect() {
+    var sel = $("cx-repo"), names = baseCounts(cx.repos);
+    var list = cx.repos.slice().sort(function (a, b) { return repoName(a, names).localeCompare(repoName(b, names)); });
+    var labels = list.map(function (r) { return repoName(r, names) + (cx.gone[sxNorm(r)] ? " (folder missing)" : ""); });
+    var sig = JSON.stringify([list, labels]);
+    if (sel.getAttribute("data-sig") !== sig) {
+      sel.setAttribute("data-sig", sig);
+      clear(sel);
+      list.forEach(function (r, i) { sel.appendChild(el("option", { value: r, text: labels[i] })); });
+    }
+    sel.value = cx.repo;
+    sel.title = cx.repo;
+    var i = sxColor(cx.repo);
+    $("cx-dot").className = "p-dot" + (i < 0 ? "" : " p-c" + i);
+  }
+  // Every visit reads the list again; the repo and what was typed stay.
+  function cxLoad() {
+    if (!cx.query) cxLoading();
+    var had = cx.role;
+    cxRoles().then(function () { if (!had && cx.role && cx.moment === "subagent" && state.tab === "context") cxFetch(); });
+    return cxRepos().then(function () {
+      if (!cx.picked || !cxMatch(cx.repos, cx.repo)) {
+        cx.repo = (pj.repo && cxMatch(cx.repos, pj.repo)) || cxMatch(cx.repos, cx.recent) || cx.repos[0] || "";
+      }
+      cxRepoSelect();
+      return cxFetch();
+    }).catch(function (e) {
+      if (cx.query) { showError(e.message); return; }
+      $("cx-body").hidden = true;
+      cxProblem("Could not load the repos.", e.message, cxLoad);
+    });
+  }
+  function cxControls() {
+    var list = $("view-context").querySelectorAll("button[data-moment]");
+    for (var i = 0; i < list.length; i++) list[i].setAttribute("aria-pressed", list[i].getAttribute("data-moment") === cx.moment ? "true" : "false");
+    $("cx-promptbar").hidden = cx.moment !== "prompt";
+    $("cx-rolebar").hidden = cx.moment !== "subagent";
+  }
+  function cxFetch() {
+    cxControls();
+    if (!cx.repo) {
+      cx.seq++; cx.query = "";
+      $("cx-body").hidden = true;
+      cxState(el("div", { class: "panel state" }, el("p", { text: "No repo yet. A repo is listed after its first chat, todo or memory." })));
+      return Promise.resolve();
+    }
+    if (cx.moment === "subagent" && !cx.role) return Promise.resolve();
+    var p = new URLSearchParams(); p.set("repo", cx.repo); p.set("moment", cx.moment);
+    if (cx.moment === "prompt") p.set("prompt", $("cx-prompt").value);
+    if (cx.moment === "subagent") p.set("role", cx.role);
+    var query = p.toString(), seq = ++cx.seq;
+    var base = cx.repo + "|" + cx.moment + "|" + (cx.moment === "subagent" ? cx.role : "");
+    if (base !== cx.base) {
+      // Another repo or moment: the old answer must not stay on screen as if it were the new one.
+      cx.base = base; cx.query = ""; cx.sigs = {};
+      $("cx-body").hidden = true;
+      cxLoading();
+    } else if (query !== cx.query) $("cx-busy").textContent = "Updating…";
+    return fetchJson("/api/context?" + query).then(function (data) {
+      if (seq !== cx.seq) return;
+      return cxTexts(data).then(function (texts) {
+        if (seq !== cx.seq) return;
+        cx.query = query;
+        $("cx-busy").textContent = "";
+        showError("");
+        cxRender(data, texts);
+        $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+      });
+    }).catch(function (e) {
+      if (seq !== cx.seq) return;
+      $("cx-busy").textContent = "";
+      if (cx.query === query) { showError(e.message); return; }
+      cx.query = ""; cx.base = "";
+      $("cx-body").hidden = true;
+      cxProblem("Could not build the preview.", e.message, cxFetch);
+    });
+  }
+
+  // Redraws one section only when its data changed; focus, open rows and box scrolls stay.
+  function cxSection(id, sig, fill) {
+    var box = $(id), key = JSON.stringify(sig);
+    if (cx.sigs[id] === key) return;
+    cx.sigs[id] = key;
+    var at = box.contains(document.activeElement) ? document.activeElement.getAttribute("data-k") : null, tops = {};
+    Array.prototype.forEach.call(box.querySelectorAll("pre[data-k]"), function (n) { tops[n.getAttribute("data-k")] = n.scrollTop; });
+    clear(box);
+    fill(box);
+    Array.prototype.forEach.call(box.querySelectorAll("[data-k]"), function (n) {
+      var k = n.getAttribute("data-k");
+      if (tops[k]) n.scrollTop = tops[k];
+      if (k === at) n.focus({ preventScroll: true });
+    });
+  }
+  // A foldable row that remembers if it is open.
+  function cxFold(key, head, body, open) {
+    var det = el("details", { class: "cx-fold" });
+    det.appendChild(el("summary", { "data-k": key }, sxIcon("chev"), head));
+    var box = el("div", { class: "cx-in" });
+    body.forEach(function (n) { box.appendChild(n); });
+    det.appendChild(box);
+    det.open = cx.open[key] === undefined ? !!open : cx.open[key];
+    det.addEventListener("toggle", function () { if (det.isConnected) cx.open[key] = det.open; });
+    return det;
+  }
+  // "M12" and "T3" open in the Project tab; notes are not shown there.
+  function cxId(kind, id, key) {
+    if (kind !== "memory" && kind !== "todo") return el("span", { class: "cx-id", text: kind + " " + id });
+    var name = (kind === "memory" ? "M" : "T") + id;
+    var b = sxButton(name, "sx-plain cx-id", function () { cxToProject(name); });
+    b.setAttribute("aria-label", "Open " + name + " in the Project tab");
+    b.setAttribute("data-k", key + name);
+    return b;
+  }
+  function cxToProject(key) {
+    var repo = cxMatch(cx.stores, cx.repo) || cx.repo;
+    pj.repo = repo; pj.data = null; pj.sig = ""; pj.error = null;
+    pj.q = $("p-q").value = ""; pj.unused = false;
+    pj.side = key.charAt(0) === "T" ? "todos" : "rules";
+    pj.open = key; pj.goto = key;
+    selectTab("project");
+  }
+  function cxBlock(b) {
+    var body = [];
+    if (b.items && b.items.length) {
+      var ul = el("ul", { class: "cx-items" });
+      b.items.forEach(function (x) {
+        ul.appendChild(el("li", null, cxId(x.kind, x.id, "i-"),
+          el("div", null, el("div", { class: "cx-text", text: x.text }), el("div", { class: "sx-muted", text: x.trigger ? "Matched: " + x.trigger : "" }))));
+      });
+      body.push(ul);
+    }
+    body.push(el("pre", { class: "sx-out", tabindex: "0", "data-k": "x-" + b.id, text: b.text, "aria-label": "Text of " + b.title }));
+    body.push(el("p", { class: "cx-file sx-muted", text: "Source: " + b.source }));
+    var head = el("span", { class: "cx-head" }, el("span", { class: "cx-title", text: b.title }), el("span", { class: "sx-muted", title: b.source, text: cxSource(b.source) }),
+      el("span", { class: "sx-muted cx-size", text: (b.items && b.items.length ? plural(b.items.length, "item") + ", " : "") + cxTokens(b.text.length) }));
+    return el("li", null, cxFold("b-" + cx.moment + "-" + b.id, head, body));
+  }
+  // The settings file a row comes from: named by the server for routes and models, else the files in use.
+  function cxWhere(c, files) {
+    var from = c.from === "repo" ? files.filter(function (f) { return /\.agents-crew\.json$/.test(f); })
+      : c.from === "user" ? files.filter(function (f) { return !/\.agents-crew\.json$/.test(f); }) : files;
+    var box = el("span", null, el("span", { text: from.length > 1 ? "Set in one of " : "Set in " }));
+    from.forEach(function (f, i) {
+      if (i) box.appendChild(el("span", { text: " or " }));
+      box.appendChild(cxFileName(f));
+    });
+    if (!from.length) box.appendChild(el("span", { text: c.from === "user" ? "your settings file" : "a settings file" }));
+    return box;
+  }
+  function cxHow(c, i, files) {
+    var how = el("div", { class: "cx-how" });
+    how.appendChild(cxWhere(c, files));
+    // Only plain words go into a command that is pasted into a shell; anything else is edited in the file.
+    var plain = typeof c.value !== "object" && /^[\w.-]+$/.test(c.key) && /^[\w.-]+$/.test(String(c.value));
+    how.appendChild(cxCommand(plain ? "crew config set " + c.key + " " + c.value + " --repo" : "crew config edit --repo", i));
+    if (c.key.indexOf("routes.") === 0) {
+      var go = sxButton("See the roles in the Agents tab", "sx-plain", function () { selectTab("agents"); $("tab-agents").focus(); });
+      go.setAttribute("data-k", "a-" + c.key);
+      how.appendChild(go);
+    }
+    return how;
+  }
+  function cxConfig(box, config) {
+    config.warnings.forEach(function (w, i) {
+      var found = /^(.*?(?:\.agents-crew|[\\/]config)\.json): ([\s\S]*)$/.exec(String(w));
+      var p = el("div", { class: "cx-warn" }, el("p", null, el("strong", { text: "Warning: " }), el("span", { text: found ? found[2] : String(w) })));
+      if (found) {
+        p.appendChild(el("div", { class: "cx-how" }, el("span", null, el("span", { text: "In " }), cxFileName(found[1])),
+          cxCommand("crew config edit" + (/\.agents-crew\.json$/.test(found[1]) ? " --repo" : ""), "w" + i)));
+      }
+      box.appendChild(p);
+    });
+    if (!config.changed.length) {
+      box.appendChild(el("p", { text: "Everything is at its default." }));
+      box.appendChild(el("div", { class: "cx-how" }, el("span", { text: "To change a setting for this repo, run a command like this in its folder:" }),
+        cxCommand("crew config set backup.keep_days 30 --repo", "example")));
+    } else {
+      box.appendChild(el("p", { class: "sx-muted", text: "To change one for this repo, run its command in the repo folder with the new value. Without --repo it changes your setting for every repo." }));
+      var ul = el("ul", { class: "cx-rows" });
+      var show = function (v) { return v === null || v === undefined ? "not set" : typeof v === "object" ? JSON.stringify(v) : String(v); };
+      config.changed.forEach(function (c, i) {
+        ul.appendChild(el("li", null, el("code", { class: "cx-key", text: c.key }),
+          el("span", null, el("span", { class: "sx-muted", text: "Value: " }), el("strong", { text: show(c.value) })),
+          el("span", null, el("span", { class: "sx-muted", text: "Default: " }), el("span", { text: show(c["default"]) })),
+          cxHow(c, i, config.files)));
+      });
+      box.appendChild(ul);
+    }
+    if (!config.files.length) { box.appendChild(el("p", { class: "sx-muted cx-file", text: "No config file is in use." })); return; }
+    var head = el("span", { class: "cx-head sx-muted cx-file" }, el("span", { text: "Config files read: " }));
+    var paths = el("ul", { class: "cx-paths cx-file" });
+    config.files.forEach(function (f, i) {
+      if (i) head.appendChild(el("span", { text: ", " }));
+      head.appendChild(cxFileName(f));
+      paths.appendChild(el("li", { class: "cx-fname", text: f }));
+    });
+    box.appendChild(cxFold("cfg-files", head, [paths]));
+  }
+  function cxExcluded(box, list, texts) {
+    if (!list.length) { box.appendChild(el("p", { text: "Nothing was left out." })); return; }
+    var groups = [], byName = {};
+    list.forEach(function (x) {
+      var at = x.reason.indexOf(": "), name = at < 0 ? x.reason : x.reason.slice(0, at);
+      if (!byName[name]) groups.push(byName[name] = { name: name, items: [] });
+      byName[name].items.push({ kind: x.kind, id: x.id, more: at < 0 ? "" : x.reason.slice(at + 2) });
+    });
+    function waits(g) { return g.name === "waiting for approval"; }
+    groups.sort(function (a, b) { return waits(b) - waits(a); });
+    groups.forEach(function (g) {
+      var ul = el("ul", { class: "cx-ids" });
+      g.items.forEach(function (x) {
+        var text = texts[x.kind + x.id];
+        ul.appendChild(el("li", null, cxId(x.kind, x.id, "e-"), text || x.more ? el("div", null,
+          text ? el("div", { class: "cx-clamp", title: text, text: text }) : null, x.more ? el("div", { class: "sx-muted", text: x.more }) : null) : null));
+      });
+      var title = waits(g) ? "Waiting for your approval" : g.name.charAt(0).toUpperCase() + g.name.slice(1);
+      var body = [ul];
+      if (waits(g)) {
+        var first = g.items[0];
+        var go = sxButton("Review in the Project tab", "", function () { cxToProject("M" + first.id); });
+        go.setAttribute("data-k", "review");
+        body.unshift(el("p", null, el("span", { text: "Agents do not follow these rules until you approve them. " }), go));
+      }
+      var det = cxFold("g-" + g.name, el("span", { class: "cx-head" }, el("span", { class: "cx-title", text: title }), el("span", { class: "sx-muted", text: fmtNum(g.items.length) })), body, waits(g) || g.items.length <= 8);
+      if (waits(g)) det.className += " cx-wait";
+      box.appendChild(det);
+    });
+  }
+  // Texts of what was left out, by kind and id. A text that cannot be read is simply not shown.
+  function cxTexts(data) {
+    var has = {}, map = {}, jobs = [];
+    data.excluded.forEach(function (x) { has[x.kind] = true; });
+    if (has.memory || has.todo) jobs.push(fetchJson("/api/project?repo=" + encodeURIComponent(cxMatch(cx.stores, cx.repo) || cx.repo)).then(function (j) {
+      j.todos.forEach(function (t) { map["todo" + t.id] = t.text; });
+      j.memories.concat(j.pending).forEach(function (m) { map["memory" + m.id] = m.rule; });
+    }));
+    if (has.note) jobs.push(fetchJson("/api/table?name=note&sort=id&dir=desc&limit=500").then(function (j) {
+      var names = j.columns.map(function (c) { return c.name || c; }), id = names.indexOf("id"), text = names.indexOf("text");
+      j.rows.forEach(function (r) { map["note" + r[id]] = r[text]; });
+    }));
+    return Promise.all(jobs.map(function (p) { return p.catch(function () {}); })).then(function () { return map; });
+  }
+  function cxRender(data, texts) {
+    var gone = data.off === CX_GONE, key = sxNorm(cx.repo);
+    if (!!cx.gone[key] !== gone) {
+      if (gone) cx.gone[key] = true; else delete cx.gone[key];
+      cxRepoSelect();
+    }
+    if (gone) {
+      $("cx-body").hidden = true;
+      cxProblem("The folder of this repo is gone.", (data.repo || cx.repo) + " no longer exists, so a chat cannot start there.");
+      return;
+    }
+    cxState(null);
+    $("cx-body").hidden = false;
+    var empty = data.off === "empty prompt";
+    var sum = data.off ? (empty ? "Type a sample message to see what it would add." : "Nothing would be added: " + data.off + "." +
+        (/^AGENTS_CREW_MODE=/.test(data.off) ? " This comes from the environment variable AGENTS_CREW_MODE of the dashboard. Change it where that variable is set." : ""))
+      : !data.blocks.length ? "Nothing would be added."
+      : plural(data.blocks.length, "block") + ", " + fmtNum(data.chars) + " characters, about " + fmtNum(data.tokens_estimate) + " tokens (estimate).";
+    if ($("cx-sum").textContent !== sum) $("cx-sum").textContent = sum;
+    cxSection("cx-blocks", [cx.moment, data.blocks], function (box) { data.blocks.forEach(function (b) { box.appendChild(cxBlock(b)); }); });
+    $("cx-blockbox").hidden = !data.blocks.length;
+    cxSection("cx-config", data.config, function (box) { cxConfig(box, data.config); });
+    cxSection("cx-excluded", [data.excluded, texts], function (box) { cxExcluded(box, data.excluded, texts); });
+    $("cx-leftbox").hidden = !!data.off && !data.excluded.length;
+    cxSection("cx-differs", data.differs, function (box) { data.differs.forEach(function (t) { box.appendChild(el("li", { text: t })); }); });
+    $("cx-differsbox").hidden = !data.differs.length;
+    $("cx-rawbox").hidden = !data.text;
+    if (cx.text !== data.text) {
+      cx.text = data.text;
+      $("cx-raw").textContent = data.text;
+      $("cx-copied").textContent = "";
+    }
+  }
+  // navigator.clipboard needs a secure context; the old command works without one.
+  function cxCopyText(text, button, out, failed) {
+    function old() {
+      var t = el("textarea", { class: "sr", readonly: "", "aria-hidden": "true", tabindex: "-1" });
+      t.value = text;
+      document.body.appendChild(t);
+      t.select();
+      var done = false;
+      try { done = document.execCommand("copy"); } catch (e) { done = false; }
+      t.remove();
+      button.focus({ preventScroll: true });
+      return done;
+    }
+    function say(ok) { out.textContent = ok ? "Copied " + fmtNum(text.length) + " characters." : failed; }
+    out.textContent = "";
+    if (window.isSecureContext && navigator.clipboard) navigator.clipboard.writeText(text).then(function () { say(true); }, function () { say(old()); });
+    else say(old());
+  }
+  function cxCopy() { cxCopyText(cx.text, $("cx-copy"), $("cx-copied"), "Could not copy. Select the text below and copy it by hand."); }
+  // A command with its Copy button.
+  function cxCommand(command, key) {
+    var out = el("span", { class: "cx-said", role: "status" });
+    var copy = sxButton("Copy", "cx-copybtn", function () { cxCopyText(command, copy, out, "Could not copy. Select the command and copy it by hand."); });
+    copy.setAttribute("aria-label", "Copy command: " + command);
+    copy.setAttribute("data-k", "c-" + key);
+    return el("span", { class: "cx-cmd" }, el("code", { text: command }), copy, out);
+  }
+  function cxShort(path) { return String(path).split(/[\\/]/).filter(Boolean).pop() || String(path); }
+  function cxFileName(path, short) { return el("span", { class: "cx-fname", title: path, text: short || cxShort(path) }); }
+  var CX_SOURCES = {
+    "crew.db memories": "your saved memories", "crew.db todos": "your saved todos", "crew.db notes": "your saved notes",
+    "tools found on PATH and in the repo": "tools found on this computer and in the repo", "dashboard server": "from the dashboard",
+    "agents/*.md": "from Agents Crew", "routing.md": "from Agents Crew", "platforms.md": "from Agents Crew",
+  };
+  // Where a block comes from, in plain words. The exact source is in the title and in the opened block.
+  function cxSource(source) {
+    var words = [];
+    String(source).split(", ").forEach(function (part) {
+      var w = CX_SOURCES[part] || (/^agents-crew/.test(part) ? "from Agents Crew" : /\.agents-crew\.json$/.test(part) ? "settings file of this repo"
+        : /[\\/]config\.json$/.test(part) ? "your settings file" : /[\\/]/.test(part) ? cxShort(part) : part);
+      if (words.indexOf(w) < 0) words.push(w);
+    });
+    return words.join(", ");
+  }
+
+  // Opens the tab for one repo (the link of a saved chat).
+  function cxOpen(repo) {
+    cx.repo = cxMatch(cx.repos, repo) || repo;
+    cx.picked = true;
+    selectTab("context");
+    window.scrollTo(0, 0);
+    $("tab-context").focus({ preventScroll: true });
+  }
+  $("cx-repo").addEventListener("change", function (e) { cx.repo = e.target.value; cx.picked = true; cxRepoSelect(); cxFetch(); });
+  Array.prototype.forEach.call($("view-context").querySelectorAll("button[data-moment]"), function (b) {
+    b.addEventListener("click", function () { cx.moment = b.getAttribute("data-moment"); cxFetch(); });
+  });
+  $("cx-role").addEventListener("change", function (e) { cx.role = e.target.value; cxFetch(); });
+  $("cx-prompt").addEventListener("input", function () { clearTimeout(cx.timer); cx.seq++; cx.timer = setTimeout(cxFetch, 400); });
+  $("cx-copy").addEventListener("click", cxCopy);
+
+  // ---- Injected context of a saved chat, from /api/backup/context. Asked after the chat is on screen. ----
+  var SX_EVENTS = { SessionStart: "session start", UserPromptSubmit: "your message", SubagentStart: "subagent start", PreToolUse: "before a tool", PostToolUse: "after a tool" };
+  function sxInjReset() {
+    sx.inj = { seq: (sx.inj ? sx.inj.seq : 0) + 1, items: [], rows: new Map(), blocks: new Map(), note: "", state: "load", error: "", show: false };
+  }
+  sxInjReset();
+  function sxInjLoad() {
+    var id = sx.chat.id, seq = ++sx.inj.seq, items = [];
+    function next() {
+      return fetchJson("/api/backup/context?id=" + encodeURIComponent(id) + "&offset=" + items.length + "&limit=1000").then(function (j) {
+        if (seq !== sx.inj.seq) return;
+        items = items.concat(j.items);
+        if (j.items.length && items.length < j.total) return next();
+        sx.inj.items = items; sx.inj.note = j.note || ""; sx.inj.state = "done";
+        sxInjApply();
+      });
+    }
+    return next().catch(function (e) {
+      if (seq !== sx.inj.seq || sx.inj.state === "done") return;
+      sx.inj.state = "error"; sx.inj.error = e.message;
+      sxInjApply();
+    });
+  }
+  function sxInjSize(list) {
+    var chars = list.reduce(function (n, x) { return n + x.text.length; }, 0);
+    return (list.some(function (x) { return x.cut; }) ? "at least " : "") + cxTokens(chars).replace(/^about /, "about ");
+  }
+  function sxInjItem(x, key) {
+    var det = el("details", { class: "sx-injitem" });
+    var source = x.source === "unknown" ? "source not recorded" : x.source;
+    det.appendChild(el("summary", null, sxIcon("chev"), el("span", { class: "sx-injsrc", text: source }),
+      el("span", { class: "sx-muted", text: x.event ? SX_EVENTS[x.event] || x.event : "added by the app" }),
+      el("span", { class: "sx-muted", text: cxTokens(x.text.length) })));
+    var filled = false;
+    function fill() {
+      if (filled) return;
+      filled = true;
+      sxInjText(det, x.text, key + ".all");
+      if (x.cut) det.appendChild(el("p", { class: "sx-cut" }, el("span", { text: "Cut here. " }), sxDownload("Download the JSONL for the full text.")));
+    }
+    det.addEventListener("toggle", function () { if (det.open) { sx.open[key] = true; fill(); } else delete sx.open[key]; });
+    if (sx.open[key]) { det.open = true; fill(); }
+    return det;
+  }
+  // The start of a long text and a button for the rest. No box with its own scroll.
+  function sxInjText(box, text, key) {
+    var lines = text.split("\n"), short = lines.length > 10 ? lines.slice(0, 10).join("\n") : text;
+    if (short.length > 600) short = short.slice(0, 600);
+    var pre = el("pre", { class: "sx-injtext" });
+    box.appendChild(pre);
+    if (short === text) { pre.textContent = text; return; }
+    var more = sxButton("", "sx-plain", function () { if (sx.open[key]) delete sx.open[key]; else sx.open[key] = true; show(); });
+    function show() {
+      var all = !!sx.open[key];
+      pre.textContent = all ? text : short + "…";
+      more.textContent = all ? "Show less" : "Show all " + fmtNum(text.length) + " characters";
+      more.setAttribute("aria-expanded", all ? "true" : "false");
+    }
+    show();
+    box.appendChild(more);
+  }
+  // One folded line for the items of one place.
+  function sxInjGroup(list, key) {
+    var det = el("details", { class: "sx-inj", "data-sig": key + ":" + list.length + ":" + sxInjSize(list) });
+    det.appendChild(el("summary", null, sxIcon("chev"), el("span", { text: "Injected context: " + plural(list.length, "item") + ", " + sxInjSize(list) })));
+    var box = el("ul", { class: "sx-injlist" }), filled = false;
+    det.appendChild(box);
+    function fill() {
+      if (filled) return;
+      filled = true;
+      list.forEach(function (x, i) { box.appendChild(el("li", null, sxInjItem(x, key + "." + i))); });
+    }
+    det.sxFill = fill; // a jump opens the group and needs its items at once
+    det.addEventListener("toggle", function () { if (det.open) { sx.open[key] = true; fill(); } else delete sx.open[key]; });
+    if (sx.open[key]) { det.open = true; fill(); }
+    return det;
+  }
+  // Puts, updates or removes the line of one rendered block of the conversation.
+  function sxInjBlock(node, bi) {
+    var list = sx.inj.blocks.get(bi), old = node.querySelector(":scope > details.sx-inj");
+    if (!list) { if (old) old.remove(); return; }
+    var key = "j" + sx.m.blocks[bi].n;
+    if (old && old.getAttribute("data-sig") === key + ":" + list.length + ":" + sxInjSize(list)) return;
+    var det = sxInjGroup(list, key);
+    if (old) old.replaceWith(det);
+    else node.insertBefore(det, node.querySelector(":scope > :not(.sx-daysep)"));
+  }
+  function sxInjTag(row) {
+    var b = sx.rowEl[row.i], list = sx.inj.rows.get(row.i);
+    if (!b || (!list && !b.sxTag)) return; // thousands of rows: most have nothing to do
+    var text = list ? fmtNum(list.length) + " injected" : "";
+    if (b.sxTag && b.sxTag.textContent === text) return;
+    if (b.sxTag) b.sxTag.remove();
+    b.sxTag = list ? el("span", { class: "sx-muted sx-injtag", text: text }) : null;
+    if (list) b.children[3].appendChild(b.sxTag);
+  }
+  // The section of the selected row, under its text.
+  function sxInjDetail(r) {
+    var box = $("sx-insp-inj"), list = r && sx.inj.rows.get(r.i);
+    var sig = list ? "d" + r.n + ":" + list.length + ":" + sxInjSize(list) : "";
+    if (box.getAttribute("data-sig") === sig) return;
+    box.setAttribute("data-sig", sig);
+    clear(box);
+    if (list) box.appendChild(sxInjGroup(list, "d" + r.n));
+  }
+  function sxInjLine() {
+    var box = $("sx-injline"), inj = sx.inj, text = "";
+    if (inj.state === "load") text = "Reading injected context…";
+    else if (inj.state === "error") text = "Could not read the injected context. " + inj.error;
+    else text = inj.note || (inj.items.length ? "" : "No injected context recorded.");
+    var cwd = sx.chat && cxAbsolute(sx.chat.cwd) ? sx.chat.cwd : "";
+    var count = inj.state === "done" ? inj.items.length : 0;
+    var size = count ? sxInjSize(inj.items) : "";
+    var sig = [text, cwd, inj.state, count, size].join("|");
+    if (box.getAttribute("data-sig") === sig) return;
+    box.setAttribute("data-sig", sig);
+    var at = box.contains(document.activeElement) ? document.activeElement.getAttribute("data-k") : null;
+    clear(box);
+    if (text) box.appendChild(el("span", { text: text }));
+    if (count) {
+      var all = sxButton("", "sx-plain sx-allbtn", function () { sxInjShow(!inj.show); });
+      all.appendChild(sxIcon("chev"));
+      all.appendChild(el("span", null, el("span", { text: plural(count, "injected item") }), sxWide(" recorded"), el("span", { text: ", " + size })));
+      all.setAttribute("aria-expanded", inj.show ? "true" : "false");
+      all.setAttribute("aria-controls", "sx-injall");
+      all.setAttribute("data-k", "all");
+      box.appendChild(all);
+    }
+    if (inj.state === "error") box.appendChild(sxButton("Try again", "sx-plain", function () { sx.inj.state = "load"; sxInjLine(); sxInjLoad(); }));
+    if (cwd) {
+      var link = sxButton("See what this repo gets today", "sx-plain", function () { cxOpen(cwd); });
+      link.setAttribute("data-k", "today");
+      box.appendChild(link);
+    }
+    if (at) { var again = box.querySelector('[data-k="' + at + '"]'); if (again) again.focus({ preventScroll: true }); }
+  }
+  function sxInjShow(show) {
+    sx.inj.show = show;
+    var button = $("sx-injline").querySelector('[data-k="all"]');
+    if (button) button.setAttribute("aria-expanded", show ? "true" : "false");
+    sxInjAll();
+  }
+  function sxInjAll() {
+    var box = $("sx-injall"), inj = sx.inj, show = !!inj.show && inj.items.length > 0;
+    box.hidden = !show;
+    var sig = show ? inj.items.length + ":" + sxInjSize(inj.items) : "";
+    if (box.getAttribute("data-sig") === sig) return;
+    box.setAttribute("data-sig", sig);
+    var at = box.contains(document.activeElement) ? document.activeElement.getAttribute("data-k") : null;
+    clear(box);
+    if (!show) return;
+    var ol = el("ol", { class: "sx-injlist" });
+    inj.items.forEach(function (x, i) {
+      var item = sxInjItem(x, "all." + i), go = sxButton("Go to place", "sx-plain sx-go", function () { sxInjGo(x); });
+      item.firstChild.setAttribute("data-k", "s" + i);
+      go.setAttribute("aria-label", "Go to place of item " + (i + 1) + ": " + (x.source === "unknown" ? "source not recorded" : x.source));
+      go.setAttribute("data-k", "g" + i);
+      ol.appendChild(el("li", { class: "sx-injrow" }, item, go));
+    });
+    box.appendChild(ol);
+    if (at) { var again = box.querySelector('[data-k="' + at + '"]'); if (again) again.focus({ preventScroll: true }); }
+  }
+  // Moves to the place where one item was added and opens the line there.
+  function sxInjGo(x) {
+    var m = sx.m, id = sx.chat.id;
+    if (!m || $("sx-body").hidden) return;
+    sxInjShow(false);
+    var n = Math.max(0, Math.min(x.n, m.total - 1)), i = m.nRow[n] || 0;
+    // Opens the group of that place and puts the focus on this item, still folded.
+    function land(box, list) {
+      var det = box && box.querySelector("details.sx-inj");
+      if (!det || sx.chat.id !== id) return false;
+      det.open = true;
+      det.sxFill();
+      var item = det.querySelectorAll(".sx-injlist>li>details>summary")[list ? list.indexOf(x) : 0];
+      (item || det.querySelector("summary")).focus({ preventScroll: true });
+      return item || det;
+    }
+    if (sx.view === "log" && !sx.rowEl[i]) sxView("talk"); // the filters hide that row
+    sx.n = n; // after the switch: leaving the Log takes the position from what was on screen
+    if (sx.view === "log") {
+      sx.inline = true; sx.logSel = null; sx.away = null;
+      sxSelect(i, { keepN: true });
+      sxReveal("center");
+      sxInjDetail(m.rows[i]);
+      requestAnimationFrame(function () { var at = land($("sx-insp-inj"), sx.inj.rows.get(i)); if (at && sxNarrow.matches) { sxHold(); sxScrollTo(at); } });
+      return;
+    }
+    sxNowTurn(sxRowOf(sx.n).turn);
+    var done = sx.mode === "mine" ? sxMode("msg", { reveal: true }) : sxGoTalk({ reveal: true });
+    done.then(function () {
+      var bi = sx.m.nBlock[sx.n], at = land(sxBlockEl(bi), sx.inj.blocks.get(bi));
+      if (at) { sxHold(); sxScrollTo(at); }
+    });
+  }
+  // Which row and which block of the chat each item belongs to.
+  function sxInjMap() {
+    var inj = sx.inj, m = sx.m;
+    inj.rows = new Map(); inj.blocks = new Map();
+    function add(map, key, x) { if (key === undefined) return; var list = map.get(key); if (list) list.push(x); else map.set(key, [x]); }
+    if (m) inj.items.forEach(function (x) { add(inj.rows, m.nRow[x.n], x); add(inj.blocks, m.nBlock[x.n], x); });
+  }
+  // Places the items in the chat on screen. The text the reader is at does not move.
+  function sxInjApply() {
+    var m = sx.m;
+    sxInjMap();
+    var y = sxBarHeight() + 4, mark = null, top = 0, anchor = null;
+    if (window.scrollY && !$("sx-body").hidden) {
+      if (sx.view === "talk" && sx.mode !== "mine" && $("sx-blocks")) {
+        // The first message or step group that starts on screen. Its content, not the box of its block:
+        // a line can be added above it inside the block.
+        var first = sxBelow($("sx-blocks").children, y), next = first;
+        while (next && next.lastElementChild.getBoundingClientRect().top < y - 4) next = next.nextElementSibling;
+        if (!next || next.lastElementChild.getBoundingClientRect().top > window.innerHeight) next = first;
+        mark = next && next.lastElementChild;
+        if (mark) top = mark.getBoundingClientRect().top;
+        if (top > window.innerHeight) mark = null; // the reader is above the chat: nothing to hold
+      } else anchor = sxAnchor();
+    }
+    sxInjLine();
+    sxInjAll();
+    sxInjOption();
+    if (m) {
+      if (sx.view === "talk") {
+        var nodes = $("sx-blocks") ? $("sx-blocks").children : [];
+        for (var i = 0; i < nodes.length; i++) sxInjBlock(nodes[i], Number(nodes[i].getAttribute("data-b")));
+      } else {
+        if (sx.filt.only === "context") sxLog(sx.selRow >= 0 ? m.rows[sx.selRow].n : undefined);
+        else m.rows.forEach(sxInjTag);
+        sxInjDetail(sx.selRow >= 0 ? m.rows[sx.selRow] : null);
+      }
+    }
+    if (mark && mark.isConnected) {
+      var moved = mark.getBoundingClientRect().top - top;
+      if (Math.abs(moved) >= 1) { sxHold(); window.scrollBy(0, moved); }
+    } else sxRestore(anchor);
+  }
+  function sxInjOption() {
+    var only = $("sx-only"), option = only.options[3], n = sx.inj.items.length;
+    option.textContent = "with injected context (" + fmtNum(sx.inj.rows.size) + ")";
+    option.disabled = !n;
+    if (sx.filt.only === "context" && n) only.value = "context";
+  }
 
   // ---- Agents tab. Agent ids, descriptions and bodies are user-controlled: textContent only.
   var ag = { items: [], loaded: false, loading: false, busy: false, editing: null, opener: null, confirmEl: null, confirmOpener: null, baseline: "" };
@@ -1046,7 +3007,7 @@
     ["topic", "On certain topics", "when the prompt mentions them"], ["role", "For certain roles", "when they are dispatched"]];
   var PJ_DAY = 86400000, PJ_IDLE_DAYS = 60, PJ_NEW_DAYS = 14;
   // pending: writes in flight, by "T<id>" / "M<id>". epoch: bumped when a write starts and ends.
-  var pj = { data: null, repo: "", q: "", unused: false, open: null, doneOpen: false, side: "todos",
+  var pj = { data: null, repo: "", q: "", unused: false, open: null, doneOpen: false, folded: {}, moved: null, side: "todos",
     seq: 0, epoch: 0, pending: {}, sig: "", toast: null, error: null, sayTimer: null };
 
   function pjTime(v) { var t = Date.parse(v || ""); return isFinite(t) ? t : null; }
@@ -1130,7 +3091,7 @@
     if (!key) return;
     var n = pjFind(key);
     if (n && n.getClientRects().length && !n.closest("details:not([open]) > ul")) { n.focus(); return; }
-    var head = $(/^(rm-|ap-|rj-|o-M|h-rules)/.test(key) ? "p-h-rules" : "p-h-todos");
+    var head = $(/^(rm-|ap-|rj-|o-M|f-M|h-rules)/.test(key) ? "p-h-rules" : "p-h-todos");
     if (head.getClientRects().length) head.focus(); else $("p-q").focus();
   }
   // The control to focus when the item holding `key` leaves its list: the next one, else the previous.
@@ -1159,6 +3120,25 @@
     b.addEventListener("click", function () { pj.open = open ? null : key; pjRender(); });
     return b;
   }
+  // Colored dot and repo name; a click shows only that repo. The color never stands alone.
+  function pjRepoTag(x, key) {
+    var all = x.scope === "global", name = all ? "All repos" : pjWhere(x), i = all ? -1 : pj.data.repos.indexOf(x.repo);
+    var link = !pj.repo && !all && x.repo;
+    var tag = el(link ? "button" : "span", { class: "p-repo", title: all ? "Applies to every repo" : x.repo || "" },
+      el("span", { class: "p-dot" + (i < 0 ? "" : " p-c" + i % 6), "aria-hidden": "true" }), el("span", { class: "p-repo-name", text: name }));
+    if (link) {
+      tag.setAttribute("type", "button");
+      tag.setAttribute("data-k", "f-" + key);
+      tag.setAttribute("aria-label", "Show only " + name);
+      tag.addEventListener("click", function () { pjSetRepo(x.repo); $("p-repo").focus(); });
+    }
+    return tag;
+  }
+  // The gray line of an item, after its repo. With one repo selected only what applies to every repo is marked.
+  function pjSub(x, text) {
+    var sub = el("span", { class: "sub", text: text });
+    return !pj.repo || x.scope === "global" ? el("div", { class: "p-meta" }, pjRepoTag(x, (x.rule === undefined ? "T" : "M") + x.id), sub) : sub;
+  }
   function pjTick(t) {
     var done = t.status === "done";
     var icon = svg("svg", { viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": "2.5", "aria-hidden": "true" });
@@ -1170,15 +3150,18 @@
     b.addEventListener("click", function () { pjSetStatus(t.id, t.status, done ? "open" : "done", false); });
     return b;
   }
-  function pjTodoItem(t) {
+  // grouped: the repo is in the heading above, so the item leaves it out.
+  function pjTodoItem(t, grouped) {
     var key = "T" + t.id, sub = [];
     if (t.status === "done" && t.done_at) sub.push("Done " + pjDay(t.done_at));
     else if (t.due) sub.push("Due " + pjDay(t.due));
-    sub.push("priority " + t.priority, pjWhere(t));
+    sub.push("priority " + t.priority);
+    if (pj.repo && t.scope !== "global") sub.push(pjWhere(t));
+    var line = sub.join(" \u00B7 ");
     var badge = t.overdue && (t.status === "doing" || t.status === "blocked")
       ? el("span", { class: "badge p-badge " + (t.status === "doing" ? "running" : "blocked"), text: PJ_STATUS[t.status] }) : el("span");
     var li = el("li", { class: "p-item" }, pjTick(t),
-      el("div", null, pjOpenButton(key, t.text), el("span", { class: "sub", text: sub.join(" \u00B7 ") })), badge);
+      el("div", null, pjOpenButton(key, t.text), grouped ? el("span", { class: "sub", text: line }) : pjSub(t, line)), badge);
     if (pj.open === key) {
       // Buttons, not a select: on Windows the arrow keys on a closed select would save every status passed over.
       var set = el("div", { class: "p-status p-tog", role: "group", "aria-label": "Status of " + key });
@@ -1210,7 +3193,7 @@
     rm.addEventListener("click", function () { pjRetire(m); });
     var li = el("li", { class: "p-item p-rule" },
       el("div", null, pjOpenButton(key, m.rule),
-        el("span", { class: "sub", text: (PJ_KIND[m.kind] || m.kind) + " \u00B7 importance " + m.importance + " \u00B7 " + uses }), chips),
+        pjSub(m, (PJ_KIND[m.kind] || m.kind) + " \u00B7 importance " + m.importance + " \u00B7 " + uses), chips),
       rm);
     if (pj.open === key) {
       li.appendChild(el("div", { class: "p-more" },
@@ -1230,7 +3213,7 @@
     no.addEventListener("click", function () { pjRetire(m, true); });
     var li = el("li", { class: "p-item p-wait" },
       el("div", { class: "p-wait-text" }, pjOpenButton(key, m.rule),
-        el("span", { class: "sub", text: (PJ_KIND[m.kind] || m.kind) + " \u00B7 importance " + m.importance }),
+        pjSub(m, (PJ_KIND[m.kind] || m.kind) + " \u00B7 importance " + m.importance),
         el("p", { class: "p-why" }, el("span", { class: "muted", text: "Why: " }), el("span", { text: m.why || "No reason recorded." })),
         chips),
       el("div", { class: "p-acts" }, ok, no));
@@ -1246,10 +3229,41 @@
     return ul;
   }
   function pjGroup(box, title, hint, items, fn) {
-    if (!items.length) return;
-    box.appendChild(el("div", { class: "p-group" },
+    if (!items.length) return null;
+    var group = el("div", { class: "p-group" },
       el("div", { class: "p-group-head" }, el("h3", { text: title + " (" + items.length + ")" }), hint ? el("span", { class: "sub", text: hint }) : null),
-      pjList(items, fn)));
+      fn ? pjList(items, fn) : null);
+    box.appendChild(group);
+    return group;
+  }
+  // Unfinished todos of one status. With every repo on screen, one foldable list per repo:
+  // the repo with the highest priority first. A search opens the folded ones.
+  function pjTodoGroup(box, title, items) {
+    if (pj.repo) { pjGroup(box, title, "", items, function (t) { return pjTodoItem(t); }); return; }
+    var group = pjGroup(box, title, "", items), byRepo = {}, list = [];
+    items.forEach(function (t) {
+      var id = t.scope === "global" ? "global" : "repo:" + t.repo;
+      if (!byRepo[id]) list.push(byRepo[id] = { id: title + "-" + id, at: list.length, top: 0, items: [] });
+      byRepo[id].items.push(t);
+      byRepo[id].top = Math.max(byRepo[id].top, t.priority);
+    });
+    list.sort(function (a, b) { return b.top - a.top || a.at - b.at; });
+    list.forEach(function (g) {
+      // A todo whose status just changed (or came back with Undo) is never hidden in a folded list.
+      var moved = g.items.some(function (t) { return pj.moved === "T" + t.id; });
+      if (moved) delete pj.folded[g.id];
+      var first = g.items[0], shown = !!pj.q || !pj.folded[g.id];
+      var fold = el("button", { type: "button", class: "p-fold", "data-k": "g-" + g.id, "aria-expanded": shown ? "true" : "false",
+        "aria-label": title + ", " + (first.scope === "global" ? "All repos" : pjWhere(first)) + ": " + g.items.length + (g.items.length === 1 ? " todo" : " todos") });
+      var icon = svg("svg", { viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": "2", "aria-hidden": "true" });
+      icon.appendChild(svg("path", { d: "M6 4l4 4-4 4" }));
+      fold.appendChild(icon);
+      if (pj.q) fold.setAttribute("aria-disabled", "true");
+      fold.addEventListener("click", function () { if (pj.q) return; if (moved) pj.moved = null; pj.folded[g.id] = shown; pjRender(); });
+      group.appendChild(el("div", { class: "p-by-repo" },
+        el("div", { class: "p-repo-head" }, fold, el("h4", { "aria-label": first.scope === "global" ? "All repos" : pjWhere(first) }, pjRepoTag(first, "g-" + g.id)), el("span", { class: "sub", text: String(g.items.length) })),
+        shown ? pjList(g.items, function (t) { return pjTodoItem(t, true); }) : null));
+    });
   }
   function pjEmpty(box, text, hint) {
     var state = el("div", { class: "state" }, el("p", { text: text }));
@@ -1266,10 +3280,8 @@
 
     var box = $("p-todos"); clear(box);
     var un = el("div", { "data-sec": "un" });
-    pjGroup(un, "Overdue", "", open.filter(function (t) { return t.overdue; }), pjTodoItem);
-    pjGroup(un, "In progress", "", onTime("doing"), pjTodoItem);
-    pjGroup(un, "Open", "", onTime("open"), pjTodoItem);
-    pjGroup(un, "Blocked", "", onTime("blocked"), pjTodoItem);
+    [["Overdue", open.filter(function (t) { return t.overdue; })], ["In progress", onTime("doing")], ["Open", onTime("open")], ["Blocked", onTime("blocked")]]
+      .forEach(function (g) { if (g[1].length) pjTodoGroup(un, g[0], g[1]); });
     box.appendChild(un);
     if (!open.length) {
       if (pj.q) pjEmpty(box, done.length ? "No unfinished todo matches the search." : "No todo matches the search.");
@@ -1277,7 +3289,7 @@
     }
     if (done.length) {
       var summary = el("summary", { "data-k": "det-done", text: "Done (" + done.length + "), removed after 30 days" });
-      var details = el("details", { class: "p-done", "data-sec": "done" }, summary, pjList(done, pjTodoItem));
+      var details = el("details", { class: "p-done", "data-sec": "done" }, summary, pjList(done, function (t) { return pjTodoItem(t); }));
       details.open = pj.doneOpen;
       details.addEventListener("toggle", function () { if (details.isConnected) pj.doneOpen = details.open; });
       box.appendChild(details);
@@ -1393,8 +3405,13 @@
       var sig = JSON.stringify(next), same = sig === pj.sig && !pj.error;
       pj.data = next; pj.sig = sig; pj.error = null;
       $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
-      if (same) return;
-      pjRender();
+      if (!same) pjRender();
+      if (pj.goto) {
+        var key = "o-" + pj.goto; pj.goto = null;
+        pjFocus(key);
+        var found = pjFind(key);
+        if (found) found.scrollIntoView({ block: "center" });
+      }
     }).catch(function (e) {
       if (seq !== pj.seq) return;
       pj.error = e || new Error("Unknown error");
@@ -1437,6 +3454,7 @@
   function pjSetStatus(id, from, to, isUndo) {
     var key = "T" + id;
     if (pj.pending[key] || from === to) { pjRender(); return; }
+    pj.moved = key;
     var leaves = (from === "done") !== (to === "done");
     var act = document.activeElement, origin = act && act.getAttribute("data-k");
     pjWrite({
@@ -1505,11 +3523,12 @@
     });
   }
 
-  $("p-repo").addEventListener("change", function () {
-    pj.repo = $("p-repo").value;
+  function pjSetRepo(repo) {
+    pj.repo = $("p-repo").value = repo;
     pj.data = null; pj.sig = ""; pj.open = null; pj.error = null;
     pjLoad();
-  });
+  }
+  $("p-repo").addEventListener("change", function () { pjSetRepo($("p-repo").value); });
   $("p-q").addEventListener("input", function () {
     pj.q = $("p-q").value.trim();
     var c = pjRender();
@@ -1531,7 +3550,7 @@
   $("p-close").addEventListener("click", function () { pj.toast = null; pjRenderToast(); pjFocus("h-todos"); });
 
   // WAI-ARIA tabs: roving tabindex, arrow keys, Home/End. Activation follows focus.
-  var TABS = ["overview", "project", "data", "sessions", "agents"];
+  var TABS = ["overview", "project", "context", "data", "sessions", "agents"];
   function selectTab(name, focus) {
     state.tab = name;
     TABS.forEach(function (n) {
@@ -1541,7 +3560,7 @@
       $("view-" + n).hidden = !on;
     });
     if (focus) $("tab-" + name).focus();
-    if (name === "data") { data.tables = []; loadData(); } else if (name === "sessions") loadSessions(); else if (name === "agents") agLoad(); else if (name === "project") pjLoad(); else refresh();
+    if (name === "data") { data.tables = []; loadData(); } else if (name === "sessions") loadSessions(); else if (name === "agents") agLoad(); else if (name === "project") pjLoad(); else if (name === "context") cxLoad(); else refresh();
   }
   TABS.forEach(function (n, i) {
     $("tab-" + n).addEventListener("click", function () { if (state.tab !== n) selectTab(n, false); });
@@ -1561,7 +3580,7 @@
   $("repo").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
   $("since").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
   $("more").addEventListener("click", function () { state.limit = Math.min(MAX_LIMIT, state.limit + STEP); refresh(); });
-  document.addEventListener("visibilitychange", function () { if (!document.hidden && state.timer && (state.tab === "overview" || state.tab === "project")) refresh(); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && state.timer && (state.tab === "overview" || state.tab === "project" || state.tab === "context" || state.tab === "sessions")) refresh(); });
   setAuto($("auto").checked);
   refresh();
 })();

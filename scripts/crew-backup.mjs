@@ -60,6 +60,8 @@ if (dirs.length && cmd !== "run") fail("--dir is for run");
 
 const size = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`);
 const settings = backupSettings(loadConfig(process.cwd()));
+// One row per backup: the table cuts long titles (--json keeps them whole).
+const clipTitle = (t) => (String(t ?? "").length > 80 ? String(t).slice(0, 79) + "…" : String(t ?? ""));
 
 if (cmd === "list") {
   const { items } = listBackups({ limit: 1_000_000 });
@@ -69,7 +71,7 @@ if (cmd === "list") {
     console.log(`Session backups (${items.length}) in ${backupsDir()}`);
     for (const r of items) {
       const ratio = r.bytes_br ? ` ${(r.bytes_raw / r.bytes_br).toFixed(1)}x` : "";
-      console.log(`${r.id}  ${String(r.last_ts ?? "").slice(0, 16).replace("T", " ")}  ${r.messages} msgs  ${size(r.bytes_raw)} -> ${size(r.bytes_br)}${ratio}  ${r.title ?? ""}`);
+      console.log(`${r.id}  ${String(r.last_ts ?? "").slice(0, 16).replace("T", " ")}  ${r.messages} msgs  ${size(r.bytes_raw)} -> ${size(r.bytes_br)}${ratio}  ${clipTitle(r.title)}`);
     }
   }
 } else if (cmd === "run") {

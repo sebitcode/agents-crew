@@ -14,6 +14,7 @@
   --done:#4ade80;--blocked:#f87171;--running:#fbbf24;--stale:#c4b5fd;--nostart:#fda4af;--tokens:#5eead4;
   --on-blocked:#0b0b0d;
   --glow:rgba(94,106,210,.16);
+  --rp0:#60a5fa;--rp1:#fb923c;--rp2:#2dd4bf;--rp3:#f472b6;--rp4:#a3e635;--rp5:#c084fc;
   --r:8px;--r-sm:6px;--gap:16px;
   --font:Inter,Geist,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
@@ -26,6 +27,7 @@
     --done:#166534;--blocked:#b91c1c;--running:#92400e;--stale:#6d28d9;--nostart:#9f1239;--tokens:#0f766e;
     --on-blocked:#ffffff;
     --glow:rgba(70,80,196,.08);
+    --rp0:#2563eb;--rp1:#c2410c;--rp2:#0f766e;--rp3:#db2777;--rp4:#4d7c0f;--rp5:#7e22ce;
   }
 }
 @media (prefers-contrast:more){:root{--line:rgba(128,128,128,.6)}}
@@ -117,48 +119,217 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
 #data-table th[aria-sort=ascending] button,#data-table th[aria-sort=descending] button{color:var(--fg)}
 #data-table td{font-family:var(--mono);font-size:12px;max-width:32ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #data-table td.null{color:var(--muted);font-style:italic}
-/* Sessions tab. No new colours: text uses --fg/--muted/--accent/--tokens on --raised or --panel
-   (contrast >= 4.8:1 in both schemes, measured); role stripes are non-text borders (>= 3:1). */
-.sess{display:grid;grid-template-columns:minmax(260px,340px) minmax(0,1fr);gap:var(--gap);align-items:start}
-@media (max-width:820px){.sess{grid-template-columns:minmax(0,1fr)}}
-.sess .panel{margin-bottom:0}
-.sess input[type=search]{font:inherit;color:var(--fg);background:var(--raised);border:1px solid var(--line-control);border-radius:var(--r-sm);min-height:36px;padding:4px 10px;width:100%}
-@media (pointer:coarse){.sess input[type=search]{min-height:44px}}
-#s-list{list-style:none;margin:12px 0 0;padding:0;max-height:70vh;overflow:auto}
-@media (max-width:820px){#s-list{max-height:40vh}}
-#s-list li{margin:0 0 6px}
-.sess-item{display:block;width:100%;text-align:left;min-height:44px;padding:8px 10px;background:var(--raised);border:1px solid var(--line);border-left:3px solid transparent}
-.sess-item[aria-current=true]{border-color:var(--accent);border-left-color:var(--accent)}
-.sess-item .t{display:block;color:var(--fg);overflow-wrap:anywhere}
-.sess-item .m{display:block;color:var(--muted);font-size:12px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
-#s-title{margin:0 0 4px;font-size:15px;text-transform:none;letter-spacing:0;color:var(--fg);overflow-wrap:anywhere}
-#s-title:focus{outline:none}
-.s-head{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;margin-bottom:12px}
-.s-head a{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
-#s-log{display:flex;flex-direction:column;gap:8px}
-.msg{margin:0;background:var(--raised);border:1px solid var(--line);border-left:3px solid var(--line-control);border-radius:var(--r-sm);padding:8px 12px;min-width:0}
-.msg.user{border-left-color:var(--accent)}.msg.assistant{border-left-color:var(--tokens)}
-.msg .role{display:flex;flex-wrap:wrap;gap:2px 10px;font-size:12px;font-weight:600;color:var(--muted)}
-.msg.user .role{color:var(--accent)}.msg.assistant .role{color:var(--tokens)}
-.msg .role .when{font-weight:400;color:var(--muted)}
-.msg pre{margin:6px 0 0;font:13px/1.5 var(--font);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;max-width:100%}
-.msg.tool pre,.msg.thinking pre{font:12px/1.5 var(--mono);max-height:50vh;overflow:auto;padding:8px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-sm)}
-.msg.thinking pre{color:var(--muted)}
-details.msg{margin-top:0}
-details.msg>summary{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
-details.msg>summary .name{color:var(--fg);font-family:var(--mono)}
-.msg.image a{display:inline-block;margin-top:6px}
-.msg.image img,details.msg img{display:block;max-width:100%;max-height:320px;width:auto;height:auto;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel)}
-.msg.image .cap,details.msg .cap{display:block;margin-top:4px;font-size:12px;color:var(--muted)}
-.s-filter{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px;padding:0;border:0}
-.s-filter .grp{display:flex;flex-wrap:wrap;gap:6px}
-.s-filter button{min-height:32px;padding:2px 10px;font-size:12px;font-variant-numeric:tabular-nums}
-@media (pointer:coarse){.s-filter button{min-height:44px}}
-.s-filter button[aria-pressed=true]{border-color:var(--accent);color:var(--fg);font-weight:600}
-.s-filter button[aria-pressed=false]{color:var(--muted);text-decoration:line-through}
-.s-filter .presets button{border-style:dashed}
-.sess-item .img{white-space:nowrap}
-.msg .cut{display:block;margin-top:4px;font-size:12px;color:var(--muted)}
+/* Sessions tab: one chat list, two views of a chat. Same tokens; every class starts with sx- to leave the other
+   tabs alone. Text uses --fg/--muted/--accent/--tokens/--blocked on --panel, --raised or --bg (>= 4.5:1). */
+.sx{display:grid;grid-template-columns:320px minmax(0,1fr);gap:var(--gap);align-items:start;--sx-bar:0px}
+.sx[data-view=log]{grid-template-columns:minmax(0,1fr)}
+.sx .panel{margin-bottom:0}
+.sx [hidden]{display:none!important}
+.sx button:active{background:var(--raised)}
+.sx ul,.sx ol{list-style:none;margin:0;padding:0}
+.sx details{margin:0}
+.sx summary{list-style:none;color:var(--fg)}
+.sx summary::-webkit-details-marker{display:none}
+.sx input[type=search]{font:inherit;color:var(--fg);background:var(--raised);border:1px solid var(--line-control);border-radius:var(--r-sm);min-height:36px;padding:4px 10px;width:100%;min-width:0}
+.sx input::placeholder{color:var(--muted);opacity:1}
+.sx mark{background:var(--btn);color:var(--btn-fg);border-radius:2px}
+.sx-muted{color:var(--muted)}
+.sx-mono{font-family:var(--mono);font-size:12px}
+.sx-facts{display:flex;flex-wrap:wrap;gap:2px 16px;align-items:center;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;min-width:0}
+.sx .sx-repo{color:var(--muted);font-weight:400}
+.sx-fail{display:inline-flex;gap:4px;align-items:center;color:var(--blocked);font-size:12px;font-weight:600;white-space:nowrap}
+.sx-noresult{font-size:12px;color:var(--running);white-space:nowrap}
+.sx-ic{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.sx summary>.sx-ic-chev{color:var(--muted);transition:transform .15s}
+.sx details[open]>summary>.sx-ic-chev{transform:rotate(90deg)}
+.sx a.sx-dl{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.sx button.sx-plain{background:none;border-color:transparent;color:var(--accent);padding:2px 6px;min-height:28px;text-decoration:underline;text-underline-offset:2px}
+.sx button.sx-icon{width:36px;padding:0;display:inline-grid;place-items:center;flex:none}
+/* list */
+.sx-list{position:sticky;top:12px;max-height:calc(100vh - 24px);display:flex;flex-direction:column;padding:12px}
+.sx[data-view=log] .sx-list{position:static;max-height:none}
+.sx[data-view=log]:not(.sx-open):not(.sx-none) .sx-list{display:none}
+.sx-count{color:var(--muted);font-size:12px;margin:6px 0}
+.sx-days{overflow:auto;min-height:0;padding:2px}
+.sx[data-view=log] .sx-days{max-height:60vh;columns:3 300px;column-gap:24px}
+.sx-day{font-size:12px;font-weight:600;color:var(--muted);margin:0;padding:10px 8px 4px;break-after:avoid}
+.sx-days li{break-inside:avoid}
+.sx button.sx-item{display:block;width:100%;text-align:left;min-height:44px;padding:8px;background:none;border-color:transparent}
+.sx button.sx-item:hover{background:var(--raised)}
+.sx button.sx-item[aria-current=true]{background:var(--raised);border-color:var(--accent)}
+.sx-item-t{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;font-weight:500;line-height:1.45}
+.sx-item .sx-facts{margin-top:3px}
+.sx-empties>summary{display:flex;gap:6px;align-items:center;min-height:32px;padding:6px 8px;color:var(--muted);font-size:12px;cursor:pointer}
+/* chat header and sticky bar */
+.sx-chat{min-width:0}
+.sx-pick{display:none;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.sx[data-view=log] .sx-pick{display:flex}
+.sx.sx-none .sx-pick{display:none}
+.sx h2.sx-title{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin:0 0 4px;font-size:16px;line-height:1.4;color:var(--fg);text-transform:none;letter-spacing:0;overflow-wrap:anywhere}
+.sx-title:focus:not(:focus-visible){outline:none}
+.sx-top{position:sticky;top:0;z-index:5;background:var(--panel);padding:10px 0 8px;margin-top:8px;border-bottom:1px solid var(--line)}
+.sx-tools,.sx-talkbar{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between}
+.sx-talkbar{margin-top:8px}
+.sx-seg{display:inline-flex;flex-wrap:wrap}
+.sx .sx-seg button{border-radius:0;margin-left:-1px;color:var(--muted)}
+.sx .sx-seg button:first-child{border-radius:var(--r-sm) 0 0 var(--r-sm);margin-left:0}
+.sx .sx-seg button:last-child{border-radius:0 var(--r-sm) var(--r-sm) 0}
+.sx .sx-seg button[aria-pressed=true]{color:var(--fg);background:var(--panel);font-weight:600;border-color:var(--accent);box-shadow:inset 0 -2px var(--accent);position:relative;z-index:1}
+.sx .sx-seg button:focus-visible{position:relative;z-index:2}
+.sx-find{display:flex;align-items:center;min-width:0}
+.sx-findbox,.sx-jump{display:flex;align-items:stretch;min-width:0;border:1px solid var(--line-control);border-radius:var(--r-sm);background:var(--raised)}
+.sx-findbox{flex:1 1 100%}
+.sx .sx-findbox input[type=search]{border:0;background:none}
+.sx .sx-findbox button{border:0;background:none;border-radius:var(--r-sm)}
+.sx-jump label{display:flex;align-items:center;padding:0 10px;font-size:12px;font-weight:600;color:var(--muted);border-right:1px solid var(--line-control)}
+.sx .sx-jump select{border:0;background:var(--raised);border-radius:0}
+.sx .sx-jump button{border:0;border-left:1px solid var(--line-control);border-radius:0}
+.sx .sx-jump button:last-child{border-radius:0 var(--r-sm) var(--r-sm) 0}
+.sx .sx-jump select:focus-visible,.sx .sx-jump button:focus-visible,.sx .sx-findbox button:focus-visible{outline-offset:-2px}
+.sx-find{flex:0 1 340px;flex-wrap:wrap;column-gap:6px;row-gap:0}
+.sx .sx-find input[type=search]{flex:1 1 0;width:0}
+.sx-jump select{width:260px;min-width:0;text-overflow:ellipsis}
+.sx-found{flex:1 1 100%;display:flex;flex-wrap:wrap;gap:0 4px;font-size:12px;color:var(--muted);padding-top:4px}
+.sx-found:empty{padding:0}
+.sx button[aria-disabled=true]{opacity:.6;cursor:not-allowed}
+.sx button[aria-disabled=true]:hover{border-color:var(--line-control)}
+/* map */
+.sx-map{position:relative;display:flex;flex-wrap:wrap;gap:4px;max-height:108px;overflow-y:auto;margin-top:8px;padding:2px}
+.sx .sx-map button{flex:1 1 84px;max-width:168px;min-width:0;min-height:48px;padding:4px 4px 2px;background:var(--panel);border-color:var(--line)}
+.sx .sx-map button:hover{border-color:var(--line-control)}
+.sx .sx-map button[aria-current=true]{border-color:var(--accent);background:var(--raised);box-shadow:inset 0 0 0 1px var(--accent)}
+.sx .sx-map button:focus-visible{outline-offset:-2px}
+.sx-bars{display:flex;align-items:flex-end;gap:1px;height:20px}
+.sx-bars i{flex:1;min-width:2px;height:35%;background:var(--line-control)}
+.sx-bars .sx-bu{background:var(--accent);height:100%}
+.sx-bars .sx-ba{background:var(--tokens);height:65%}
+.sx-bars .sx-bf{background:var(--blocked);height:100%}
+.sx-num{display:flex;flex-wrap:wrap;justify-content:center;gap:0 6px;font-size:11px;line-height:16px;color:var(--muted);margin-top:2px}
+.sx-num .sx-fail{font-size:11px;gap:2px}
+.sx-num .sx-ic{width:10px;height:10px}
+.sx-key{display:flex;flex-wrap:wrap;gap:0 14px;margin:4px 2px 0;font-size:11px;line-height:16px;color:var(--muted)}
+.sx-key span{display:inline-flex;gap:5px;align-items:flex-end}
+.sx-key i{width:8px;height:5px;margin-bottom:4px;background:var(--line-control)}
+.sx-key .sx-bu{background:var(--accent);height:10px}
+.sx-key .sx-ba{background:var(--tokens);height:7px}
+.sx-key .sx-bf{background:var(--blocked);height:10px}
+/* conversation */
+#sx-talk{overflow-anchor:none;padding-bottom:8px;min-width:0}
+.sx-block{padding-top:14px;scroll-margin-top:calc(var(--sx-bar) + 12px);min-width:0;border-radius:var(--r)}
+.sx-msg{padding:0 14px;min-width:0}
+.sx-you .sx-msg{background:var(--raised);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px}
+.sx-who{display:flex;gap:10px;align-items:baseline;font-size:12px;margin-bottom:4px}
+.sx-who b{color:var(--tokens)}
+.sx-you .sx-who b{color:var(--accent)}
+.sx-text{white-space:pre-wrap;overflow-wrap:anywhere;max-width:74ch}
+.sx-block[aria-current=true]>.sx-msg{box-shadow:-3px 0 0 var(--accent)}
+.sx-block[aria-current=true] details.sx-act>summary,.sx-steps li[aria-current=true]>details>summary{box-shadow:inset 3px 0 0 var(--accent)}
+.sx-block:focus:not(:focus-visible){outline:none}
+.sx-daysep{margin:4px 0 12px;font-size:12px;color:var(--muted);text-align:center}
+#sx-end{margin-top:20px}
+.sx button.sx-edge{display:block;margin:10px auto 0}
+.sx-act>summary{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:center;min-height:32px;padding:4px 8px;border-radius:var(--r-sm);font-size:13px;cursor:pointer;overflow-wrap:anywhere}
+.sx-act>summary:hover,.sx-step>summary:hover{background:var(--raised)}
+.sx .sx-act[open]>.sx-steps{border:1px solid var(--line);border-radius:var(--r-sm);margin-top:4px}
+.sx .sx-act[open]+.sx-peek,.sx .sx-act[open]~.sx-peek{display:none}
+.sx .sx-act:not([open])>summary>.sx-fail{display:none}
+.sx-peek{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:baseline;margin:2px 0 0 32px;font-size:12px;min-width:0}
+.sx-peek code{overflow-wrap:anywhere;min-width:0;max-width:100%}
+.sx-peek .sx-muted{overflow-wrap:anywhere;min-width:0}
+.sx-steps>li+li{border-top:1px solid var(--line)}
+.sx-step>summary{display:grid;grid-template-columns:14px 92px minmax(0,1fr) auto auto;gap:0 10px;align-items:center;min-height:32px;padding:4px 8px;font-size:13px;cursor:pointer;border-radius:var(--r-sm)}
+.sx-step>summary>.sx-name,.sx-step>summary>.sx-what{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sx-step>summary>.sx-what{color:var(--muted)}
+.sx-took{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;text-align:right}
+.sx-in{padding:4px 8px 12px 32px;min-width:0}
+.sx-lbl{font-size:12px;color:var(--muted);margin:8px 0 4px}
+.sx-out{margin:0;font:12px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:340px;overflow:auto;padding:8px 10px;background:var(--bg);border:1px solid var(--line);border-radius:var(--r-sm)}
+.sx-cut{font-size:12px;color:var(--muted);margin:4px 0 0}
+.sx-pics{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.sx-pic{margin:0;max-width:100%}
+.sx-pic a{display:inline-block;max-width:100%}
+.sx-pic img{display:block;max-width:100%;max-height:240px;width:auto;height:auto;min-width:44px;min-height:44px;border:1px solid var(--line-control);border-radius:var(--r-sm);background:var(--panel)}
+.sx-pic figcaption{font-size:12px;color:var(--muted);margin-top:4px}
+.sx .sx-mine button{display:grid;grid-template-columns:72px minmax(0,1fr) auto;gap:4px 12px;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:12px 4px;scroll-margin-top:calc(var(--sx-bar) + 12px)}
+.sx .sx-mine button:hover{background:var(--raised)}
+.sx .sx-mine button[aria-current=true]{box-shadow:inset 3px 0 0 var(--accent)}
+.sx-mine-t{overflow-wrap:anywhere;min-width:0}
+/* log */
+.sx-filters{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;padding:8px 0;font-size:13px}
+.sx-filters label{min-height:32px}
+.sx-filters select{font-size:13px}
+.sx-vc{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:var(--gap);align-items:start}
+#sx-log{border:1px solid var(--line);border-radius:var(--r);min-width:0}
+.sx-chunk{content-visibility:auto}
+.sx button.sx-row{display:grid;grid-template-columns:64px 92px minmax(0,1fr) auto 56px;gap:0 10px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;background:var(--panel);min-height:30px;padding:5px 12px;align-items:baseline;font-size:13px;line-height:1.45;transition:none;scroll-margin-top:calc(var(--sx-bar) + 56px);scroll-margin-bottom:12px}
+.sx button.sx-row:hover{background:var(--raised)}
+.sx button.sx-row:focus-visible{outline-offset:-2px}
+.sx-row>.sx-time{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.sx-row>.sx-name,.sx-row>.sx-what{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.sx-row>.sx-what{color:var(--muted)}
+.sx-state{display:flex;gap:8px;justify-content:flex-end;align-self:center}
+.sx-k-think>.sx-name,.sx-k-sys>.sx-name{color:var(--muted)}
+.sx-k-a>.sx-name{color:var(--tokens);font-weight:600}
+.sx-k-u>.sx-name{color:var(--accent);font-weight:600}
+.sx .sx-row.sx-k-a>.sx-what,.sx .sx-row.sx-k-u>.sx-what{color:var(--fg);white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.sx button.sx-row.sx-k-u{background:var(--raised);font-weight:500;position:sticky;top:var(--sx-bar);z-index:3;padding:8px 12px;scroll-margin-top:var(--sx-bar)}
+.sx button.sx-row.sx-hit{box-shadow:inset 3px 0 0 var(--running)}
+.sx button.sx-row[aria-current=true]{box-shadow:inset 0 0 0 2px var(--accent)}
+.sx-start{margin:0;padding:6px 12px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--line)}
+#sx-side{position:sticky;top:calc(var(--sx-bar) + 8px);min-width:0}
+.sx-insp{max-height:calc(100vh - var(--sx-bar) - 24px);overflow:auto;border:1px solid var(--line);border-radius:var(--r);padding:14px;min-width:0}
+#sx-insp-head{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;margin-bottom:8px}
+#sx-insp-head h3{margin:0;font-size:14px;overflow-wrap:anywhere;min-width:0}
+#sx-insp-head .sx-muted{font-size:12px}
+#sx-log .sx-insp{max-height:none;border-width:0 0 1px;border-radius:0;background:var(--bg)}
+#sx-log .sx-out{max-height:320px;background:var(--panel)}
+@media (max-width:900px){.sx-vc{grid-template-columns:minmax(0,1fr)}#sx-side{display:none}}
+@media (max-width:820px){
+  .sx{grid-template-columns:minmax(0,1fr)}
+  .sx .sx-list{position:static;max-height:none}
+  .sx:not(.sx-open):not(.sx-none) .sx-list{display:none}
+  .sx .sx-days{max-height:60vh;columns:auto}
+  .sx .sx-pick{display:flex}
+  .sx.sx-none .sx-pick{display:none}
+}
+/* A small screen: the bar scrolls away. While a find is active, the find row and its counter stay. */
+@media (max-width:640px),(max-height:620px){
+  .sx-top,.sx-tools{display:contents}
+  .sx-seg{margin-top:8px}
+  .sx-find{margin-top:8px;max-width:420px}
+  .sx.sx-searching .sx-find{position:sticky;top:0;z-index:5;max-width:none;background:var(--panel);padding:6px 0;border-bottom:1px solid var(--line)}
+}
+@media (max-width:640px){
+  .sx .panel{padding:12px}
+  .sx-find{flex:1 1 100%}
+  .sx-jump{width:100%}.sx-jump select{flex:1;width:0}
+  .sx-wide{display:none}
+  .sx-pick{margin-bottom:8px}
+  .sx .sx-pick button{flex:1 1 auto;padding:4px 8px}
+  .sx .sx-facts{gap:0 10px}
+  .sx h2.sx-title{margin-bottom:2px}
+  .sx-seg,.sx-find,.sx-talkbar{margin-top:6px}
+  #sx-talk .sx-block:first-child,#sx-blocks>.sx-block:first-child{padding-top:6px}
+  #sx-blocks .sx-daysep{margin:0 0 6px}
+  .sx-jump label{padding:0 6px}
+  .sx-msg{padding:0 4px}
+  .sx-peek{margin-left:8px}
+  .sx-step>summary{grid-template-columns:14px minmax(0,1fr) auto auto;padding:6px 4px}
+  .sx-step>summary>.sx-what{grid-column:2/-1;grid-row:2}
+  .sx-in{padding:4px 8px 12px}
+  .sx .sx-mine button{grid-template-columns:minmax(0,1fr)}
+  .sx button.sx-row{grid-template-columns:minmax(0,1fr) auto auto;gap:0 8px;padding:6px 10px}
+  .sx-row>.sx-name{grid-row:1;grid-column:1}.sx-row>.sx-time{grid-row:1;grid-column:2}.sx-row>.sx-took{grid-row:1;grid-column:3}
+  .sx-row>.sx-what{grid-row:2;grid-column:1/-1}
+  .sx button.sx-row:not(.sx-k-u){scroll-margin-top:calc(var(--sx-bar) + 88px)}
+  .sx-state{grid-row:3;grid-column:1/-1;justify-content:flex-start}
+}
+@media (pointer:coarse){
+  .sx button,.sx select,.sx input[type=search],.sx-act>summary,.sx-step>summary,.sx-empties>summary,.sx-filters label,.sx a.sx-dl{min-height:44px}
+  .sx a.sx-dl{display:inline-flex;align-items:center}
+  .sx button.sx-icon{width:44px}
+  .sx button.sx-plain{min-height:44px}
+}
 /* Agents tab. Same tokens as the rest; --on-blocked is the text colour on a --blocked fill (>= 7:1 dark, 6.4:1 light). */
 #a-scroll{max-height:70vh;overflow:auto}
 .a-id{overflow-wrap:anywhere}
@@ -202,6 +373,112 @@ details.msg>summary .name{color:var(--fg);font-family:var(--mono)}
 #a-form-err{color:var(--blocked);margin:0 0 8px}
 #a-form-err:empty{margin:0}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* Context tab, and injected context in Sessions. Same tokens; classes start with cx- and sx-inj. */
+.cx [hidden]{display:none!important}
+.cx ul{list-style:none;margin:0;padding:0}
+.cx details{margin:0}
+.cx summary{list-style:none;cursor:pointer;color:var(--fg)}
+.cx summary::-webkit-details-marker,.sx-inj summary::-webkit-details-marker,#sx-injall summary::-webkit-details-marker{display:none}
+.cx summary>.sx-ic-chev,.sx-inj summary>.sx-ic-chev,#sx-injall summary>.sx-ic-chev{color:var(--muted);transition:transform .15s}
+.cx details[open]>summary>.sx-ic-chev,.sx-inj[open]>summary>.sx-ic-chev,.sx-injitem[open]>summary>.sx-ic-chev{transform:rotate(90deg)}
+.cx .sx-ic{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.cx-intro{margin:0 0 10px;color:var(--muted)}
+.cx-bar{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+.cx-bar+.cx-bar{margin-top:10px}
+.cx-field{display:inline-flex;gap:8px;align-items:center;max-width:100%;min-width:0}
+.cx-field select{max-width:260px;min-width:0;text-overflow:ellipsis}
+.cx-grow{flex:1 1 100%}
+.cx input[type=text]{flex:1;min-width:0;font:inherit;color:var(--fg);background:var(--raised);border:1px solid var(--line-control);border-radius:var(--r-sm);min-height:36px;padding:4px 10px}
+.cx input::placeholder{color:var(--muted);opacity:1}
+.cx-seg{display:inline-flex;flex-wrap:wrap}
+.cx .cx-seg button{border-radius:0;margin-left:-1px;color:var(--muted)}
+.cx .cx-seg button:first-child{border-radius:var(--r-sm) 0 0 var(--r-sm);margin-left:0}
+.cx .cx-seg button:last-child{border-radius:0 var(--r-sm) var(--r-sm) 0}
+.cx .cx-seg button[aria-pressed=true]{color:var(--fg);background:var(--panel);font-weight:600;border-color:var(--accent);box-shadow:inset 0 -2px var(--accent);position:relative;z-index:1}
+.cx .cx-seg button:focus-visible{position:relative;z-index:2}
+.cx-sum{margin:0 2px 12px;font-weight:600}
+.cx-sum .muted{font-weight:400}
+.cx-fold>summary{display:flex;gap:8px;align-items:center;min-height:36px;padding:4px 6px;border-radius:var(--r-sm)}
+.cx-fold>summary:hover{background:var(--raised)}
+.cx-head{display:flex;flex-wrap:wrap;gap:2px 14px;align-items:baseline;flex:1;min-width:0;overflow-wrap:anywhere}
+.cx-title{font-weight:600}
+.cx-head .sx-muted{font-size:12px}
+.cx-size{margin-left:auto;font-variant-numeric:tabular-nums}
+.cx-list>li+li{border-top:1px solid var(--line)}
+.cx-in{padding:6px 6px 12px 28px;min-width:0}
+.cx-in p{margin:0 0 8px}
+.cx .cx-items{margin-bottom:10px}
+.cx-items li,.cx-ids li{display:flex;gap:4px 12px;align-items:baseline;min-width:0}
+.cx-items li{padding:6px 0;border-bottom:1px solid var(--line)}
+.cx-items li>div{min-width:0;flex:1}
+.cx-ids li{flex-wrap:wrap;padding:2px 0}
+.cx-ids li>.sx-muted{overflow-wrap:anywhere;min-width:0;font-size:12px}
+.cx-id{font:12px/1.6 var(--mono);min-width:52px;text-align:left;white-space:nowrap}
+.cx-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.cx-items .sx-muted{font-size:12px}
+.cx-wait{border:1px solid var(--running);border-radius:var(--r-sm);padding:2px 4px;margin-bottom:8px}
+.cx-wait>summary .cx-title{color:var(--running)}
+.cx-rows li{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr);gap:4px 16px;padding:10px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.cx code,.cx-key{font-family:var(--mono);font-size:12px}
+.cx-file{font-size:12px;overflow-wrap:anywhere}
+.cx-warn{border:1px solid var(--running);border-radius:var(--r-sm);padding:8px 10px;margin-bottom:8px;overflow-wrap:anywhere}
+.cx-warn p{margin:0 0 6px}
+.cx-lead{margin:6px 6px 0 28px}
+.cx .cx-differs{list-style:disc;padding:6px 6px 0 46px}
+.cx-how{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;grid-column:1/-1;font-size:12px;min-width:0;max-width:100%}
+.cx-cmd{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;min-width:0;max-width:100%}
+.cx-cmd code{background:var(--bg);border:1px solid var(--line);border-radius:var(--r-sm);padding:4px 8px;overflow-wrap:anywhere;min-width:0;user-select:all}
+.cx button.cx-copybtn{min-height:28px;padding:2px 10px;font-size:12px}
+.cx-said{color:var(--muted)}
+.cx-fname{font-family:var(--mono);overflow-wrap:anywhere}
+.cx-rows .cx-key{justify-self:start}
+.cx-paths{margin:4px 0 0 28px;color:var(--muted)}
+.cx-ids li>div{flex:1;min-width:0}
+.cx-clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.cx-ids .sx-muted{font-size:12px}
+.cx-differs li{margin:4px 0;overflow-wrap:anywhere}
+.cx button.sx-plain{background:none;border-color:transparent;color:var(--accent);padding:2px 6px;min-height:28px;text-decoration:underline;text-underline-offset:2px}
+.cx .sx-muted{color:var(--muted)}
+.cx .sx-out{margin:0;font:12px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:340px;overflow:auto;padding:8px 10px;background:var(--bg);border:1px solid var(--line);border-radius:var(--r-sm)}
+.sx-injline{display:flex;flex-wrap:wrap;gap:0 8px;align-items:center;min-height:28px;margin-top:2px;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.sx .sx-injline button.sx-plain{font-size:12px}
+.sx-inj{font-size:12px;min-width:0}
+.sx details.sx-inj{margin:0 0 6px}
+.sx-inj summary,#sx-injall summary{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:center;min-height:28px;padding:2px 8px;border-radius:var(--r-sm);cursor:pointer;color:var(--muted);overflow-wrap:anywhere;min-width:0}
+.sx-inj summary:hover,#sx-injall summary:hover{background:var(--raised)}
+.sx-injlist{border:1px solid var(--line);border-radius:var(--r-sm);margin-top:4px}
+.sx-injlist>li+li{border-top:1px solid var(--line)}
+.sx-inj .sx-injitem>summary,#sx-injall summary{color:var(--fg)}
+.sx-injsrc{overflow-wrap:anywhere;min-width:0;max-width:100%}
+.sx-injtext{margin:4px 8px 8px;font:12px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;padding:8px 10px;background:var(--bg);border:1px solid var(--line);border-radius:var(--r-sm);color:var(--fg)}
+.sx-injitem>button.sx-plain{margin:0 8px 8px;font-size:12px}
+#sx-injall{margin:2px 0 4px;font-size:12px;min-width:0}
+.sx-injrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 8px;align-items:start;padding-right:4px}
+.sx .sx-injrow>button.sx-go{font-size:12px}
+.sx .sx-injline button.sx-allbtn{display:inline-flex;gap:6px;align-items:center;text-align:left;text-decoration:none;color:var(--fg)}
+.sx-allbtn .sx-ic{color:var(--muted);transition:transform .15s}
+.sx-allbtn[aria-expanded=true] .sx-ic{transform:rotate(90deg)}
+.sx-injitem>.sx-cut{margin:0 8px 8px}
+#sx-insp-inj:not(:empty){margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+@media (max-width:640px){
+  .sx-injline{margin-top:0;min-height:0}
+  #sx-injall .sx-injitem>summary{position:relative;padding-left:26px;column-gap:8px}
+  #sx-injall .sx-injitem>summary>.sx-ic{position:absolute;left:8px;top:8px}
+  .cx-in{padding-left:6px}
+  .cx .cx-differs{padding-left:22px}
+  .cx-field{flex:1 1 100%;flex-wrap:wrap}
+  .cx-field select,.cx-field input[type=text]{flex:1 1 0;max-width:none}
+  .cx-field input[type=text]{flex-basis:100%}
+  .cx-rows li{grid-template-columns:minmax(0,1fr)}
+  .cx-items li{flex-direction:column}
+  .cx-size{margin-left:0}
+}
+@media (pointer:coarse){
+  .sx .sx-jump label{min-height:44px}
+  .cx button.cx-copybtn{min-height:44px;min-width:44px}
+  .cx button,.cx select,.cx input[type=text],.cx-fold>summary,.sx-inj summary,#sx-injall summary{min-height:44px}
+  .cx button.sx-plain{min-height:44px;min-width:44px}
+}
 /* Project tab: todos and rules. Same tokens; every class starts with p- to leave the other tabs alone. */
 .p-root{container-type:inline-size}
 .p-root .sub{font-size:12px}
@@ -249,6 +526,23 @@ details.msg>summary .name{color:var(--fg);font-family:var(--mono)}
 .p-status{display:flex;flex-wrap:wrap;gap:6px}
 .p-status button{background:var(--panel)}
 .p-badge{white-space:normal}
+.p-meta{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:center}
+.p-repo{display:inline-flex;gap:6px;align-items:center;min-width:0;max-width:100%;font-size:12px;font-weight:500;color:var(--fg)}
+.p-root button.p-repo{background:none;border:0;padding:0;min-height:24px}
+.p-root button.p-repo:hover .p-repo-name{text-decoration:underline}
+.p-repo-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.p-dot{flex:none;width:8px;height:8px;border-radius:50%;border:2px solid var(--muted)}
+.p-c0{background:var(--rp0);border-color:var(--rp0)}.p-c1{background:var(--rp1);border-color:var(--rp1)}.p-c2{background:var(--rp2);border-color:var(--rp2)}
+.p-c3{background:var(--rp3);border-color:var(--rp3)}.p-c4{background:var(--rp4);border-color:var(--rp4)}.p-c5{background:var(--rp5);border-color:var(--rp5)}
+.p-repo-head{display:flex;gap:4px;align-items:center;padding:8px 0 4px}
+.p-repo-head h4{margin:0;min-width:0;display:flex}
+.p-repo-head .p-repo{font-size:13px;font-weight:600}
+.p-repo-head .sub{margin-left:4px}
+.p-root button.p-fold{flex:none;width:28px;height:28px;min-height:28px;padding:0;background:none;border:0;color:var(--muted);display:grid;place-items:center}
+.p-root button.p-fold[aria-disabled=true]{opacity:1;cursor:default}
+.p-fold svg{width:14px;height:14px}
+.p-fold[aria-expanded=true] svg{transform:rotate(90deg)}
+.p-by-repo+.p-by-repo{margin-top:8px}
 .p-done summary{min-height:28px;padding:2px 0}
 .p-toast{position:sticky;bottom:12px;margin:12px 0 0;border:1px solid var(--line-control);border-radius:var(--r);background:var(--raised);padding:10px 14px;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between}
 .p-toast[hidden]{display:none}
@@ -264,7 +558,7 @@ details.msg>summary .name{color:var(--fg);font-family:var(--mono)}
   .p-seg button{flex:1 1 auto}
   .p-two[data-side=todos]>.p-rules,.p-two[data-side=rules]>.p-todos{display:none}
 }
-@media (pointer:coarse){.p-root button.p-sm,.p-root button.p-open,.p-bar input[type=search]{min-height:44px}.p-root button.p-tick{width:44px;height:44px;min-height:44px}}
+@media (pointer:coarse){.p-root button.p-fold{width:44px;height:44px;min-height:44px}.p-root button.p-sm,.p-root button.p-open,.p-root button.p-repo,.p-bar input[type=search]{min-height:44px}.p-root button.p-tick{width:44px;height:44px;min-height:44px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
 </style>
 </head>
@@ -287,6 +581,7 @@ details.msg>summary .name{color:var(--fg);font-family:var(--mono)}
   <div class="tabs" role="tablist" aria-label="Dashboard views">
     <button type="button" role="tab" id="tab-overview" aria-selected="true" aria-controls="view-overview" tabindex="0">Overview</button>
     <button type="button" role="tab" id="tab-project" aria-selected="false" aria-controls="view-project" tabindex="-1">Project</button>
+    <button type="button" role="tab" id="tab-context" aria-selected="false" aria-controls="view-context" tabindex="-1">Context</button>
     <button type="button" role="tab" id="tab-data" aria-selected="false" aria-controls="view-data" tabindex="-1">Data</button>
     <button type="button" role="tab" id="tab-sessions" aria-selected="false" aria-controls="view-sessions" tabindex="-1">Sessions</button>
     <button type="button" role="tab" id="tab-agents" aria-selected="false" aria-controls="view-agents" tabindex="-1">Agents</button>
@@ -412,6 +707,50 @@ details.msg>summary .name{color:var(--fg);font-family:var(--mono)}
     <div class="sr" id="p-alert" role="alert"></div>
   </div>
 
+  <div id="view-context" class="cx" role="tabpanel" aria-labelledby="tab-context" hidden>
+    <section class="panel" aria-label="What to preview">
+      <p class="cx-intro">What would a new chat in this repo receive today, and what is configured?</p>
+      <div class="cx-bar">
+        <label class="cx-field" for="cx-repo">Repo <span class="p-dot" id="cx-dot" aria-hidden="true"></span><select id="cx-repo"></select></label>
+        <div class="cx-seg" role="group" aria-label="Moment">
+          <button type="button" data-moment="session" aria-pressed="true">Session start</button>
+          <button type="button" data-moment="prompt" aria-pressed="false">Each message</button>
+          <button type="button" data-moment="subagent" aria-pressed="false">Subagent start</button>
+        </div>
+      </div>
+      <div class="cx-bar" id="cx-promptbar" hidden>
+        <label class="cx-field cx-grow" for="cx-prompt">Sample message <input type="text" id="cx-prompt" maxlength="4000" autocomplete="off" placeholder="Type what you would ask"></label>
+      </div>
+      <div class="cx-bar" id="cx-rolebar" hidden>
+        <label class="cx-field" for="cx-role">Subagent role <select id="cx-role"></select></label>
+      </div>
+    </section>
+    <div id="cx-state" aria-live="polite"></div>
+    <div id="cx-body" hidden>
+      <p class="cx-sum"><span id="cx-sum" role="status"></span> <span id="cx-busy" class="muted"></span></p>
+      <section class="panel" id="cx-blockbox" aria-labelledby="cx-h-blocks">
+        <h2 id="cx-h-blocks">Injected blocks</h2>
+        <ul id="cx-blocks" class="cx-list"></ul>
+      </section>
+      <section class="panel" aria-labelledby="cx-h-config">
+        <h2 id="cx-h-config">Settings changed for this repo</h2>
+        <div id="cx-config"></div>
+      </section>
+      <section class="panel" id="cx-leftbox" aria-labelledby="cx-h-left">
+        <h2 id="cx-h-left">Left out</h2>
+        <div id="cx-excluded"></div>
+      </section>
+      <section class="panel" id="cx-differsbox">
+        <details class="cx-fold"><summary><svg class="sx-ic sx-ic-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="cx-title">What can differ in a real chat</span></summary><p class="cx-lead">A real chat can receive a different text than the one shown here.</p><ul id="cx-differs" class="cx-differs"></ul></details>
+      </section>
+      <section class="panel" id="cx-rawbox">
+        <details class="cx-fold"><summary><svg class="sx-ic sx-ic-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="cx-title">Raw text</span></summary>
+          <div class="cx-in"><p class="cx-copy"><button type="button" id="cx-copy">Copy</button> <span id="cx-copied" role="status"></span></p>
+          <pre id="cx-raw" class="sx-out" tabindex="0" aria-label="Full injected text"></pre></div></details>
+      </section>
+    </div>
+  </div>
+
   <div id="view-data" role="tabpanel" aria-labelledby="tab-data" hidden>
     <section class="panel" aria-label="Raw database tables (read-only)">
       <div class="dbar">
@@ -432,23 +771,83 @@ details.msg>summary .name{color:var(--fg);font-family:var(--mono)}
     </section>
   </div>
   <div id="view-sessions" role="tabpanel" aria-labelledby="tab-sessions" hidden>
-    <div class="sess">
-      <section class="panel" aria-label="Session backups">
-        <label for="s-q" class="sr">Search sessions</label>
-        <input type="search" id="s-q" maxlength="200" placeholder="Search title or repo" autocomplete="off">
-        <div id="s-count" class="muted" role="status" aria-live="polite"></div>
-        <ul id="s-list" aria-label="Backed up sessions"></ul>
+    <div class="sx sx-none" id="sx" data-view="talk">
+      <section class="panel sx-list" id="sx-list" aria-label="Saved chats">
+        <label for="s-q" class="sr">Search chats by title or repo</label>
+        <input type="search" id="s-q" maxlength="200" placeholder="Search by title or repo" autocomplete="off">
+        <div id="s-count" class="sx-count" role="status" aria-live="polite"></div>
+        <div id="s-list" class="sx-days"></div>
       </section>
-      <section class="panel" aria-labelledby="s-title">
-        <h2 id="s-title" tabindex="-1">Conversation</h2>
-        <div class="s-head"><span id="s-meta" class="muted">Pick a session on the left.</span> <a id="s-dl" href="#" download hidden>Download JSONL</a></div>
-        <div id="s-filter" class="s-filter" role="group" aria-label="Show message categories" hidden>
-          <span class="grp presets" id="s-presets"></span>
-          <span class="grp" id="s-chips"></span>
+      <section class="panel sx-chat" aria-labelledby="s-title">
+        <div class="sx-pick">
+          <button type="button" id="sx-choose" aria-expanded="false" aria-controls="sx-list">Choose <span class="sx-wide">another </span>chat</button>
+          <button type="button" id="sx-newer" aria-disabled="true" aria-label="Newer chat">Newer<span class="sx-wide"> chat</span></button>
+          <button type="button" id="sx-older" aria-disabled="true" aria-label="Older chat">Older<span class="sx-wide"> chat</span></button>
         </div>
-        <div id="s-status" class="muted" role="status" aria-live="polite"></div>
-        <div id="s-log"></div>
-        <p class="more"><button type="button" id="s-more" hidden>Load more</button></p>
+        <h2 id="s-title" class="sx-title" tabindex="-1">Pick a chat to read it</h2>
+        <div id="sx-facts" class="sx-facts"></div>
+        <div id="sx-injline" class="sx-injline"></div>
+        <div id="sx-injall" hidden></div>
+        <div id="sx-state" aria-live="polite"></div>
+        <div id="sx-body" hidden>
+          <div class="sx-top" id="sx-top">
+            <div class="sx-tools">
+              <div class="sx-seg" role="group" aria-label="View">
+                <button type="button" data-v="talk" aria-pressed="true">Conversation</button>
+                <button type="button" data-v="log" aria-pressed="false">Log</button>
+              </div>
+              <div class="sx-find" id="sx-find" role="search">
+                <label for="sx-q" class="sr">Find in this chat</label>
+                <div class="sx-findbox">
+                  <input type="search" id="sx-q" maxlength="200" placeholder="Find in this chat" autocomplete="off">
+                  <button type="button" class="sx-icon" id="sx-prev" aria-label="Previous match" title="Previous match" aria-disabled="true"></button>
+                  <button type="button" class="sx-icon" id="sx-next" aria-label="Next match" title="Next match" aria-disabled="true"></button>
+                </div>
+                <div class="sx-found" id="sx-found" role="status" aria-live="polite"></div>
+              </div>
+            </div>
+            <div class="sx-talkbar" id="sx-talkbar">
+              <div class="sx-seg" role="group" aria-label="What to show">
+                <button type="button" data-mode="msg" aria-pressed="true">Messages</button>
+                <button type="button" data-mode="steps" aria-pressed="false">With steps</button>
+                <button type="button" data-mode="mine" aria-pressed="false">My requests</button>
+              </div>
+              <div class="sx-jump">
+                <label for="sx-jump">Request</label>
+                <select id="sx-jump"></select>
+                <button type="button" class="sx-icon" id="sx-turn-prev" aria-label="Previous request" title="Previous request"></button>
+                <button type="button" class="sx-icon" id="sx-turn-next" aria-label="Next request" title="Next request"></button>
+              </div>
+            </div>
+            <div class="sx-map" id="sx-map" role="group" aria-label="Requests in this chat" hidden></div>
+            <p class="sx-key" id="sx-key" aria-hidden="true" hidden>
+              <span><i class="sx-bu"></i>Your request</span>
+              <span><i class="sx-ba"></i>Reply</span>
+              <span><i class="sx-bf"></i>Failed</span>
+              <span><i></i>Other steps</span>
+            </p>
+          </div>
+          <div class="sx-filters" id="sx-filters" role="group" aria-label="Log filters" hidden>
+            <span class="sx-muted">Log filters:</span>
+            <label><input type="checkbox" id="sx-f-a" checked> <span>Assistant <span class="sx-muted" id="sx-c-a"></span></span></label>
+            <label><input type="checkbox" id="sx-f-think" checked> <span>Thinking <span class="sx-muted" id="sx-c-think"></span></span></label>
+            <label><input type="checkbox" id="sx-f-call" checked> <span>Tools <span class="sx-muted" id="sx-c-call"></span></span></label>
+            <label><input type="checkbox" id="sx-f-sys" checked> <span>System <span class="sx-muted" id="sx-c-sys"></span></span></label>
+            <label>Show: <select id="sx-only"><option value="">all rows</option><option value="failed">failed only</option><option value="images">with images</option><option value="context" disabled>with injected context</option></select></label>
+            <span class="sx-muted" id="sx-rows" role="status"></span>
+          </div>
+          <div id="sx-talk"></div>
+          <div class="sx-vc" id="sx-vc" hidden>
+            <div id="sx-log"></div>
+            <div id="sx-side">
+              <div class="sx-insp" id="sx-insp" role="region" aria-label="Details of the selected row" tabindex="0" hidden>
+                <div id="sx-insp-head"></div>
+                <div id="sx-insp-body"></div>
+                <div id="sx-insp-inj"></div>
+              </div>
+            </div>
+          </div>
+        </div>
       </section>
     </div>
   </div>

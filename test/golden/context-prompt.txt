@@ -1,0 +1,5 @@
+Agents Crew: triage. If not trivial, follow `crew-orchestrator`: set role, tier, effort per task. Delegate; do not do it yourself. First show one line: `Triage: <size> (<signal>), <roles to dispatch, or no dispatch because ...>`. Unknown cause = Large.
+Memories:
+- M2 [gotcha ★3 repo] Check the dashboard at 360 px
+Relevant notes:
+- N1 [ui ★4] The dashboard binds to 127.0.0.1 only.

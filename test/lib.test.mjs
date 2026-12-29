@@ -290,7 +290,7 @@ describe("agent catalog", () => {
       assert.equal(t.crewBin, file);
       const s = statusSummary({ version: "1", roles: 1, mode: "on", t, config: { sources: [], warnings: [], count: 0 } });
       assert.ok(s.includes(`add ${lib.crewBinDir()} to PATH, then restart the terminal (crew CLI)`));
-      assert.ok(toolkitLines(t, "lead").some((l) => l.includes(`crew CLI not on PATH: run it as \`${file}\`.`)));
+      assert.ok(toolkitLines(t, "lead").some((l) => l.includes(`crew CLI not on PATH: run it as \`${lib.shellWord(file)}\`.`)));
     } finally {
       process.env.PATH = prevPath;
     }

@@ -26,16 +26,17 @@ test("writes launcher content for this OS", () => {
     assert.equal(r.path, path.join(dir, win ? "crew.cmd" : "crew"));
     const sh = fs.readFileSync(path.join(dir, "crew"), "utf8");
     const shRoot = win ? root.replace(/\\/g, "/") : root;
+    const real = fs.realpathSync.native(process.execPath);
+    const nodeExe = win ? real.replace(/\\/g, "/") : real;
     assert.equal(
       sh,
-      `#!/bin/sh\n# agents-crew v=0.2.0 root=${shRoot}\nexec node '${shRoot}/scripts/crew.mjs' "$@"\n`,
+      `#!/bin/sh\n# agents-crew v=0.2.0 root=${shRoot}\nnode='${nodeExe}'\n[ -x "$node" ] || node=node\nexec "$node" '${shRoot}/scripts/crew.mjs' "$@"\n`,
     );
     if (win) {
       const cmd = fs.readFileSync(path.join(dir, "crew.cmd"), "utf8");
-      assert.equal(
-        cmd,
-        `@echo off\r\nrem agents-crew v=0.2.0 root=${root}\r\nnode "${root}\\scripts\\crew.mjs" %*\r\n`,
-      );
+      assert.ok(cmd.startsWith(`@echo off\r\nrem agents-crew v=0.2.0 root=${root}\r\nsetlocal\r\nset "NoDefaultCurrentDirectoryInExePath=1"\r\nset "AC_NODE=node"\r\nif exist "`), cmd);
+      assert.ok(cmd.endsWith('\\scripts\\crew.mjs" %*\r\n'), cmd);
+      assert.match(cmd, /\r\n"%AC_NODE%" "/);
       assert.ok(!fs.existsSync(path.join(dir, "crew.ps1")));
     } else {
       assert.ok(!fs.existsSync(path.join(dir, "crew.cmd")));
@@ -53,7 +54,7 @@ test("escapes single quote in root", () => {
     ensureLauncher({ root, version: "1.0.0", dir });
     const sh = fs.readFileSync(path.join(dir, "crew"), "utf8");
     const shRoot = win ? root.replace(/\\/g, "/") : root;
-    assert.ok(sh.includes(`exec node '${shRoot.replace(/'/g, "'\\''")}/scripts/crew.mjs' "$@"`));
+    assert.ok(sh.includes(`exec "$node" '${shRoot.replace(/'/g, "'\\''")}/scripts/crew.mjs' "$@"`));
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
