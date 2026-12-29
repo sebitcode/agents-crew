@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { CONFIG_MAX_BYTES, findUp, logDir, validateConfigData } from "../hooks/lib.mjs";
+import { CONFIG_MAX_BYTES, findUp, logDir, validateConfigData, programPath } from "../hooks/lib.mjs";
 
 export class ConfigEditError extends Error {
   constructor(code, message) {
@@ -223,7 +223,9 @@ export function editFile({ path, editor } = {}) {
   }
   const cmd = String(editor || process.env.VISUAL || process.env.EDITOR || "").trim();
   const parts = cmd ? splitCommand(cmd) : defaultEditor();
-  const res = spawnSync(parts[0], [...parts.slice(1), path], { stdio: "inherit", shell: false });
+  const bin = programPath(parts[0]);
+  if (!bin) throw new ConfigEditError("EDITOR", `could not run editor ${parts[0]}: not found on PATH`);
+  const res = spawnSync(bin, [...parts.slice(1), path], { stdio: "inherit", shell: false });
   if (res.error) throw new ConfigEditError("EDITOR", `could not run editor ${parts[0]}: ${res.error.message}`);
   const data = readFileData(path);
   const ignored = existsSync(path) && statSync(path).size > CONFIG_MAX_BYTES ? [`larger than ${CONFIG_MAX_BYTES / 1024} KB, the whole file is ignored`] : [];

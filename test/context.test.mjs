@@ -169,8 +169,14 @@ test("notes and roles are cut for size exactly like the hook, and over the cap t
   for (let i = 0; i < todos.SESSION_TODOS + 2; i++) todos.addTodo(db, { repo: ROOTREPO, text: `${word(i)} task` });
   // User agents push the session context over its limit, so notes are left out after being picked.
   mkdirSync(join(LOG, "agents"));
-  for (const id of Array.from({ length: 30 }, (_, i) => `crew-z${word(i)}`)) writeFileSync(join(LOG, "agents", `${id}.md`), `---\nname: ${id}\ndescription: ${"Does many things. ".repeat(12)}\n---\nx\n`);
-  const p = await preview("session");
+  const addAgent = (i) => writeFileSync(join(LOG, "agents", `crew-z${word(i)}.md`), `---\nname: crew-z${word(i)}\ndescription: ${"Does many things. ".repeat(12)}\n---\nx\n`);
+  for (let i = 0; i < 25; i++) addAgent(i);
+  // How many agents it takes depends on the length of the install path: add them until a note is out.
+  let p = await preview("session");
+  for (let i = 25; i < 80 && !/context notes left out for size/.test(p.text); i++) {
+    addAgent(i);
+    p = await preview("session");
+  }
   assert.equal(p.text.replace(SESSION_PLACEHOLDER, SID), hookText("session-start.mjs", { cwd: ROOTREPO, session_id: SID, source: "startup" }));
   assert.ok(p.chars <= 9500);
   assert.match(p.text, /context notes left out for size/);

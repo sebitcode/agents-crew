@@ -6,6 +6,17 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-29
+
+### Security
+- Windows: a repo that ships `git.exe`, `git.com` or `tar.exe` where CodeGraph would run it is no longer
+  indexed automatically. This affected CodeGraph older than 0.9.0 running on Node.js 18 or 20.
+
+### Fixed
+- Session start no longer drops every context note when shorter role descriptions would make room for one
+  (seen with long install paths).
+- `crew config` edit takes the editor from PATH only, never from the current repo.
+
 ## [0.5.0] - 2026-12-29
 
 After updating, open one new chat before you use `crew` in a terminal: that chat replaces the old launcher.

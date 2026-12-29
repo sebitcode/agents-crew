@@ -12,6 +12,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureLogDir, findOnPath, gitRoot, logDir, unsafeRoot } from "../hooks/lib.mjs";
+import { systemCmd } from "./claude-plugin.mjs";
 import { codegraphDir, codegraphProblem, gitDir, gitSafeEnv, guardedRoot, inside, safePathEnv } from "./safety.mjs";
 
 export const THROTTLE_MS = 10 * 60 * 1000;
@@ -121,9 +122,10 @@ export function pendingIndex(root) {
 export function refusalText(problem) {
   const key = /local setting (.*) could run a program$/s.exec(problem)?.[1];
   if (key !== undefined) return /^[A-Za-z0-9._-]+$/.test(key) ? `local git setting ${key.slice(0, 60)}` : "a local git setting";
+  if (/in the repo would run in place of (git|tar)$/.test(problem)) return "a program in the repo";
   return /post-index-change/.test(problem) ? "a git hook in the repo" : "the git config could not be checked";
 }
-const REFUSAL = /^(local git setting [A-Za-z0-9._-]{1,60}|a local git setting|a git hook in the repo|the git config could not be checked)$/;
+const REFUSAL = /^(local git setting [A-Za-z0-9._-]{1,60}|a local git setting|a git hook in the repo|a program in the repo|the git config could not be checked)$/;
 
 export function refusal(root) {
   const text = readStamp(root)?.refused;
@@ -235,7 +237,7 @@ export function spawnPlan(bin, args, root, { platform = process.platform, env = 
     // /s strips the first and last quote of the line, so the whole line gets one extra pair.
     const line = `"${bin}" ${args.join(" ")} "${root}"`;
     return {
-      cmd: env.ComSpec || "cmd.exe",
+      cmd: systemCmd(env),
       argv: ["/d", "/s", "/c", `"${line}"`],
       opts: { ...opts, windowsVerbatimArguments: true },
     };

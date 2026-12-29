@@ -137,10 +137,20 @@ export function sessionBlocks({ crew, t, ui, notes, reportSession, compactLine =
   let shown = notes?.shown ?? 0;
   let width = Infinity;
   let blocks = build(width, shown);
-  while (!fits(blocks) && shown > 0) blocks = build(width, --shown);
-  for (width of [160, 90, 40, 0, -1]) {
-    if (fits(blocks)) break;
-    blocks = build(width, shown);
+  // One note stays while shorter role descriptions can make room for it: the text holds the install path
+  // several times, so a long one must not cost a user every note.
+  const floor = Math.min(1, shown);
+  const narrow = () => {
+    for (const w of [160, 90, 40, 0, -1]) {
+      if (fits(blocks)) break;
+      blocks = build((width = w), shown);
+    }
+  };
+  while (!fits(blocks) && shown > floor) blocks = build(width, --shown);
+  narrow();
+  if (!fits(blocks) && shown > 0) {
+    blocks = build((width = Infinity), (shown = 0));
+    narrow();
   }
   // Shorter roles may have freed room for some notes again.
   while (shown < (notes?.shown ?? 0) && fits(build(width, shown + 1))) blocks = build(width, ++shown);

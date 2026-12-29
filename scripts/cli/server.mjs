@@ -62,7 +62,7 @@ function openUrl(url) {
   let cmd;
   let args;
   if (process.platform === "win32") {
-    cmd = process.env.ComSpec || "cmd.exe";
+    cmd = process.env.ComSpec || `${process.env.SystemRoot || "C:\\Windows"}\\System32\\cmd.exe`;
     args = ["/c", "start", "", url];
   } else {
     cmd = process.platform === "darwin" ? "open" : "xdg-open";

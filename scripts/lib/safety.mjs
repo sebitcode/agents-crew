@@ -117,6 +117,18 @@ const first = (checks) => {
   return null;
 };
 
+// On Windows Node also looks for a program in the folder it runs in. Node 18 and 20 cannot turn that off;
+// 22 and later skip it only when NoDefaultCurrentDirectoryInExePath is set in the calling process.
+// CodeGraph before 0.9.0 runs on the user's Node, so a program there could run in place of the real one.
+const programHere = (dir, names = ["git"]) => {
+  if (process.platform !== "win32") return null;
+  for (const name of names) {
+    const file = [`${name}.exe`, `${name}.com`].find((f) => entry(join(dir, f)));
+    if (file) return `${file} in the repo would run in place of ${name}`;
+  }
+  return null;
+};
+
 function indexProblem(root, name) {
   const dir = join(root, name);
   const why = first([
@@ -128,6 +140,8 @@ function indexProblem(root, name) {
   // git before 2.38 does not know safe.bareRepository.
   const repo = ["HEAD", "config", "objects", "refs"].find((file) => entry(join(dir, file)));
   if (repo) return `${name} holds a git repository (${repo})`;
+  const program = programHere(dir);
+  if (program) return `${name}: ${program}`;
   try {
     const link = readdirSync(dir).find((file) => entry(join(dir, file))?.isSymbolicLink());
     return link ? `${name}/${link} is a link` : null;
@@ -342,6 +356,9 @@ function harmless(key, value, repo) {
 // ls-files. Submodules and repos nested in the work tree count too: CodeGraph runs git in them. A check
 // that fails or takes longer than `limit` is a reason too.
 export function gitConfigProblem(root, git, env = process.env, { limit = 30_000 } = {}) {
+  // CodeGraph's npm launcher also starts tar, to fetch a missing bundle.
+  const program = programHere(root, ["git", "tar"]);
+  if (program) return program;
   if (!git) return null; // CodeGraph cannot run git either.
   const clean = { ...env, GIT_NO_LAZY_FETCH: "1" };
   for (const key of Object.keys(clean)) if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR)$/i.test(key)) delete clean[key];
@@ -365,6 +382,8 @@ export function gitConfigProblem(root, git, env = process.env, { limit = 30_000 
 
 // One repo's own problem, or null. Adds the repos found inside it to `todo`.
 function repoProblem(root, repo, call, todo) {
+  const program = programHere(repo);
+  if (program) return program;
   const res = call(repo, ["config", "--show-scope", "-z", "--list"]);
   if (res.status !== 0) return "git cannot read the config";
   const tokens = res.stdout.split("\0");

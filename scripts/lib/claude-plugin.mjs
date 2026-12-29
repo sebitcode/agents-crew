@@ -27,6 +27,9 @@ export function installedEntry(env = process.env) {
   return null;
 }
 
+// cmd.exe by its full path: the child may run in a repo that brings its own.
+export const systemCmd = (env) => env.ComSpec || env.COMSPEC || `${env.SystemRoot || env.SYSTEMROOT || "C:\\Windows"}\\System32\\cmd.exe`;
+
 // Spawn plan for bin and args, no shell. A Windows .cmd/.bat needs cmd.exe: plain args go as they are,
 // others are quoted, and text that cmd.exe would expand inside quotes is refused.
 export function binPlan(bin, args, env = process.env, platform = process.platform) {
@@ -41,7 +44,7 @@ export function binPlan(bin, args, env = process.env, platform = process.platfor
   });
   // /s strips the first and last quote of the line, so the whole line gets one extra pair (paths with spaces).
   return {
-    cmd: env.ComSpec || env.COMSPEC || "cmd.exe",
+    cmd: systemCmd(env),
     argv: ["/d", "/s", "/c", `""${bin}" ${line.join(" ")}"`],
     opts: { shell: false, windowsVerbatimArguments: true, ...safe },
   };

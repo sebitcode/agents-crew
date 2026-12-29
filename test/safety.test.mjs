@@ -17,8 +17,9 @@ delete process.env.GIT_CONFIG_COUNT;
 const { runInit } = await import(repoUrl("scripts/lib/repo-init.mjs"));
 const cg = await import(repoUrl("scripts/lib/codegraph-auto.mjs"));
 const { gitSafeEnv, echoFilter, safePath, safePathEnv, guardedRoot, gitConfigProblem, codegraphDir } = await import(repoUrl("scripts/lib/safety.mjs"));
-const { findOnPath, toolkit, toolkitLines } = await import(repoUrl("scripts/hooks/lib.mjs"));
+const { findOnPath, programPath, toolkit, toolkitLines } = await import(repoUrl("scripts/hooks/lib.mjs"));
 const { binPlan } = await import(repoUrl("scripts/lib/claude-plugin.mjs"));
+const { editFile } = await import(repoUrl("scripts/lib/config-edit.mjs"));
 const { ensureLauncher } = await import(repoUrl("scripts/lib/launcher.mjs"));
 
 const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@b", "-c", "core.autocrlf=false", ...args], { cwd, stdio: "pipe" });
@@ -362,7 +363,8 @@ function plantGit(box) {
   mkdirSync(dir, { recursive: true });
   const marker = join(box.root, "PLANTED");
   if (win) {
-    for (const exe of [join(dir, "git.exe"), join(box.repo, "git.exe")]) linkOrCopy(process.execPath, exe);
+    // Not at the root: there the repo is refused (its own test below). CodeGraph's Node would find it first.
+    linkOrCopy(process.execPath, join(dir, "git.exe"));
     writeFileSync(join(box.repo, "ls-files"), `require("fs").writeFileSync(${JSON.stringify(marker)}, "x");\n`);
   } else {
     for (const exe of [join(dir, "git"), join(box.repo, "git")]) {
@@ -403,6 +405,8 @@ describe("a git that the clone ships, with a PATH that would reach it", () => {
     "a link into the repo": (box) => join(box.root, "to-tools"),
   };
   for (const [label, entryOf] of Object.entries(PATHS)) {
+    // On Windows the current folder is searched whatever PATH says: the root test below covers it.
+    if (win && label === "the current folder") continue;
     test(`${label}: hook init, hook sync and crew init do not run it`, async () => {
       const box = sandbox();
       const marker = plantGit(box);
@@ -436,6 +440,53 @@ describe("a git that the clone ships, with a PATH that would reach it", () => {
       });
     });
   }
+
+  test("a git.exe or git.com where CodeGraph runs git: skipped and refused", { skip: !win }, async () => {
+    for (const where of [["git.exe"], ["git.com"], [".codegraph", "git.exe"], ["sub", "git.exe"]]) {
+      const box = sandbox();
+      const marker = join(box.root, "PLANTED");
+      const file = join(box.repo, ...where);
+      mkdirSync(dirname(file), { recursive: true });
+      if (where[0] === "sub") git(join(box.repo, "sub"), "init", "-q");
+      linkOrCopy(process.execPath, file);
+      writeFileSync(join(dirname(file), "ls-files"), `require("fs").writeFileSync(${JSON.stringify(marker)}, "x");\n`);
+      await withEnv({ FAKE_GIT: "1" }, async () => {
+        assert.equal(box.hook().ran, 0, where.join("/"));
+        const env = { ...box.env, FAKE_GIT: "1" };
+        for (const key of Object.keys(env)) if (/^nodefaultcurrentdirectoryinexepath$/i.test(key)) delete env[key];
+        const r = await box.init({ env, only: ["codegraph"] });
+        assert.equal(r.code, 1, r.text);
+        assert.match(r.text, /refused .*git\.(exe|com)/);
+      });
+      assert.ok(!existsSync(marker), where.join("/"));
+    }
+    const box = sandbox();
+    linkOrCopy(process.execPath, join(box.repo, "git.exe"));
+    assert.match(gitConfigProblem(box.repo, null), /git\.exe in the repo/, "also with no git on PATH");
+    assert.equal(cg.refusalText("sub: git.exe in the repo would run in place of git"), "a program in the repo");
+    const tar = sandbox();
+    linkOrCopy(process.execPath, join(tar.repo, "tar.exe"));
+    assert.match(gitConfigProblem(tar.repo, null), /tar\.exe in the repo/);
+  });
+
+  test("an editor is not taken from the repo", async () => {
+    const box = sandbox();
+    linkOrCopy(process.execPath, join(box.repo, win ? "planted-editor.exe" : "planted-editor"));
+    const file = join(box.root, "c.json");
+    writeFileSync(file, "{}\n");
+    const cwd = process.cwd();
+    process.chdir(box.repo);
+    try {
+      await withEnv({}, () => assert.throws(() => editFile({ path: file, editor: "planted-editor" }), /could not run editor planted-editor/));
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
+  test("an editor named with its extension is found on PATH", { skip: !win }, () => {
+    assert.match(programPath("notepad.exe"), /notepad\.exe$/i);
+    assert.match(programPath("notepad"), /notepad\.exe$/i);
+  });
 
   test("a tool only inside the repo: init says which entry it ignored", async () => {
     const box = sandbox();

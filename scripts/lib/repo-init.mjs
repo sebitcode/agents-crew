@@ -75,7 +75,7 @@ async function inspect(ctx, root, name) {
   if (name === "codegraph") {
     // CodeGraph runs git here, and git runs what the repo's own config names.
     const runs = gitConfigProblem(root, find(ctx, "git"), gitSafeEnv(ctx.env, ctx.platform, { root: ctx.guard }), { limit: 60_000 });
-    if (runs) return { status: "refused", note: `${shown(runs)} (.git/config). If it is yours, run \`codegraph init\` yourself` };
+    if (runs) return { status: "refused", note: `${shown(runs)}. If it is yours, run \`codegraph init\` yourself` };
   }
   const at = await locate(ctx, name);
   if (!at) return { status: "skipped", note: SETUP_HINT };

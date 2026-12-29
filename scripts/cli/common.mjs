@@ -1,5 +1,6 @@
 // Shared helpers for the crew admin CLI modules (db, config, agents). No dependencies.
 import { spawnSync } from "node:child_process";
+import { programPath } from "../hooks/lib.mjs";
 import { createInterface } from "node:readline";
 
 export class UsageError extends Error {}
@@ -56,7 +57,9 @@ export function openEditor(path) {
   else if (process.platform === "win32") parts = ["notepad"];
   else if (process.platform === "darwin") parts = ["open", "-W", "-t"];
   else parts = ["xdg-open"];
-  const res = spawnSync(parts[0], [...parts.slice(1), path], { stdio: "inherit", shell: false });
+  const bin = programPath(parts[0]);
+  if (!bin) throw new Error(`could not run editor ${parts[0]}: not found on PATH`);
+  const res = spawnSync(bin, [...parts.slice(1), path], { stdio: "inherit", shell: false });
   if (res.error) throw new Error(`could not run editor ${parts[0]}: ${res.error.message}`);
 }
 

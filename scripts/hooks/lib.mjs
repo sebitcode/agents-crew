@@ -4,7 +4,7 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, parse as parsePath } from "node:path";
-import { codegraphDir } from "../lib/safety.mjs";
+import { codegraphDir, guardedRoot, inside } from "../lib/safety.mjs";
 import { fileURLToPath } from "node:url";
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -469,6 +469,17 @@ export function findOnPath(name, env = process.env, platform = process.platform)
     }
   }
   return null;
+}
+
+// The full path of a program named without a folder, for a spawn in a folder that may be a repo: Windows
+// would look there first, and so would a relative PATH entry. Null when it is not on PATH. Only .exe and
+// .com, which is what spawn starts without a shell.
+export function programPath(name, env = process.env) {
+  if (/[\\/]/.test(name)) return name;
+  const ext = process.platform === "win32" ? /\.(exe|com)$/i.exec(name)?.[0] : undefined;
+  const full = findOnPath(ext ? name.slice(0, -ext.length) : name, { ...env, PATH: env.PATH ?? env.Path, PATHEXT: ext ?? ".EXE;.COM" });
+  const root = guardedRoot(gitRoot());
+  return full && !(root && inside(root, full)) ? full : null;
 }
 
 const onPath = (name) => findOnPath(name) !== null;
