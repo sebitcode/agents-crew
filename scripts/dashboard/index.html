@@ -226,6 +226,13 @@ details.msg>summary .name{color:var(--fg);font-family:var(--mono)}
 .p-list{list-style:none;margin:0;padding:0}
 .p-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 10px;padding:10px 0;border-bottom:1px solid var(--line);align-items:start}
 .p-item.p-rule{grid-template-columns:minmax(0,1fr) auto}
+.p-item.p-wait{display:flex;flex-wrap:wrap}
+.p-wait-text{flex:1 1 260px;min-width:0}
+.p-wait .p-more{flex:1 1 100%}
+.p-wait .p-clip{display:block;overflow:visible}
+.p-why{margin:2px 0;font-size:12px;overflow-wrap:anywhere}
+.p-acts{display:flex;gap:8px}
+[data-sec=wait] h3{color:var(--fg)}
 .p-root button.p-tick{width:28px;height:28px;min-height:28px;padding:0;border-radius:50%;color:var(--done);display:grid;place-items:center}
 .p-tick svg{width:14px;height:14px;opacity:0}
 .p-tick:hover svg,.p-tick:focus-visible svg{opacity:.4}
@@ -254,7 +261,7 @@ details.msg>summary .name{color:var(--fg);font-family:var(--mono)}
 @container (max-width:760px){
   .p-two{grid-template-columns:minmax(0,1fr)}
   .p-seg{display:flex;gap:8px;margin-bottom:12px}
-  .p-seg button{flex:1}
+  .p-seg button{flex:1 1 auto}
   .p-two[data-side=todos]>.p-rules,.p-two[data-side=rules]>.p-todos{display:none}
 }
 @media (pointer:coarse){.p-root button.p-sm,.p-root button.p-open,.p-bar input[type=search]{min-height:44px}.p-root button.p-tick{width:44px;height:44px;min-height:44px}}

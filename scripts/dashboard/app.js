@@ -1106,7 +1106,12 @@
     });
   }
   function pjMemoryRows() {
-    return pj.data.memories.filter(function (m) { var p = pj.pending["M" + m.id]; return !(p && p.retired); });
+    var rows = pj.data.memories.filter(function (m) { var p = pj.pending["M" + m.id]; return !(p && p.retired); });
+    return rows.concat(pj.data.pending.filter(function (m) { var p = pj.pending["M" + m.id]; return p && p.approving; }));
+  }
+  // Proposed rules the user has not decided on. Agents do not follow these.
+  function pjWaitingRows() {
+    return pj.data.pending.filter(function (m) { var p = pj.pending["M" + m.id]; return !(p && (p.retired || p.approving)); });
   }
   function pjTodoOrder(a, b) {
     var x = pjTime(a.due), y = pjTime(b.due);
@@ -1125,7 +1130,7 @@
     if (!key) return;
     var n = pjFind(key);
     if (n && n.getClientRects().length && !n.closest("details:not([open]) > ul")) { n.focus(); return; }
-    var head = $(/^(rm-|o-M|h-rules)/.test(key) ? "p-h-rules" : "p-h-todos");
+    var head = $(/^(rm-|ap-|rj-|o-M|h-rules)/.test(key) ? "p-h-rules" : "p-h-todos");
     if (head.getClientRects().length) head.focus(); else $("p-q").focus();
   }
   // The control to focus when the item holding `key` leaves its list: the next one, else the previous.
@@ -1135,6 +1140,15 @@
     var same = node.closest("[data-sec]").querySelectorAll('[data-k^="' + key.replace(/\d+$/, "") + '"]');
     var i = Array.prototype.indexOf.call(same, node), next = same[i + 1] || same[i - 1];
     return next ? next.getAttribute("data-k") : fallback;
+  }
+
+  // After approving or rejecting: the text of the next waiting row, else the column heading.
+  // Not its Approve button, so that a second Enter cannot approve a rule nobody read.
+  function pjNextWaiting(id) {
+    var list = Array.prototype.map.call($("p-rules").querySelectorAll('[data-sec="wait"] [data-k^="o-M"]'),
+      function (n) { return n.getAttribute("data-k"); });
+    var i = list.indexOf("o-M" + id);
+    return (i !== -1 && list[i + 1]) || "h-rules";
   }
 
   // ---- Project: rendering ----
@@ -1205,6 +1219,27 @@
     }
     return li;
   }
+  function pjWaitItem(m) {
+    var key = "M" + m.id;
+    var chips = el("div", { class: "p-trigs" });
+    (m.triggers || []).forEach(function (t) { chips.appendChild(el("span", { class: "p-trig", text: pjTrigger(t) })); });
+    var ok = el("button", { type: "button", class: "primary p-sm", "data-k": "ap-" + m.id, "aria-label": "Approve " + key + ": " + m.rule, text: "Approve" });
+    var no = el("button", { type: "button", class: "danger p-sm", "data-k": "rj-" + m.id, "aria-label": "Reject " + key + ": " + m.rule, text: "Reject" });
+    if (pj.pending[key]) { ok.setAttribute("aria-disabled", "true"); no.setAttribute("aria-disabled", "true"); }
+    ok.addEventListener("click", function () { pjApprove(m); });
+    no.addEventListener("click", function () { pjRetire(m, true); });
+    var li = el("li", { class: "p-item p-wait" },
+      el("div", { class: "p-wait-text" }, pjOpenButton(key, m.rule),
+        el("span", { class: "sub", text: (PJ_KIND[m.kind] || m.kind) + " \u00B7 importance " + m.importance }),
+        el("p", { class: "p-why" }, el("span", { class: "muted", text: "Why: " }), el("span", { text: m.why || "No reason recorded." })),
+        chips),
+      el("div", { class: "p-acts" }, ok, no));
+    if (pj.open === key) {
+      li.appendChild(el("div", { class: "p-more" },
+        el("span", { class: "sub", text: key + " \u00B7 " + pjWhere(m) + (m.created ? " \u00B7 created " + pjDay(m.created) : "") })));
+    }
+    return li;
+  }
   function pjList(items, fn) {
     var ul = el("ul", { class: "p-list" });
     items.forEach(function (x) { ul.appendChild(fn(x)); });
@@ -1248,9 +1283,11 @@
       box.appendChild(details);
     }
 
-    var rules = pjMemoryRows().filter(function (m) {
+    var found = function (m) {
       return pjMatch("M" + m.id + " " + m.rule + " " + m.why + " " + (PJ_KIND[m.kind] || m.kind) + " " + pjKeywords(m.keywords) + " " + (m.triggers || []).map(pjTrigger).join(" "));
-    });
+    };
+    var rules = pjMemoryRows().filter(found);
+    var waiting = pjWaitingRows().filter(found).sort(function (a, b) { return b.importance - a.importance || b.id - a.id; });
     var idle = rules.filter(pjIdle);
     var shown = (pj.unused ? idle : rules).slice().sort(function (a, b) { return b.importance - a.importance || b.hits - a.hits || b.id - a.id; });
     var group = function (m) {
@@ -1260,13 +1297,18 @@
       return "other";
     };
     box = $("p-rules"); clear(box);
+    if (!pj.unused) {
+      var wait = el("div", { "data-sec": "wait" });
+      pjGroup(wait, "Waiting for your approval", "agents do not follow these yet", waiting, pjWaitItem);
+      box.appendChild(wait);
+    }
     var sec = el("div", { "data-sec": "rules" });
     PJ_GROUPS.concat([["other", "Without a trigger", ""]]).forEach(function (g) {
       pjGroup(sec, g[1], g[2], shown.filter(function (m) { return group(m) === g[0]; }), pjRuleItem);
     });
     box.appendChild(sec);
     if (!shown.length) {
-      if (pj.q) pjEmpty(box, "No rule matches the search.");
+      if (pj.q) pjEmpty(box, waiting.length && !pj.unused ? "No approved rule matches the search." : "No rule matches the search.");
       else if (pj.unused) pjEmpty(box, "Every rule has been used recently, or is new.");
       else pjEmpty(box, "Agents follow no saved rule.", 'Save one with `crew memory add "..." --why "..." --kind convention --topic ...`');
     }
@@ -1274,10 +1316,10 @@
     $("p-unused").textContent = "Not used recently (" + idle.length + ")";
     $("p-unused").setAttribute("aria-pressed", pj.unused ? "true" : "false");
     $("p-seg-todos").textContent = "Todos (" + open.length + ")";
-    $("p-seg-rules").textContent = "Rules (" + rules.length + ")";
+    $("p-seg-rules").textContent = "Rules (" + rules.length + (waiting.length ? ", " + waiting.length + " to approve" : "") + ")";
     ["todos", "rules"].forEach(function (s) { $("p-seg-" + s).setAttribute("aria-pressed", pj.side === s ? "true" : "false"); });
     $("p-two").setAttribute("data-side", pj.side);
-    return { todos: todos.length, rules: shown.length };
+    return { todos: todos.length, rules: shown.length, waiting: pj.unused ? 0 : waiting.length };
   }
 
   function pjRenderRepos() {
@@ -1347,7 +1389,7 @@
       if (seq !== pj.seq) return;
       // A write started or ended while this request ran: the answer may be older than it.
       if (epoch !== pj.epoch) return pjLoad();
-      var next = { repos: (d && d.repos) || [], todos: (d && d.todos) || [], memories: (d && d.memories) || [] };
+      var next = { repos: (d && d.repos) || [], todos: (d && d.todos) || [], memories: (d && d.memories) || [], pending: (d && d.pending) || [] };
       var sig = JSON.stringify(next), same = sig === pj.sig && !pj.error;
       pj.data = next; pj.sig = sig; pj.error = null;
       $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
@@ -1373,7 +1415,7 @@
     if (o.before) o.before();
     var target = o.focus || (had ? "h-todos" : null);
     pjRender(target);
-    var moved = document.activeElement && document.activeElement.getAttribute("data-k");
+    var landed = document.activeElement, moved = landed && landed.getAttribute("data-k");
     o.send().then(function (res) {
       delete pj.pending[o.key];
       pj.epoch++; pj.sig = "";
@@ -1388,7 +1430,7 @@
       pjSay(pj.toast.text, true);
       // Give the focus back to the item, unless the user has moved on since.
       var act = document.activeElement, k = act && act.getAttribute("data-k");
-      pjRender(o.origin && (act === document.body || (moved && k === moved)) ? o.origin : null);
+      pjRender(o.origin && (act === document.body || act === landed || (moved && k === moved)) ? o.origin : null);
       pjLoad();
     });
   }
@@ -1411,32 +1453,52 @@
       failText: "Could not set " + key + " to " + PJ_STATUS[to].toLowerCase() + "."
     });
   }
-  function pjRetire(m) {
+  // Whether a memory belongs to the repo on screen.
+  function pjHere(m) { return !pj.repo || m.scope === "global" || m.repo === pj.repo; }
+  // Takes a memory out of one list of the data: "memories" (approved) or "pending".
+  function pjDrop(list, id) { if (pj.data) pj.data[list] = pj.data[list].filter(function (x) { return x.id !== id; }); }
+  function pjApprove(m) {
     var key = "M" + m.id;
     if (pj.pending[key]) return;
     pjWrite({
-      key: key, pending: { retired: true }, focus: pjNeighbor("rm-" + m.id), origin: "rm-" + m.id,
-      send: function () { return agApi("POST", "/api/memories/" + m.id + "/retire", {}); },
-      done: function () {
-        if (pj.data) pj.data.memories = pj.data.memories.filter(function (x) { return x.id !== m.id; });
-        pj.toast = { text: "Rule " + key + " removed.", undo: function () { pjRestore(m); } };
+      key: key, pending: { approving: true }, focus: pjNextWaiting(m.id), origin: "ap-" + m.id,
+      send: function () { return agApi("POST", "/api/memories/" + m.id + "/approve", { rev: m.rev }); },
+      done: function (row) {
+        pjDrop("pending", m.id);
+        pjDrop("memories", m.id);
+        if (pj.data && pjHere(m)) pj.data.memories.push(row);
+        pj.toast = { text: key + " approved" };
       },
-      failText: "Could not remove " + key + "."
+      failText: "Could not approve " + key + "."
     });
   }
-  function pjRestore(m) {
+  // Removes an approved rule, or rejects a waiting one.
+  function pjRetire(m, waiting) {
     var key = "M" + m.id;
     if (pj.pending[key]) return;
-    var here = function () { return !pj.repo || m.scope === "global" || m.repo === pj.repo; };
-    var drop = function () { if (pj.data) pj.data.memories = pj.data.memories.filter(function (x) { return x.id !== m.id; }); };
+    var from = (waiting ? "rj-" : "rm-") + m.id;
     pjWrite({
-      key: key, pending: { restoring: true }, focus: "rm-" + m.id,
-      before: function () { if (pj.data && here() && !pjById(pj.data.memories, m.id)) pj.data.memories.push(m); },
+      key: key, pending: { retired: true }, focus: waiting ? pjNextWaiting(m.id) : pjNeighbor(from), origin: from,
+      send: function () { return agApi("POST", "/api/memories/" + m.id + "/retire", {}); },
+      done: function () {
+        pjDrop(waiting ? "pending" : "memories", m.id);
+        pj.toast = { text: "Rule " + key + (waiting ? " rejected." : " removed."), undo: function () { pjRestore(m, waiting); } };
+      },
+      failText: "Could not " + (waiting ? "reject " : "remove ") + key + "."
+    });
+  }
+  function pjRestore(m, waiting) {
+    var key = "M" + m.id, list = waiting ? "pending" : "memories";
+    if (pj.pending[key]) return;
+    var drop = function () { pjDrop(list, m.id); };
+    pjWrite({
+      key: key, pending: { restoring: true }, focus: (waiting ? "rj-" : "rm-") + m.id,
+      before: function () { if (pj.data && pjHere(m) && !pjById(pj.data[list], m.id)) pj.data[list].push(m); },
       send: function () { return agApi("POST", "/api/memories/" + m.id + "/restore", {}); },
       done: function (row) {
         drop();
-        if (pj.data && here()) pj.data.memories.push(row);
-        pj.toast = { text: "Undone. Rule " + key + " is back." };
+        if (pj.data && pjHere(m)) pj.data[list].push(row);
+        pj.toast = { text: "Undone. Rule " + key + (waiting ? " is waiting for approval again." : " is back.") };
       },
       failed: drop,
       failText: "Could not restore " + key + "."
@@ -1452,7 +1514,9 @@
     pj.q = $("p-q").value.trim();
     var c = pjRender();
     clearTimeout(pj.sayTimer);
-    if (pj.q && c) pj.sayTimer = setTimeout(function () { pjSay("Matches: " + c.todos + " todos, " + c.rules + " rules."); }, 500);
+    if (pj.q && c) pj.sayTimer = setTimeout(function () {
+      pjSay("Matches: " + c.todos + " todos, " + c.rules + " rules" + (c.waiting ? ", " + c.waiting + " waiting for approval" : "") + ".");
+    }, 500);
   });
   $("p-unused").addEventListener("click", function () {
     pj.unused = !pj.unused;

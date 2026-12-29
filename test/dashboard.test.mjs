@@ -77,7 +77,7 @@ test("dashboard server", async (t) => {
       assert.equal(r.headers.get("x-content-type-options"), "nosniff");
       return r.json();
     };
-    assert.deepEqual(await get(), { repos: [], todos: [], memories: [] });
+    assert.deepEqual(await get(), { repos: [], todos: [], memories: [], pending: [] });
 
     const a = join(dir, "repo-a");
     const b = join(dir, "repo-b");
@@ -110,7 +110,7 @@ test("dashboard server", async (t) => {
     assert.deepEqual(Object.keys(all.todos[0]), ["id", "scope", "repo", "text", "status", "priority", "due", "overdue", "keywords", "category", "created", "updated", "done_at"]);
     assert.equal(all.todos[1].overdue, true);
     assert.deepEqual(all.memories.map((m) => m.id), [high, gmem, elsewhere, low]);
-    assert.deepEqual(Object.keys(all.memories[0]), ["id", "scope", "repo", "kind", "rule", "why", "triggers", "importance", "keywords", "category", "created", "updated", "last_used", "hits"]);
+    assert.deepEqual(Object.keys(all.memories[0]), ["id", "scope", "repo", "kind", "rule", "why", "triggers", "importance", "keywords", "category", "created", "updated", "last_used", "hits", "rev"]);
 
     const only = await get("?repo=" + encodeURIComponent(b));
     assert.deepEqual(only.repos, all.repos);
@@ -135,7 +135,7 @@ test("dashboard server", async (t) => {
     await new Promise((r) => s.listen(0, "127.0.0.1", r));
     const url = `http://127.0.0.1:${s.address().port}/api/project`;
     try {
-      assert.deepEqual(await (await fetch(url)).json(), { repos: [], todos: [], memories: [] });
+      assert.deepEqual(await (await fetch(url)).json(), { repos: [], todos: [], memories: [], pending: [] });
       s.setDb(null);
       const r = await fetch(url);
       assert.equal(r.status, 503);

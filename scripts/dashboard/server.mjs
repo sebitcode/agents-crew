@@ -15,7 +15,7 @@ import { loadConfig } from "../hooks/lib.mjs";
 import { CATEGORIES, ID_RE, IMAGE_REF_RE, MAX_RAW_VIEW_BYTES, entryCategory, extractImage, listBackups, normalizeEntries, readBackup, readIndex } from "../lib/backup.mjs";
 import { AgentError, addAgent, editAgent, getAgent, listAgents, removeAgent, resetAgent, setDisabled } from "../lib/agents.mjs";
 import { TODO_KEEP_DAYS, TODO_STATUSES, getTodo, isOverdue, listTodos, updateTodo } from "../lib/todos.mjs";
-import { getMemory, listMemories, restoreMemory, retireMemory } from "../lib/memories.mjs";
+import { approveMemory, getMemory, listMemories, memoryRev, restoreMemory, retireMemory } from "../lib/memories.mjs";
 import { dashboardDir, liveLeaseCount, manualServerInfoPath, portBusyPath, serverInfoPath } from "./lifecycle.mjs";
 
 const { byModel, byRole, chains, daily, dispatches, ingest, listTables, openDb, repos, sessions, summary, tableCsv, tablePage } = crewDb;
@@ -74,16 +74,21 @@ const todoOut = (r) => ({
   overdue: isOverdue(r),
   ...pick(r, ["keywords", "category", "created", "updated", "done_at"]),
 });
-const memoryOut = (r) =>
-  pick(r, ["id", "scope", "repo", "kind", "rule", "why", "triggers", "importance", "keywords", "category", "created", "updated", "last_used", "hits"]);
+// rev: what POST .../approve sends back, so that only the text that was read gets approved.
+const memoryOut = (r) => ({
+  ...pick(r, ["id", "scope", "repo", "kind", "rule", "why", "triggers", "importance", "keywords", "category", "created", "updated", "last_used", "hits"]),
+  rev: memoryRev(r),
+});
 const hasTable = (db, name) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
 
+// `memories` are the approved ones, `pending` those waiting for approval (newest first).
 // Without repo: every repo plus global. With repo: that repo plus global. `repos` is never filtered.
 function project(db, { repo }) {
   const where = { repo, all: !repo };
   const repos = new Set();
   let todos = [];
   let memories = [];
+  let pending = [];
   for (const table of ["todo", "memory"]) {
     if (!hasTable(db, table)) continue;
     for (const r of db.prepare(`SELECT DISTINCT repo FROM ${table} WHERE repo IS NOT NULL AND repo<>''`).all()) repos.add(r.repo);
@@ -96,16 +101,21 @@ function project(db, { repo }) {
       .slice(0, DONE_TODOS_MAX);
     todos = [...listTodos(db, where), ...done].map(todoOut);
   }
-  if (hasTable(db, "memory")) memories = listMemories(db, where).map(memoryOut);
-  return { repos: [...repos].sort(), todos, memories };
+  if (hasTable(db, "memory")) {
+    memories = listMemories(db, { ...where, pending: false }).map(memoryOut);
+    pending = listMemories(db, { ...where, pending: true })
+      .sort((a, b) => String(b.created ?? "").localeCompare(String(a.created ?? "")) || b.id - a.id)
+      .map(memoryOut);
+  }
+  return { repos: [...repos].sort(), todos, memories, pending };
 }
 
-// /api/todos/<id> and /api/memories/<id>/(retire|restore) -> { kind, id, allow, fields } or null.
+// /api/todos/<id> and /api/memories/<id>/(retire|restore|approve) -> { kind, id, allow, fields } or null.
 function projectPath(pathname) {
   const todo = /^\/api\/todos\/([^/]*)$/.exec(pathname);
   if (todo) return { kind: "todo", id: todo[1], allow: "PUT", fields: ["status"] };
-  const memory = /^\/api\/memories\/([^/]*)\/(retire|restore)$/.exec(pathname);
-  if (memory) return { kind: memory[2], id: memory[1], allow: "POST", fields: [] };
+  const memory = /^\/api\/memories\/([^/]*)\/(retire|restore|approve)$/.exec(pathname);
+  if (memory) return { kind: memory[2], id: memory[1], allow: "POST", fields: memory[2] === "approve" ? ["rev"] : [] };
   return null;
 }
 
@@ -116,6 +126,7 @@ function writeProject(db, res, pp, body) {
   const unknown = Object.keys(body).filter((k) => !pp.fields.includes(k));
   if (unknown.length) return coded(res, 400, "BAD_INPUT", pp.fields.length ? `only ${pp.fields.join(", ")} can be written` : "body must be {}");
   if (pp.kind === "todo" && !TODO_STATUSES.includes(body.status)) return coded(res, 400, "BAD_INPUT", `status must be one of: ${TODO_STATUSES.join(", ")}`);
+  if (pp.kind === "approve" && typeof body.rev !== "string") return coded(res, 400, "BAD_INPUT", "rev is required: the string from GET /api/project");
   const id = Number(pp.id);
   const missing = () => coded(res, 404, "NOT_FOUND", `${pp.kind === "todo" ? "todo T" : "memory M"}${id} not found`);
   try {
@@ -128,6 +139,7 @@ function writeProject(db, res, pp, body) {
       return row ? sendJson(res, 200, todoOut(row)) : missing();
     }
     if (pp.kind === "restore") return sendJson(res, 200, memoryOut(restoreMemory(db, id)));
+    if (pp.kind === "approve") return sendJson(res, 200, memoryOut(approveMemory(db, id, { rev: body.rev })));
     if (!getMemory(db, id)) return missing();
     retireMemory(db, id);
     return sendJson(res, 200, { id, retired: true });

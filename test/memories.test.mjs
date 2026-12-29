@@ -106,7 +106,7 @@ test("memories: retire keeps the row, restore undoes it, refusals are coded", { 
   // Full scope group.
   const spare = add(db, repo);
   mem.retireMemory(db, spare);
-  while (mem.listMemories(db, { repo }).length < mem.MEMORY_CAP) add(db, repo);
+  while (mem.listMemories(db, { repo }).length < mem.MEMORY_CAP) add(db, repo, { triggers: [topic("deploy")] });
   assert.throws(() => mem.restoreMemory(db, spare), { code: "CONFLICT" });
   assert.equal(mem.getMemory(db, spare).superseded_by, 0);
 });
@@ -200,14 +200,15 @@ test("memories: cap of 40 active per group refuses without dropping", { skip }, 
   const { db } = await mkDb();
   const repo = mkRepo();
   assert.equal(mem.MEMORY_CAP, 40);
+  const t = { importance: 1, triggers: [topic("deploy")] };
   const ids = [];
-  for (let i = 0; i < 40; i++) ids.push(add(db, repo, { importance: 1 }));
-  assert.throws(() => add(db, repo, { importance: 5 }), /40 active memories/);
+  for (let i = 0; i < 40; i++) ids.push(add(db, repo, t));
+  assert.throws(() => add(db, repo, { ...t, importance: 5 }), /40 active memories/);
   assert.equal(count(db, "memory"), 40);
-  assert.ok(add(db, repo, { scope: "global" }) > 0); // other group
-  assert.ok(add(db, mkRepo()) > 0);
+  assert.ok(add(db, repo, { ...t, scope: "global" }) > 0); // other group
+  assert.ok(add(db, mkRepo(), t) > 0);
   mem.supersede(db, ids[0], ids[1]); // a retired one frees a slot
-  assert.ok(add(db, repo) > 0);
+  assert.ok(add(db, repo, t) > 0);
 });
 
 test("memories: expiry removes only expired rows; importance does not decay", { skip }, async () => {
@@ -353,27 +354,32 @@ test("memories: score order and tie-breaks", { skip }, async () => {
   set(glob, ago(0));
   set(two, ago(9));
   const r = mem.matchMemories(db, { repo, event: "prompt", prompt: "clear the redis cache" });
-  assert.deepEqual(r.shown.map((m) => m.id), [two, newer, older]);
-  assert.deepEqual([r.total, r.cut], [4, 1]);
+  assert.deepEqual(r.shown.map((m) => m.id), [two, newer, older, glob]);
+  assert.deepEqual([r.total, r.cut], [4, 0]);
 });
 
-test("memories: limits 5/3/5, importance 5 overflow up to 8, and the counter lines", { skip }, async () => {
+test("memories: limits 6 prompt and 5 role, importance 5 overflow up to 8, and the counter lines", { skip }, async () => {
   const { db } = await mkDb();
   const repo = mkRepo();
-  const all = [{ type: "always" }, topic("deploy"), { type: "role", value: "crew-ui" }];
-  for (let i = 0; i < 7; i++) add(db, repo, { triggers: all });
+  const all = [topic("deploy"), { type: "role", value: "crew-ui" }];
+  const ids = [];
+  for (let i = 0; i < 10; i++) ids.push(add(db, repo, { triggers: all }));
   const get = (event) => mem.matchMemories(db, { repo, event, prompt: "deploy now", role: "crew-ui" });
-  for (const [event, limit] of [["session", 5], ["prompt", 3], ["subagent", 5]]) assert.equal(get(event).shown.length, limit, event);
+  for (const [event, limit] of [["prompt", 6], ["subagent", 5]]) assert.equal(get(event).shown.length, limit, event);
   const lines = mem.formatMemories(get("prompt"));
-  assert.equal(lines[0], "Memories (3 of 7):");
-  assert.equal(lines.length, 5);
-  assert.match(lines[4], /^\+4 more: crew memory search "[^"]+"$/);
+  assert.equal(lines[0], "Memories (6 of 10):");
+  assert.equal(lines.length, 8);
+  const left = ids.slice(0, 4).reverse(); // the oldest are cut, newest of them first
+  const tail = /^\+4 more: (.+)\. Show: node "(.+crew-memory\.mjs)" show (.+)$/.exec(lines[7]);
+  assert.equal(tail[1], left.map((id) => `M${id}`).join(", "));
+  assert.equal(tail[2], CLI.replace(/\\/g, "/"));
+  assert.equal(tail[3], left.map((id) => `M${id}`).join(" "));
   for (let i = 0; i < 10; i++) add(db, repo, { importance: 5, triggers: all });
-  for (const event of ["session", "prompt", "subagent"]) {
+  for (const event of ["prompt", "subagent"]) {
     const r = get(event);
     assert.equal(r.shown.length, 8, event);
     assert.ok(r.shown.every((m) => m.importance === 5));
-    assert.equal(r.cut, 9);
+    assert.equal(r.cut, 12);
   }
   const { db: db2 } = await mkDb();
   add(db2, repo);
@@ -503,11 +509,11 @@ async function readRaw(file, sql) {
 const version = (db) => Number(db.prepare("PRAGMA user_version").get().user_version);
 const backups = (file) => readdirSync(dirname(file)).filter((f) => f.startsWith(basename(file)) && f.endsWith(".bak"));
 
-test("migration v5 -> v6: every kind and field preserved, odd values coerced, backup readable", { skip }, async () => {
+test("migration v5 -> v7: every kind and field preserved, odd values coerced, backup readable", { skip }, async () => {
   const file = await mkV5();
   const before = await readRaw(file, `SELECT ${NOTE_COLS} FROM note ORDER BY id`);
   const db = await openAt(file);
-  assert.equal(version(db), 6);
+  assert.equal(version(db), 7);
   assert.deepEqual(rows(db, `SELECT ${NOTE_COLS} FROM note ORDER BY id`), before.slice(6));
   const t = rows(db, "SELECT * FROM todo ORDER BY id");
   assert.equal(t.length, 2);
@@ -529,6 +535,7 @@ test("migration v5 -> v6: every kind and field preserved, odd values coerced, ba
       [scope, repo, kind, text, source, created, updated, lastUsed, hits, expires, keywords, importance, category, null],
       kind,
     );
+    assert.equal(x.pending, 0, "rows moved by the v5 migration stay approved");
     assert.equal(x.why, `Migrated from note #${i + 2}`);
     assert.ok(JSON.parse(x.triggers).length > 0);
   }
@@ -552,15 +559,15 @@ test("migration v5 -> v6: every kind and field preserved, odd values coerced, ba
   assert.equal(statSync(bak).mtimeMs, mtime);
 });
 
-test("migration v5 -> v6: no backup when nothing moves", { skip }, async () => {
+test("migration v5 -> v7: no backup when nothing moves", { skip }, async () => {
   const file = await mkV5(V5_ROWS.slice(6));
   const db = await openAt(file);
-  assert.equal(version(db), 6);
+  assert.equal(version(db), 7);
   assert.equal(count(db, "note"), 3);
   assert.deepEqual(backups(file), []);
 });
 
-test("migration v5 -> v6: concurrent openers move each row once", { skip }, async () => {
+test("migration v5 -> v7: concurrent openers move each row once", { skip }, async () => {
   const many = [];
   for (let i = 0; i < 40; i++) many.push(["repo", "/r", i % 2 ? "todo" : "gotcha", `item ${word(i)}`, "lead", D(1), D(2), null, 0, null, null, 3, "general"]);
   const file = await mkV5(many);
@@ -572,7 +579,7 @@ test("migration v5 -> v6: concurrent openers move each row once", { skip }, asyn
   assert.equal((await readRaw(`${file}.v5.bak`, "SELECT COUNT(*) AS n FROM note"))[0].n, 40);
 });
 
-test("migration v5 -> v6: a failed backup leaves version 5 and every row", { skip }, async () => {
+test("migration v5 -> v7: a failed backup leaves version 5 and every row", { skip }, async () => {
   const file = await mkV5();
   mkdirSync(`${file}.v5.bak.${process.pid}.tmp`); // the temp copy cannot be written
   writeFileSync(join(`${file}.v5.bak.${process.pid}.tmp`, "x"), "x");
@@ -582,7 +589,7 @@ test("migration v5 -> v6: a failed backup leaves version 5 and every row", { ski
   assert.ok(!existsSync(`${file}.v5.bak`));
 });
 
-test("migration v5 -> v6: an old backup is kept and a second, timestamped one is written", { skip }, async () => {
+test("migration v5 -> v7: an old backup is kept and a second, timestamped one is written", { skip }, async () => {
   const file = await mkV5();
   const bak = `${file}.v5.bak`;
   writeFileSync(bak, "older backup");

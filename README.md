@@ -71,7 +71,7 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
 - `scripts/crew-stats.mjs` — stats CLI (tables by role and model) over the SQLite index.
 - `scripts/crew-notes.mjs` — context notes CLI (add, rm, edit, search, categories, list, prune).
 - `scripts/crew-todo.mjs` — todos CLI (add, done, start, block, reopen, edit, rm, search, list).
-- `scripts/crew-memory.mjs` — memories CLI (add, edit, supersede, retire, restore, rm, search, list).
+- `scripts/crew-memory.mjs` — memories CLI (add, edit, supersede, retire, restore, approve, rm, show, search, list).
 - `scripts/lib/notes.mjs`, `scripts/lib/todos.mjs`, `scripts/lib/memories.mjs` — the three stores.
 - `scripts/crew-backup.mjs` — session backup CLI (list, run, show, prune); library in `scripts/lib/backup.mjs`.
 - `scripts/lib/` — shared code, including `crew-db.mjs` (SQLite index of the log).
@@ -262,7 +262,7 @@ Commands (from a clone, `pnpm crew:config`, `pnpm crew:stats`, `pnpm crew:dashbo
 - `/agents-crew:crew-note [add <text> | rm <id> | edit <id> | search <query> | categories | list]` - context notes (see Notes, todos and memories).
 - `/agents-crew:crew-todo [add <text> | done <id> | start <id> | block <id> | reopen <id> | edit <id> | rm <id> | search <query> | list]` - todos.
 - `/agents-crew:crew-design <screen or idea>` - compare UI variants in a mockup, pick one, then build it.
-- `/agents-crew:crew-memory [add <rule> --why <reason> --kind K --topic a,b | edit <id> | supersede <old> <new> | retire <id> | restore <id> | rm <id> | search <query> | list]` - memories.
+- `/agents-crew:crew-memory [add <rule> --why <reason> --kind K --topic a,b | edit <id> | supersede <old> <new> | retire <id> | restore <id> | approve <id> | rm <id> | show <id> | search <query> | list [--pending]]` - memories.
 
 ### Stats database and dashboard
 
@@ -325,9 +325,11 @@ When some finished runs have no token breakdown, a note says "cost known for N o
 model. Pick a session to see its dispatches. It refreshes every 15 seconds. You
 can filter by repo and time range.
 
-The **Project** tab shows todos by urgency and the rules (active memories) agents follow, grouped
-by when they apply. Mark a todo done or change its status, and remove rules you no longer need;
-both have undo. A removed rule is retired, not deleted: `crew memory restore <id>` brings it back.
+The **Project** tab shows todos by urgency and the rules agents follow, grouped by when they
+apply. Memories that wait for your approval are in their own group, "Waiting for your approval",
+with Approve and Reject buttons. Mark a todo done or change its status, and remove rules you no
+longer need. Everything except Approve has undo; use Remove for an approved rule. A removed or rejected rule is retired, not deleted:
+`crew memory restore <id>` brings it back (a rejected one goes back to waiting).
 Changes need the same token as the Agents tab, so open the dashboard with `crew server open`.
 
 The **Agents** tab lists the plugin agents and your custom agents. You can edit
@@ -535,27 +537,59 @@ Triggers decide when a memory is shown:
 - `--always`: shown at session start.
 - `--topic a,b`: shown when the prompt has these words. Matching compares words, not meaning,
   so list synonyms and both languages (`--topic deploy,deployment,despliegue`).
+  `c++`, `c#` and `.net` count as one word each.
 - `--path glob,glob`: shown when the prompt names a matching file. `*`, `**` and `?` work;
   a glob without `/` matches the file name.
-- `--role crew-ui`: shown when that crew role starts as a subagent.
+- `--role crew-ui`: shown when that crew role starts as a subagent. The CLI refuses a role
+  that does not exist and lists the valid ones, your own agents included.
 
 Importance says how bad it is to forget a memory. It does not decide relevance. A memory with
 no matching trigger is not shown, even at importance 5.
 
-Limits per event:
+### Approval
 
-- Session start: up to 5 memories, 5 todos and 4 notes.
-- Each prompt: up to 3 memories and notes together, each shown once per session.
-- Subagent start: up to 5 memories for that role.
-- Memories with importance 5 may go over the limit, up to 8 per event.
-- Memories that do not fit end with `+N more: crew memory search "<word>"`.
+A memory that the lead saves (`--source lead`) waits for your approval. No agent sees it until you
+approve it.
 
-If more memories match than a limit allows, the higher score (trigger strength × importance) wins.
-Ties go to more matching triggers, then a repo memory over a global one, then the most recent.
+- Approve it in the dashboard Project tab, or run `crew memory approve <id>`.
+- Reject it with `crew memory retire <id>` (or Reject in the dashboard). Undo with
+  `crew memory restore <id>`; it goes back to waiting.
+- `crew memory list --pending` lists the waiting ones. A plain `crew memory list` shows them too,
+  marked `[pending]`.
+
+A memory you ask the lead to keep, or one you add from the CLI (`--source user` is the default), is
+active at once. Memories that already exist stay approved after the upgrade. Notes that an older
+plugin still writes move to memories on the next open; those the lead wrote wait for approval.
+
+The lead may not change the rule, reason or triggers of an approved memory. It proposes a new one
+instead. It can still change importance, keywords and category. The same holds for a waiting memory, so the
+text you read is the text you approve. If it changed meanwhile, the dashboard refuses and shows the
+new text.
+
+This is a working rule the lead is told to follow. It is not a security barrier: the lead could run
+`approve` itself.
+
+### Limits per event
+
+- Session start: every approved `always` memory, up to 12 per repo (global plus that repo) and
+  2400 characters in all. One that does not fit is refused when you add or approve it. Also up to 5 todos and 4 notes.
+- Each prompt: up to 6 matching memories (8 when importance is 5), each shown once per session.
+  Notes fill the rest, up to 3 entries in all. A prompt under 12 characters gets memories only.
+- Subagent start: up to 5 memories for that role (8 when importance is 5), plus every approved
+  `always` memory (up to 12).
+- Memories that do not fit end with `+N more: M3, M5`. Read them with `crew memory show <id...>`.
+  `crew memory search <query> --all` lists every match.
+
+If more memories match than a limit allows, the order decides which ones show:
+
+- Prompt: most distinct prompt words matched first, then score, then a repo memory over a global
+  one, then the newest. A path match counts as two words.
+- Session start and subagent start: best score (trigger weight × importance), then more matching
+  triggers, then a repo memory over a global one, then the newest.
 
 The code does not detect memories that contradict each other: both can be shown. The lead is told
 to follow the repo one over the global one, then the most recent. Use `supersede <old> <new>` to
-retire an old memory of the same scope.
+retire an old memory of the same scope. The new one must be approved first.
 
 The CLI refuses a memory without `--why`, `--kind` or a trigger. It refuses an identical active rule
 in the same scope even with `--force`, and a similar active memory unless you pass `--force`. It also
@@ -564,8 +598,8 @@ refuses a secret. The usefulness of a memory is for the agent to judge. At most 
 ### Notes
 
 - Context: at session start the most important notes are injected into the lead's context,
-  after the memories and todos. On each prompt, up to 3 memories and notes that match the
-  prompt are added once per session. About every 15 prompts the lead gets a short reminder to
+  after the memories and todos. On each prompt, the memories and notes that match the
+  prompt are added once per session (limits above). About every 15 prompts the lead gets a short reminder to
   record or clean up. All of it goes to the model only; you see nothing.
 - Around compaction: when the context reaches 150k tokens (read from the transcript), the lead gets one silent reminder to save unfinished work to todos, corrections to memories and durable facts to notes, then again every further 150k. After a compaction, session start adds a one-line reminder to save facts from the summary and resets the counter. Tune with `notes: { compact_threshold_tokens, compact_step_tokens }` in `config.json` or `.agents-crew.json` (integers, 10000 or more).
 - Scope: `repo` (the repo root, found by `.git`) or `global` (every repo).
@@ -579,7 +613,7 @@ refuses a secret. The usefulness of a memory is for the agent to judge. At most 
 - Same text twice only refreshes the note (keywords merge, the higher importance stays). Notes can expire (`--expires 7d`).
 - Cap: 40 per repo and 40 global. Over the cap, the lowest score goes first (importance, kind, recency, use); lead notes go before yours. Notes with effective importance 5 are never dropped.
 - Stored in the stats database (`crew.db`): todos in table `todo`, memories in `memory`,
-  notes in `note`. The dashboard Project tab shows todos and active memories; the Data tab shows the
+  notes in `note`. The dashboard Project tab shows todos, approved memories and memories waiting for approval; the Data tab shows the
   raw tables (read-only). Needs Node 22.13+.
 - Older versions kept todos and memories as note kinds. On first use the database moves those
   rows into their own tables, in one step. If rows move, a backup is written next to the
@@ -607,8 +641,10 @@ pnpm crew:memory add "check the hook timeout" --why "a slow hook blocks every se
 pnpm crew:memory supersede 4 7          # memory 4 is retired in favour of 7
 pnpm crew:memory retire 5               # stop using memory 5, keep it stored
 pnpm crew:memory restore 5              # use it again
+pnpm crew:memory approve 9              # a memory the lead saved; it is used from now on
+pnpm crew:memory show 9                 # full rule, why, triggers and state
 pnpm crew:memory search deploy staging  # best matches first
-pnpm crew:memory list                   # --all, --retired, --json
+pnpm crew:memory list                   # --all, --retired, --pending, --json
 
 # Notes
 pnpm crew:notes add --kind command --keywords pnpm,tests --category test --importance 4 "pnpm test:fast skips the slow lifecycle suite"

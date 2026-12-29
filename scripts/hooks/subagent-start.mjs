@@ -3,7 +3,8 @@
 // For crew roles only, tells the subagent which optional companion tools
 // (CodeGraph, Caveman) are present and how to use them. Detection only:
 // it never installs or initialises anything.
-// Also adds the memories with a trigger for that role (scripts/lib/memories.mjs; AGENTS_CREW_NOTES=off).
+// Also adds the memories with a trigger for that role and the `always` ones (scripts/lib/memories.mjs;
+// AGENTS_CREW_NOTES=off).
 // Optional: the crew works without it.
 // Set AGENTS_CREW_MODE=off to disable.
 

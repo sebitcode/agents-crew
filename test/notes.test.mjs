@@ -296,7 +296,7 @@ test("notes: session-start injects notes and the instruction line", { skip }, as
   assert.match(ctx, /^- N1 \[decision\/general ★4\] tests need Node 22$/m);
   assert.match(ctx, /^- N2 \[command\/general ★4 global\] answer in Spanish$/m);
   assert.doesNotMatch(ctx, /only in the other repo/);
-  assert.match(ctx, /^Stores \(manage yourself, silently; don't ask or mention them unless asked; no secrets or chatter\):$/m);
+  assert.match(ctx, /^Stores \(manage silently; mention only if asked or for approval; no secrets or chatter\):$/m);
   assert.match(ctx, /node "[^"\n]*crew-todo\.mjs" add --source lead "<text>"/);
   assert.match(ctx, /node "[^"\n]*crew-memory\.mjs" add --source lead "<when X, do\/avoid Y>" --why "<reason>"/);
   assert.match(ctx, /node "[^"\n]*crew-notes\.mjs" add --source lead --kind decision\|command\|fact/);
@@ -336,7 +336,7 @@ test("notes: session-start with no db stays quiet and exits 0", { skip }, async 
   assert.doesNotMatch(r.json?.hookSpecificOutput?.additionalContext ?? "", /Context notes/);
 });
 
-test("notes: migration v3 -> v6 creates the note table, idempotent", { skip }, async () => {
+test("notes: migration v3 -> v7 creates the note table, idempotent", { skip }, async () => {
   const dir = tmp("notes-mig-");
   const file = join(dir, "v3.db");
   const { DatabaseSync } = await import("node:sqlite");
@@ -359,7 +359,7 @@ test("notes: migration v3 -> v6 creates the note table, idempotent", { skip }, a
   raw.close();
   const d = await crewDb.openDb(file);
   open.push(d);
-  assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 6);
+  assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 7);
   const cols = d.prepare("PRAGMA table_info(note)").all().map((c) => c.name);
   for (const c of ["id", "scope", "repo", "kind", "text", "source", "created", "updated", "last_used", "hits", "expires", "keywords", "importance", "category"]) {
     assert.ok(cols.includes(c), `column ${c}`);
@@ -373,14 +373,14 @@ test("notes: migration v3 -> v6 creates the note table, idempotent", { skip }, a
   d.close();
   const again = await crewDb.openDb(file);
   open.push(again);
-  assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 6);
+  assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 7);
   assert.equal(notes.listNotes(again, { all: true }).length, 1);
   assert.ok(crewDb.DATA_TABLES.includes("note"));
 });
 
 // ---- schema v5, keywords, importance, categories, search ----
 
-test("notes: migration v4 -> v6 adds columns and backfills keywords", { skip }, async () => {
+test("notes: migration v4 -> v7 adds columns and backfills keywords", { skip }, async () => {
   const dir = tmp("notes-mig5-");
   const file = join(dir, "v4.db");
   const { DatabaseSync } = await import("node:sqlite");
@@ -410,7 +410,7 @@ test("notes: migration v4 -> v6 adds columns and backfills keywords", { skip }, 
   raw.close();
   const d = await crewDb.openDb(file);
   open.push(d);
-  assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 6);
+  assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 7);
   const rows = d.prepare("SELECT id, keywords, importance, category, kind FROM note ORDER BY id").all();
   assert.equal(rows[0].category, "general");
   assert.equal(Number(rows[0].importance), 3);
@@ -424,14 +424,14 @@ test("notes: migration v4 -> v6 adds columns and backfills keywords", { skip }, 
   d.close();
   const again = await crewDb.openDb(file); // idempotent
   open.push(again);
-  assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 6);
+  assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 7);
   assert.equal(again.prepare("SELECT keywords FROM note WHERE id=1").get().keywords, rows[0].keywords);
   // A DB forced back to v4 with the columns already present migrates without error.
   again.exec("PRAGMA user_version=4");
   again.close();
   const third = await crewDb.openDb(file);
   open.push(third);
-  assert.equal(Number(third.prepare("PRAGMA user_version").get().user_version), 6);
+  assert.equal(Number(third.prepare("PRAGMA user_version").get().user_version), 7);
 });
 
 test("notes: keywords, importance and category are validated", { skip }, async () => {

@@ -585,6 +585,8 @@ export function statusSummary({ version, roles, mode, t, ui, config, notes, back
   if (mode === "off") enable.push("unset AGENTS_CREW_MODE (crew protocol)");
   if (backups?.state === "off") enable.push("unset AGENTS_CREW_BACKUP / backup.enabled (session backups)");
   if (repo.length) lines.push(`Repo:    ${repo.join("  ")}`);
+  const waiting = notes?.memories?.pending ?? 0;
+  if (waiting > 0) lines.push(`Approve: ${waiting} ${waiting === 1 ? "memory" : "memories"} to approve (dashboard Project tab, or \`crew memory list --pending\`)`);
   // Shown whenever an override file is in use: a cloned repo's .agents-crew.json can raise cost.
   if (config?.sources?.length) {
     lines.push(`Config:  ${config.sources.join(", ")} (${config.count} overrides)`);

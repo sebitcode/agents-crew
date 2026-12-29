@@ -17,12 +17,14 @@ export const SCOPES = ["repo", "global"];
 export const SOURCES = ["lead", "user"];
 export const MAX_TEXT = 300;
 export const CAP = 40; // per repo and for global
-export const DEFAULT_CONTEXT_CHARS = 2400; // about 600 tokens, for memories, todos and notes together
+export const DEFAULT_CONTEXT_CHARS = 2400; // about 600 tokens of notes; memories and todos have their own limits
+export const TODO_TEXT = 120; // chars of each todo shown at session start
 export const DEFAULT_CONTEXT_NOTES = 4;
 export const DEFAULT_CATEGORY = "general";
 export const DEFAULT_IMPORTANCE = 3;
 export const MAX_KEYWORDS = 8;
 export const NUDGE_EVERY = 15; // prompts
+export const SHORT_PROMPT = 12; // chars: a shorter prompt gets matching memories only
 
 // Kind weight for the keep score, and the order notes are injected in (index = priority).
 const KIND_WEIGHT = { preference: 8, complaint: 8, gotcha: 6, convention: 5, decision: 4, todo: 4, command: 3, fact: 2 };
@@ -133,6 +135,14 @@ const SHORT_STOP = new Set("de of to in on at is it be as by or an if do so we m
 
 // The stemmed words a topic (or a search) needs: every word but stop words and single letters.
 export const topicWords = (text) => splitWords(text).filter((w) => w.length > 1 && !STOP.has(w) && !SHORT_STOP.has(w)).map(stem);
+
+// Names that plain word splitting destroys (c++, c#, f#, .net): each counts as one word in memory
+// triggers. A text keeps its plain words too, so a "net" trigger still matches ".net".
+// ".net" stands alone or follows asp, vb or ado; in "example.net" it is a domain, not .NET.
+const SYMBOL_WORD = /(?<![a-z0-9_])[a-z](?:\+\+|#)(?![+#])|(?:(?<![a-z0-9_.-])|(?<=(?<![a-z0-9_.-])(?:asp|vb|ado)))\.net(?![a-z0-9_])/g;
+// The words a memory topic (or search) needs; and every word a prompt or memory offers to match them.
+export const triggerWords = (text) => [...(plain(text).match(SYMBOL_WORD) ?? []), ...topicWords(plain(text).replace(SYMBOL_WORD, " "))];
+export const textWords = (text) => new Set([...splitWords(text).map(stem), ...(plain(text).match(SYMBOL_WORD) ?? [])]);
 
 // Words too common to identify a subject, English and Spanish (accent-free).
 const GENERIC = new Set(
@@ -560,6 +570,14 @@ export function readNoteState(session) {
   }
 }
 
+// Notes left out of the session context after all (size limit): a prompt may still inject them.
+export function forgetInjected(session, ids) {
+  if (!session || !ids.length) return;
+  const st = readNoteState(session);
+  st.injected = st.injected.filter((id) => !ids.includes(id));
+  writeNoteState(session, st);
+}
+
 // After /clear or compaction the injected text may be gone from context: allow it again.
 export function resetInjected(session) {
   if (!session || !existsSync(join(stateDir(), stateName(session) + ".json"))) return;
@@ -702,13 +720,16 @@ export const NUDGE_TEXT =
 // relevant notes not yet injected to fill up to 3 entries in total, and a
 // maintenance nudge at most once every NUDGE_EVERY prompts when crew dispatches happened or
 // NUDGE_EVERY prompts passed without a note change. Returns the text for additionalContext.
+// A prompt under SHORT_PROMPT chars gets the memories only and does not count as a prompt.
 export async function promptNotes({ cwd, session, prompt } = {}) {
   try {
     if (!sqliteVersionOk()) return "";
     const file = join(logDir(), "crew.db");
     if (!existsSync(file)) return "";
+    const short = String(prompt ?? "").trim().length < SHORT_PROMPT;
     const st = readNoteState(session);
-    st.prompts++;
+    if (!short) st.prompts++;
+    let changed = !short;
     const { openDb } = await import("./crew-db.mjs");
     const db = await openDb(file);
     const parts = [];
@@ -721,33 +742,36 @@ export async function promptNotes({ cwd, session, prompt } = {}) {
         const ids = matched.shown.map((m) => m.id);
         parts.push(...mem.formatMemories(matched));
         st.memories.push(...ids);
+        changed = true;
         soft(() => mem.touchMemories(db, ids));
       }
-      const found = searchNotes(db, { repo, query: prompt, limit: 8 })
-        .filter((n) => !st.injected.includes(n.id))
-        .slice(0, Math.max(0, 3 - matched.shown.length));
-      if (found.length) {
-        parts.push("Relevant notes:", ...found.map((n) => `- N${n.id} [${n.category} ★${n.effective_importance}] ${n.text}`));
-        st.injected.push(...found.map((n) => n.id));
-        soft(() => touchNotes(db, found.map((n) => n.id)));
-      }
-      const sig = db
-        .prepare(
-          `SELECT MAX(updated) AS m, COUNT(*) AS c FROM (${["note", "todo", "memory"]
-            .map((t) => `SELECT updated FROM ${t} WHERE scope='global' OR (scope='repo' AND repo IS ?1)`)
-            .join(" UNION ALL ")})`,
-        )
-        .get(repo);
-      const signature = `${sig.m ?? ""}|${sig.c}`;
-      if (signature !== st.changeSeen) {
-        st.changeSeen = signature;
-        st.changeAt = st.prompts;
-        st.mark = nowIso();
-      }
-      if ((st.nudgeAt == null || st.prompts - st.nudgeAt >= NUDGE_EVERY) && (st.prompts - st.changeAt >= NUDGE_EVERY || dispatchesSince(session, st.mark) > 0)) {
-        parts.push(NUDGE_TEXT);
-        st.nudgeAt = st.prompts;
-        st.mark = nowIso();
+      if (!short) {
+        const found = searchNotes(db, { repo, query: prompt, limit: 8 })
+          .filter((n) => !st.injected.includes(n.id))
+          .slice(0, Math.max(0, 3 - matched.shown.length));
+        if (found.length) {
+          parts.push("Relevant notes:", ...found.map((n) => `- N${n.id} [${n.category} ★${n.effective_importance}] ${n.text}`));
+          st.injected.push(...found.map((n) => n.id));
+          soft(() => touchNotes(db, found.map((n) => n.id)));
+        }
+        const sig = db
+          .prepare(
+            `SELECT MAX(updated) AS m, COUNT(*) AS c FROM (${["note", "todo", "memory"]
+              .map((t) => `SELECT updated FROM ${t} WHERE scope='global' OR (scope='repo' AND repo IS ?1)`)
+              .join(" UNION ALL ")})`,
+          )
+          .get(repo);
+        const signature = `${sig.m ?? ""}|${sig.c}`;
+        if (signature !== st.changeSeen) {
+          st.changeSeen = signature;
+          st.changeAt = st.prompts;
+          st.mark = nowIso();
+        }
+        if ((st.nudgeAt == null || st.prompts - st.nudgeAt >= NUDGE_EVERY) && (st.prompts - st.changeAt >= NUDGE_EVERY || dispatchesSince(session, st.mark) > 0)) {
+          parts.push(NUDGE_TEXT);
+          st.nudgeAt = st.prompts;
+          st.mark = nowIso();
+        }
       }
     } finally {
       try {
@@ -756,7 +780,7 @@ export async function promptNotes({ cwd, session, prompt } = {}) {
         // Ignore.
       }
     }
-    writeNoteState(session, st);
+    if (changed) writeNoteState(session, st);
     return parts.join("\n");
   } catch {
     return "";
@@ -779,8 +803,9 @@ export function sqliteVersionOk() {
 
 // For session start. Fail-soft: never throws. Does not create the DB: with no DB file there is
 // nothing to show. Returns { state: "on", count, shown, lines, categories, todos: { count, lines },
-// memories: { count, lines } } or { state: "unsupported" } or null. Memories and todos come first in the
-// maxChars budget and are never cut by it; notes use what is left.
+// memories: { count, lines, pending } } or { state: "unsupported" } or null. Each has its own budget, so
+// none takes another's room: memories ALWAYS_CAP and ALWAYS_CHARS, todos SESSION_TODOS lines of TODO_TEXT
+// chars, notes maxChars.
 export async function sessionNotes(cwd, maxChars = DEFAULT_CONTEXT_CHARS, session) {
   try {
     if (!sqliteVersionOk()) return { state: "unsupported" };
@@ -788,7 +813,7 @@ export async function sessionNotes(cwd, maxChars = DEFAULT_CONTEXT_CHARS, sessio
     try {
       if (!statSync(file).isFile()) return null;
     } catch {
-      return { state: "on", count: 0, shown: 0, lines: [], todos: { count: 0, lines: [] }, memories: { count: 0, lines: [] } };
+      return { state: "on", count: 0, shown: 0, lines: [], todos: { count: 0, lines: [] }, memories: { count: 0, lines: [], pending: 0 } };
     }
     const { openDb } = await import("./crew-db.mjs");
     const db = await openDb(file);
@@ -802,16 +827,15 @@ export async function sessionNotes(cwd, maxChars = DEFAULT_CONTEXT_CHARS, sessio
       soft(() => mem.pruneMemories(db));
       const matched = mem.matchMemories(db, { repo, event: "session" });
       const memoryIds = matched.shown.map((m) => m.id);
-      const memories = { count: mem.countMemories(db, repo), lines: mem.formatMemories(matched) };
+      const memories = { count: mem.countMemories(db, repo), lines: mem.formatMemories(matched), pending: mem.countPending(db, repo) };
       soft(() => mem.touchMemories(db, memoryIds));
       const pending = td.pendingTodos(db, repo);
       const first = pending.slice(0, td.SESSION_TODOS);
-      const todos = {
-        count: pending.length,
-        lines: first.length ? [`TODO (${first.length} of ${pending.length} pending):`, ...first.map((r) => td.todoLine(r))] : [],
-      };
-      const used = [...memories.lines, ...todos.lines].join("\n").length;
-      const c = contextNotes(db, repo, Math.max(0, maxChars - used), { touch: false });
+      const long = first.some((r) => r.text.length > TODO_TEXT);
+      const short = (r) => (r.text.length > TODO_TEXT ? { ...r, text: `${r.text.slice(0, TODO_TEXT - 3).trimEnd()}...` } : r);
+      const header = `TODO (${first.length} of ${pending.length} pending${long ? "; full text: crew todo list" : ""}):`;
+      const todos = { count: pending.length, lines: first.length ? [header, ...first.map((r) => td.todoLine(short(r)))] : [] };
+      const c = contextNotes(db, repo, maxChars, { touch: false });
       soft(() => touchNotes(db, c.ids));
       if (session && (c.ids.length || memoryIds.length)) {
         const st = readNoteState(session);
@@ -820,7 +844,7 @@ export async function sessionNotes(cwd, maxChars = DEFAULT_CONTEXT_CHARS, sessio
         writeNoteState(session, st);
       }
       const categories = listCategories(db, repo).slice(0, 10).map((x) => `${x.category}(${x.count})`);
-      return { state: "on", count: c.count, shown: c.shown, lines: c.lines, categories, todos, memories };
+      return { state: "on", count: c.count, shown: c.shown, lines: c.lines, ids: c.ids, categories, todos, memories };
     } finally {
       try {
         db.close();

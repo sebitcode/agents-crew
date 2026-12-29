@@ -7,16 +7,19 @@
 //   node scripts/crew-memory.mjs rm <id...>
 //   node scripts/crew-memory.mjs retire <id...>
 //   node scripts/crew-memory.mjs restore <id...>
-//   node scripts/crew-memory.mjs search <query...> [--json]
-//   node scripts/crew-memory.mjs list [--all] [--retired] [--json]
+//   node scripts/crew-memory.mjs approve <id...>
+//   node scripts/crew-memory.mjs show <id...>
+//   node scripts/crew-memory.mjs search <query...> [--all] [--json]
+//   node scripts/crew-memory.mjs list [--all] [--retired] [--pending] [--json]
 //
 // DB: <log dir>/crew.db (AGENTS_CREW_LOG_DIR moves it). Needs Node 22.13+.
 
 import { resolve } from "node:path";
+import { agentCatalog } from "./hooks/lib.mjs";
 import { SCOPES, SOURCES, parseId, repoRoot } from "./lib/notes.mjs";
 import {
-  MEMORY_CAP, MEMORY_KINDS, addMemory, listMemories, memoryLine, pruneMemories, removeMemoryResult,
-  restoreMemory, retireMemory, searchMemories, supersede, triggerLabel, updateMemory,
+  ALWAYS_CAP, ALWAYS_CHARS, MEMORY_CAP, MEMORY_KINDS, addMemory, approveMemory, getMemory, listMemories, memoryLine, pruneMemories,
+  removeMemoryResult, restoreMemory, retireMemory, searchMemories, supersede, triggerLabel, updateMemory,
 } from "./lib/memories.mjs";
 import { openDb } from "./lib/crew-db.mjs";
 
@@ -31,14 +34,16 @@ Commands:
   rm <id...>            remove
   retire <id...>        stop injecting, keep the row (no replacement)
   restore <id...>       bring back a retired memory (not one replaced by another)
+  approve <id...>       the user's approval of a pending memory, printed back (retire rejects it)
+  show <id...>          full rule, why, triggers and state
   search <query...>     active memories matching words of the query, best first
   list                  active memories (default command)
 
 Triggers (add, edit):
-  --always              injected at every session start
+  --always              injected at every session start and into every subagent
   --topic a,b           words or phrases in the prompt (accents and case ignored)
   --path glob,glob      file paths in the prompt: *, **, ?; a glob without / matches the file name
-  --role a,b            subagent roles, e.g. crew-ui
+  --role a,b            subagent roles (plugin or user-defined agents), e.g. crew-ui
 
 Options:
   --why <reason>        why the rule exists (1-200 chars)
@@ -48,15 +53,18 @@ Options:
   --force               add: even when a similar memory exists
   --keywords a,b,c      1-8 search keywords; default: taken from the rule
   --category <slug>     shared with notes and todos
-  --source lead|user    who writes it (default user)
-  --all                 list: every repo, not only this one
+  --source lead|user    who writes it (default user); lead: add waits for the user's approval, edit
+                        cannot change the rule, why or triggers of a memory
+  --all                 list: every repo, not only this one; search: every result, not the first 10
   --retired             list: superseded memories only
+  --pending             list: memories waiting for approval only
   --json                list, search: print JSON
   --cwd <dir>           act as if run in <dir> (default: current directory)
   -h, --help            this help
   --                    end of flags; the rest is the rule
 
-At most ${MEMORY_CAP} active memories per scope (global, and each repo); nothing is dropped to make room.
+At most ${MEMORY_CAP} active memories per scope (global, and each repo), and ${ALWAYS_CAP} approved --always ones
+with ${ALWAYS_CHARS} characters of rule text visible in a repo (global + that repo); nothing is dropped to make room.
 
 Environment:
   AGENTS_CREW_LOG_DIR   folder with crew.db (default ~/.agents-crew)
@@ -76,7 +84,7 @@ if ((end < 0 ? argv : argv.slice(0, end)).some((a) => a === "--help" || a === "-
 }
 
 const VALUE_FLAGS = new Set(["--why", "--kind", "--topic", "--path", "--role", "--importance", "--scope", "--source", "--cwd", "--keywords", "--category"]);
-const BOOL_FLAGS = new Set(["--always", "--force", "--all", "--retired", "--json"]);
+const BOOL_FLAGS = new Set(["--always", "--force", "--all", "--retired", "--pending", "--json"]);
 const LIST_FLAGS = new Set(["--topic", "--path", "--role"]); // may be repeated; comma separated
 const opts = {};
 const pos = [];
@@ -104,7 +112,7 @@ for (let i = 0; i < argv.length; i++) {
 }
 
 const cmd = pos.shift() ?? "list";
-if (!["add", "edit", "supersede", "rm", "retire", "restore", "search", "list"].includes(cmd)) fail(`unknown command ${cmd} (see --help)`);
+if (!["add", "edit", "supersede", "rm", "retire", "restore", "approve", "show", "search", "list"].includes(cmd)) fail(`unknown command ${cmd} (see --help)`);
 const text = pos.join(" ");
 const ids = (list) => {
   if (!list.length) fail(`${cmd} needs a memory id`);
@@ -134,11 +142,25 @@ if (cmd === "search" && !text.trim()) fail("search needs a query");
 if (opts.scope && !SCOPES.includes(opts.scope)) fail(`scope must be one of: ${SCOPES.join(", ")}`);
 if (opts.kind && !MEMORY_KINDS.includes(opts.kind)) fail(`kind must be one of: ${MEMORY_KINDS.join(", ")}`);
 if (opts.source && !SOURCES.includes(opts.source)) fail(`source must be one of: ${SOURCES.join(", ")}`);
+if (opts.role) {
+  const known = agentCatalog().roles; // disabled agents are valid
+  for (const value of opts.role.split(",")) {
+    const id = value.trim().toLowerCase().replace(/^agents-crew[:/]/, "");
+    if (id && !known.has(id)) fail(`unknown role "${value.trim()}"; valid: ${[...known].sort().join(", ")}`);
+  }
+}
 
 // "M7 [complaint ★5 repo] rule  (when: topic:deploy)  why: ..."
 const fmt = (r) => {
   const retired = r.superseded_by == null ? "" : r.superseded_by ? `  [replaced by M${r.superseded_by}]` : "  [retired]";
   return `${memoryLine(r).slice(2)}  (when: ${r.triggers.map(triggerLabel).join(", ")})  why: ${r.why}${retired}`;
+};
+
+const state = (r) => {
+  if (r.superseded_by) return `replaced by M${r.superseded_by}`;
+  if (r.superseded_by === 0) return r.pending ? "retired (never approved)" : "retired";
+  if (Date.parse(r.expires ?? "") < Date.now()) return "expired";
+  return r.pending ? "waiting for approval" : "active";
 };
 
 const report = (r) => {
@@ -161,14 +183,14 @@ try {
       rule: text, why: opts.why, kind: opts.kind, triggers: triggers(), importance: opts.importance, scope, repo,
       keywords: opts.keywords, category: opts.category, source: opts.source ?? "user", force: !!opts.force,
     });
-    console.log(`memory M${r.id} added (${scope}, ${opts.kind}/${r.category})`);
+    console.log(`memory M${r.id} added (${scope}, ${opts.kind}/${r.category})${r.pending ? ", waiting for your approval" : ""}`);
     report(r);
   } else if (cmd === "edit") {
     const [id] = ids(pos.slice(0, 1));
     const rule = pos.slice(1).join(" ");
     const r = updateMemory(db, id, {
       rule: rule || undefined, why: opts.why, kind: opts.kind, triggers: triggers(), importance: opts.importance,
-      keywords: opts.keywords, category: opts.category, repo,
+      keywords: opts.keywords, category: opts.category, source: opts.source, repo,
     });
     if (!r.ok) fail(`memory M${id} not found`);
     console.log(`memory M${id} edited`);
@@ -190,29 +212,47 @@ try {
       if (r.orphaned.length) console.log(`${r.orphaned.map((n) => `M${n}`).join(", ")} stay retired (their replacement was removed)`);
     }
     if (missing) process.exitCode = 1;
-  } else if (cmd === "retire" || cmd === "restore") {
+  } else if (cmd === "retire" || cmd === "restore" || cmd === "approve") {
     for (const id of ids(pos)) {
       try {
+        let wait = "";
         if (cmd === "retire") retireMemory(db, id);
-        else restoreMemory(db, id);
-        console.log(`memory M${id} ${cmd}d`);
+        else if (cmd === "approve") {
+          const r = approveMemory(db, id);
+          wait = `\n  rule: ${r.rule}\n  why: ${r.why}\n  when: ${r.triggers.map(triggerLabel).join(", ")}`;
+        } else if (restoreMemory(db, id).pending) wait = ", waiting for your approval";
+        console.log(`memory M${id} ${cmd}d${wait}`);
       } catch (e) {
         if (e?.code !== "NOT_FOUND" && e?.code !== "CONFLICT") throw e;
         console.error(`crew-memory: ${e.message}`);
         process.exitCode = 1;
       }
     }
+  } else if (cmd === "show") {
+    for (const id of ids(pos)) {
+      const r = getMemory(db, id);
+      if (!r) {
+        console.error(`crew-memory: memory M${id} not found`);
+        process.exitCode = 1;
+        continue;
+      }
+      console.log(`${memoryLine(r).slice(2)}\n  why: ${r.why}\n  when: ${r.triggers.map(triggerLabel).join(", ")}\n  state: ${state(r)}${r.scope === "repo" ? `\n  repo: ${r.repo}` : ""}`);
+    }
   } else if (cmd === "search") {
-    const rows = searchMemories(db, { repo, query: text, limit: 10 });
+    const found = searchMemories(db, { repo, query: text, limit: Infinity });
+    const rows = opts.all ? found : found.slice(0, 10);
     if (opts.json) console.log(JSON.stringify(rows, null, 2));
     else if (!rows.length) console.log("no matching memories");
     else for (const r of rows) console.log(fmt(r));
+    // stderr with --json, so stdout stays one JSON value.
+    if (found.length > rows.length) (opts.json ? console.error : console.log)(`${found.length - rows.length} more, use --all`);
   } else {
-    const rows = listMemories(db, { repo, all: !!opts.all, retired: !!opts.retired, scope: opts.scope, kind: opts.kind });
+    const rows = listMemories(db, { repo, all: !!opts.all, retired: !!opts.retired, pending: opts.pending || undefined, scope: opts.scope, kind: opts.kind });
+    const what = [opts.retired && "retired", opts.pending && "pending"].filter(Boolean).join(" ");
     if (opts.json) console.log(JSON.stringify(rows, null, 2));
-    else if (!rows.length) console.log(opts.retired ? "no retired memories" : "no memories");
+    else if (!rows.length) console.log(`no ${what ? what + " " : ""}memories`);
     else {
-      console.log(`Memories (${rows.length}${opts.retired ? " retired" : ""})${opts.all ? "" : ` for ${repo} + global`}`);
+      console.log(`Memories (${rows.length}${what ? " " + what : ""})${opts.all ? "" : ` for ${repo} + global`}`);
       for (const r of rows) console.log(`${fmt(r)}${opts.all && r.scope === "repo" ? `  ${r.repo}` : ""}`);
     }
   }

@@ -65,6 +65,7 @@ Specialist starts cold. Every brief has:
 - **Scope**: files it may touch, and must not touch.
 - **Done when**: checkable condition (test passes, file:line table, diff).
 - **Return**: output format wanted. Keep short.
+- **Memories**: copy the topic/path memories that apply to this subtask; subagents receive only `always` and role ones.
 
 ## 5. Choosing model and effort
 
@@ -123,12 +124,12 @@ End with: what changed, dispatch table with `Result` column (role, model, effort
 
 ## 9. Notes, todos and memories
 
-Three stores in the crew DB. The session start block gives the CLI line for each.
+Three crew DB stores; the session start block gives each CLI line.
 - **todo** (`crew-todo.mjs`): pending or half-finished work. `add`, `start`, `block`, `done <id>`, `list`. Mark it done when finished.
-- **memory** (`crew-memory.mjs`): a rule that prevents a mistake or records how the user works. Kinds: `preference`, `complaint`, `convention`, `gotcha`. A memory needs `--why`, `--kind` and at least one trigger. Save only if ALL hold: it changes a future action; it is useful for this project, or for the user's own way of working everywhere; it will be needed again; it is not already in AGENTS.md, code or another memory. The source is a user correction or instruction, or a verified costly mistake. In doubt, do not save. Max 2 new per task, usually 0. Use `--scope global` only when the user asked for it everywhere or it is clearly their way of working.
+- **memory** (`crew-memory.mjs`): a rule against a mistake, or how the user works. Kinds: `preference`, `complaint`, `convention`, `gotcha`; needs `--why`, `--kind` and a trigger. Save only if ALL hold: changes a future action; useful for this project or how the user works everywhere; needed again; not in AGENTS.md, code or a memory. Source: user correction or instruction, or verified costly mistake. In doubt, do not save. Max 2 new per task, usually 0. `--scope global` only if asked or clearly their habit. Save with `--source lead` (user approves it); never run `approve`. `--source user` only if asked to remember that thing.
 - **note** (`crew-notes.mjs`): decision, command or fact. Always set `--keywords`, `--category` (reuse a listed one) and `--importance` (5 critical, 3 useful, 1 minor). Max 3 note changes per task.
-- Memory triggers decide when a memory is shown: `--always` (session start), `--topic a,b` (words in the prompt; list synonyms and both languages), `--path glob` (files named in the prompt), `--role crew-ui` (that subagent starts). Importance does not decide relevance: a memory with no matching trigger is not shown, even at importance 5.
-- Conflicts: a repo memory beats a global one, then the newest wins. Use `supersede <old> <new>` to retire the old one. Never keep two that contradict.
-- `rm` what is fixed, stale or contradicted. Edit a changed fact, never keep both. Never store secrets, chatter, personal data or off-project topics, or what code or git already shows.
-- Manage all three silently: do not ask the user or mention them unless asked.
+- Memory triggers decide when a memory is shown: `--always` (session start, subagents; max 12 and 2400 chars), `--topic a,b` (prompt words; synonyms, both languages), `--path glob` (files named), `--role crew-ui` (that subagent starts). No matching trigger, not shown, even at importance 5.
+- A repo memory beats a global one, then newest. Approved rule corrected again: raise its importance; new text: add one, `--why` naming the old id, and ask the user to approve it and retire the old. Your own pending one: retire it, add anew.
+- `rm` what is fixed, stale or contradicted. Edit a changed todo or note, never keep both. Never store secrets, chatter, personal or off-project data, or what code or git shows.
+- Manage all three silently: mention them only if asked or to get that approval.
 

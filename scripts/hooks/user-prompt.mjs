@@ -28,8 +28,9 @@ const nag = crewOn && !optedOut && !tooShort && !prompt.startsWith("/");
 
 // Context notes (silent, additionalContext only): matching memories, relevant notes and a maintenance nudge.
 // Lazy import, and only when a notes DB exists. AGENTS_CREW_NOTES=off disables it.
+// A short prompt still gets matching memories (promptNotes leaves out the rest).
 let noteText = "";
-if (crewOn && !optedOut && !prompt.startsWith("/") && prompt.length >= 12 && String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {
+if (crewOn && !optedOut && prompt && !prompt.startsWith("/") && String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {
   try {
     noteText = await (await import("../lib/notes.mjs")).promptNotes({ cwd: input.cwd ?? process.cwd(), session: input.session_id, prompt });
   } catch {}

@@ -129,13 +129,13 @@ function addMoved(db, repo, scope, kind) {
   const triggers = derivedTopics(words).map((value) => ({ type: "topic", value }));
   if (kind === "preference" || kind === "complaint" || !triggers.length) triggers.unshift({ type: "always" });
   try {
-    const { id } = addMemory(db, {
+    const { id, pending } = addMemory(db, {
       ...common, rule: text, why: "Added with crew-notes", kind, triggers, importance: opts.importance, expires: opts.expires, force: true,
     });
-    console.log(`memory M${id} added (${scope}, ${kind})`);
+    console.log(`memory M${id} added (${scope}, ${kind})${pending ? ", waiting for your approval" : ""}`);
   } catch (e) {
     if (e?.code !== "DUPLICATE") throw e;
-    console.log(`memory M${e.id} already stored`);
+    console.log(`memory M${e.id} already stored${e.pending ? ", waiting for your approval" : ""}`);
   }
   console.log('hint: use crew-memory.mjs add "<rule>" --why "<reason>" (crew memory add)');
 }

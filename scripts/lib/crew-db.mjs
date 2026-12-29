@@ -7,8 +7,10 @@ import { basename, dirname, join } from "node:path";
 import { logDir, logPath } from "../hooks/lib.mjs";
 import { baselineUsd, costUsd } from "./pricing.mjs";
 import { MOVED_KINDS, derivedTopics, extractKeywords } from "./notes.mjs";
+import { adoptPending } from "./memories.mjs";
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
+const MOVE_VERSION = 6; // the step that moves rows out of `note`; only DBs below it need the backup
 const HEAD_BYTES = 256;
 
 const MIGRATIONS = [
@@ -109,6 +111,12 @@ const MIGRATIONS = [
     `);
     moveNoteKinds(db);
   },
+  // v7: memories saved by the lead wait for the user's approval (pending=1); existing rows stay
+  // approved. Idempotent.
+  (db) => {
+    const have = new Set(db.prepare("PRAGMA table_info(memory)").all().map((c) => c.name));
+    if (!have.has("pending")) db.exec("ALTER TABLE memory ADD COLUMN pending INTEGER NOT NULL DEFAULT 0");
+  },
 ];
 
 const MOVED_SQL = `kind IN (${MOVED_KINDS.map(() => "?").join(",")})`;
@@ -116,7 +124,9 @@ const MOVED_SQL = `kind IN (${MOVED_KINDS.map(() => "?").join(",")})`;
 // Moves todo/preference/complaint/convention/gotcha notes to their tables. A source row is deleted only
 // after its insert; odd legacy values are coerced, never dropped. The caller holds the transaction.
 // merge (the sweep): a row whose text equals an unfinished todo or an active memory of the same
-// scope+repo only raises that row's priority/importance (and fills a missing due date).
+// scope+repo only raises that row's priority/importance (and fills a missing due date), and a memory the
+// lead wrote with an older plugin is stored pending. A note of the user's equal to a pending memory
+// approves it (see adoptPending). The first move (merge off) stays approved.
 function moveNoteKinds(db, { merge = false } = {}) {
   const rows = db.prepare(`SELECT * FROM note WHERE ${MOVED_SQL} ORDER BY id`).all(...MOVED_KINDS);
   if (!rows.length) return;
@@ -126,9 +136,10 @@ function moveNoteKinds(db, { merge = false } = {}) {
   const memory = db.prepare(
     "INSERT INTO memory(scope,repo,kind,rule,why,triggers,importance,keywords,category,source,created,updated,last_used,hits,expires) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
   );
+  const wait = merge ? db.prepare("UPDATE memory SET pending=1 WHERE id=?") : null; // the column is v7
   const del = db.prepare("DELETE FROM note WHERE id=?");
   const sameTodo = db.prepare("SELECT id FROM todo WHERE scope=? AND repo IS ? AND text=? AND status<>'done' ORDER BY id LIMIT 1");
-  const sameMemory = db.prepare("SELECT id, expires FROM memory WHERE scope=? AND repo IS ? AND rule=? AND superseded_by IS NULL ORDER BY id");
+  const sameMemory = db.prepare(`SELECT id, expires${merge ? ", pending" : ""} FROM memory WHERE scope=? AND repo IS ? AND rule=? AND superseded_by IS NULL ORDER BY id`);
   const raiseTodo = db.prepare("UPDATE todo SET priority=MAX(priority,?), due=COALESCE(due,?) WHERE id=?");
   const raiseMemory = db.prepare("UPDATE memory SET importance=MAX(importance,?) WHERE id=?");
   const now = Date.now();
@@ -147,16 +158,18 @@ function moveNoteKinds(db, { merge = false } = {}) {
     if (twin) {
       if (r.kind === "todo") raiseTodo.run(importance, r.expires || null, twin.id);
       else raiseMemory.run(importance, twin.id);
+      if (r.kind !== "todo" && r.source !== "lead" && twin.pending) adoptPending(db, Number(twin.id));
     } else if (r.kind === "todo") {
       todo.run(r.scope, r.repo, text, importance, r.expires || null, words.join(","), category, r.source, r.created, r.updated);
     } else {
       const triggers = derivedTopics(words).map((value) => ({ type: "topic", value }));
       // With no usable keyword the memory would never be injected: `always` is the fallback.
       if (r.kind === "preference" || r.kind === "complaint" || !triggers.length) triggers.unshift({ type: "always" });
-      memory.run(
+      const added = memory.run(
         r.scope, r.repo, r.kind, text, `Migrated from note #${r.id}`, JSON.stringify(triggers), importance, words.join(","), category,
         r.source, r.created, r.updated, r.last_used, r.hits ?? 0, r.expires,
       );
+      if (r.source === "lead") wait?.run(added.lastInsertRowid);
     }
     del.run(r.id);
   }
@@ -224,7 +237,7 @@ function backupBeforeV6(db, file) {
       }
     }
     // Migrated meanwhile: whoever did it made a backup first, and this copy may not be v5.
-    if (Number(db.prepare("PRAGMA user_version").get().user_version) >= SCHEMA_VERSION || freshBackup(file)) return;
+    if (Number(db.prepare("PRAGMA user_version").get().user_version) >= MOVE_VERSION || freshBackup(file)) return;
     try {
       linkSync(tmp, dest); // fails, instead of overwriting, when dest exists
     } catch (e) {
@@ -322,7 +335,7 @@ export async function openDb(file = join(logDir(), "crew.db"), opts = {}) {
     const userVersion = () => Number(db.prepare("PRAGMA user_version").get().user_version);
     if (userVersion() < SCHEMA_VERSION) {
       try {
-        backupBeforeV6(db, file);
+        if (userVersion() < MOVE_VERSION) backupBeforeV6(db, file);
       } catch (e) {
         db.close();
         throw e;

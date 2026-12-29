@@ -15,20 +15,27 @@ and this project uses [Semantic Versioning](https://semver.org/).
   finished ones are deleted after 30 days. Up to 5 are shown at session start.
 - Memories: rules that prevent mistakes and record how you work, in their own table
   (`memory`). `scripts/crew-memory.mjs` (add, edit, supersede, retire, restore,
-  rm, search, list),
+  approve, rm, show, search, list),
   `/agents-crew:crew-memory`, `crew memory`, and the `crew:memory` pnpm script.
   Kinds: `preference`, `complaint`, `convention`, `gotcha`. A memory needs `--why`, `--kind`
   and a trigger. Triggers: `--always`, `--topic`, `--path`, `--role`. A memory is shown only
   when a trigger matches; importance does not decide relevance.
-- Limits per event: session start 5 memories, 5 todos and 4 notes; each prompt 3 memories and
-  notes together; subagent start 5 memories. Importance 5 memories may exceed the limit, up to 8.
+- Approval: a memory saved by the lead (`--source lead`) waits for the user's approval. Approve it in
+  the dashboard Project tab or with `crew memory approve <id>`; `crew memory list --pending` lists
+  them. Until then no agent sees it. Reject with `retire`, undo with `restore`. Memories the user
+  asks for, or adds from the CLI, are active at once. Memories that already exist stay approved.
+- Limits per event: session start every approved `always` memory (12 per repo at most; a 13th is
+  refused), 5 todos and 4 notes; each prompt up to 6 memories (8 with importance 5) and notes up to
+  3 entries in all; subagent start up to 5 role memories (8 with importance 5) plus every `always`
+  memory. A prompt under 12 characters still matches memories.
 - `crew db reset --include-notes` also clears todos and memories.
-- Database schema v6. Old todo and memory note kinds move to their new tables on first use,
+- Database schema v7 (`pending` column on `memory`). Old todo and memory note kinds move to their new tables on first use,
   in one transaction. If rows move, a backup is written as `crew.db.v5.bak` next to `crew.db`.
 
 - Dashboard: Project tab with todos by urgency and the rules agents follow, grouped by when they
   apply. Mark a todo done, change its status, or remove a rule, each with undo. Removing a rule
-  retires it; it is not deleted.
+  retires it; it is not deleted. Memories waiting for approval have their own group, with Approve
+  and Reject buttons.
 
 ### Changed
 - Note kinds are now fixed to `decision`, `command` and `fact` (default `fact`).
