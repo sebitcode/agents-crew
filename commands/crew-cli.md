@@ -14,10 +14,10 @@ If `crew` is not found on PATH, run the launcher the hooks wrote instead, with t
 - macOS and Linux: `~/.agents-crew/bin/crew`
 - Windows: `~/.agents-crew/bin/crew.cmd`
 
-If the launcher does not exist either, say the SessionStart hook has not written it yet. Tell the user to start a new chat, or to run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" $ARGUMENTS`.
+If the launcher does not exist either (the SessionStart hook writes it, and OpenCode has no hooks), run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" $ARGUMENTS` with the same arguments.
 
 Show the command output to the user as is. Add no extra commentary.
 
-Do not add `--yes` to `db reset` unless the user asked for it in their message. Ask first.
+Do not add `--yes` to `db reset` unless the user asked for it in their message. Ask first. `db reset --include-notes` works only in the user's own terminal.
 
-If the path still contains the literal text `${CLAUDE_PLUGIN_ROOT}`, the host does not expand it. Then say the crew CLI fallback is only available in Claude Code, where the plugin hooks run.
+If the path above still starts with `$`, this host did not expand it. Tell the user to run `node <plugin folder>/scripts/crew.mjs` in a terminal: the CLI works there on every host.

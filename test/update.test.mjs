@@ -225,6 +225,21 @@ describe("crew update: updating", () => {
     }
   });
 
+  test("OpenCode only: a plugin still behind says to run the installer again", async () => {
+    const box = sandbox({}, { remote: "0.5.0" });
+    writeFileSync(join(box.plugin, "scripts", "install-opencode.mjs"), "");
+    mkdirSync(join(base, "log"), { recursive: true });
+    writeFileSync(join(base, "log", "opencode-installs.json"), JSON.stringify({ targets: [{ dest: join(box.root, "oc") }] }));
+    try {
+      const r = await box.update({ yes: true });
+      assert.equal(r.code, 1, r.text);
+      assert.match(row(r.text, "agents-crew"), /needs action .*still 0\.4\.0, latest is 0\.5\.0: run the installer again/);
+      assert.match(row(r.text, "agents-crew"), win ? /irm https:\S+\/install\.ps1 \| iex/ : /curl -fsSL https:\S+\/install\.sh \| bash/);
+    } finally {
+      writeFileSync(join(base, "log", "opencode-installs.json"), JSON.stringify({ targets: [] }));
+    }
+  });
+
   test("one failure does not stop the rest", async () => {
     const box = sandbox(ALL, { modes: "claudefail,cgfail,codexplugin", remote: "0.5.0" });
     const r = await box.update({ yes: true });

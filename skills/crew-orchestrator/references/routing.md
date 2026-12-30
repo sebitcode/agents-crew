@@ -38,6 +38,8 @@ The role list injected at session start is authoritative: it includes user-defin
 |`crew-debugger`|deep|high|frontier / xhigh|Root cause unknown after one pass|
 |`crew-reviewer`|balanced|high|deep / high|Diff > 300 lines or touches core logic|
 |`crew-security`|deep|high|frontier / high|Auth, crypto, payments, multi-tenant data|
+|`crew-hacker`|deep|high|frontier / high|Auth, crypto, payments, multi-tenant data|
+|`crew-hacker`|balanced|medium|–|Retest of a stored finding|
 |`crew-docs`|fast|low|balanced / medium|Public API docs, migration guides|
 
 **Small** work (1–2 files, obvious change): may drop one effort level below default. Never drop tier of `crew-security` or `crew-debugger`. Write reason in dispatch table `Why` column.
@@ -58,6 +60,8 @@ The role list injected at session start is authoritative: it includes user-defin
 |"It crashes / wrong output / flaky, cause unknown"|debugger · deep · high|
 |"Review this diff"|reviewer · balanced · high|
 |"Is this safe?"|security · deep · high|
+|"Attack it / pentest / try to break it"|hacker · deep · high|
+|"Retest this finding"|hacker · balanced · medium|
 |"Design a new screen / redesign / show me UI ideas"|designer · deep · high|
 |"Tweak the variant I picked / hand it over to build"|designer · balanced · medium|
 |"Build or fix UI: component, layout, styling, accessibility"|ui · balanced · medium|

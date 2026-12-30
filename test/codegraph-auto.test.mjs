@@ -192,3 +192,24 @@ describe("codegraphAuto", () => {
     assert.equal(createdByHook(r), false);
   });
 });
+
+test("a failed background run is recorded and reported by the next start", async () => {
+  const { execFileSync, spawnSync } = await import("node:child_process");
+  const { childArgs } = await import("../scripts/lib/codegraph-auto.mjs");
+  const r = join(tmp, "auto-failed");
+  mkdirSync(r, { recursive: true });
+  execFileSync("git", ["init", "-q", r]);
+  const t = { codegraph: true, codegraphIndex: false };
+  const run = () => codegraphAuto({ t, cwd: r, bin: process.execPath, starter: () => {} });
+  const child = (code) => {
+    const args = childArgs({ cmd: process.execPath, argv: ["-e", `process.exit(${code})`], opts: {}, root: r, action: "init" });
+    assert.equal(spawnSync(process.execPath, args, { env: process.env }).status, 0);
+  };
+  assert.equal(run().failed, undefined);
+  child(0);
+  assert.equal(run().failed, undefined);
+  child(3);
+  const next = run();
+  assert.equal(next.failed, 3);
+  assert.equal(next.indexing, false); // not "indexing requested" after a failure
+});

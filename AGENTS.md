@@ -21,7 +21,9 @@ agents-crew/
 ├── skills/<skill-id>/SKILL.md      # all platforms
 ├── agents/<agent-id>.md            # Claude Code; OpenCode via installer
 ├── commands/<command-id>.md        # Claude Code; OpenCode via installer
-├── hooks/hooks.json                # Claude Code, Codex
+├── hooks/hooks.json                # Claude Code: hooks and the panel module
+├── hooks/codex-hooks.json          # Codex: the same hooks, no module
+├── hooks/register.tsx              # Claude Code panel (mod); types/ holds its state contract
 ├── .mcp.json                       # Claude Code, Codex
 ├── servers/                        # code for local MCP servers
 ├── package.json                    # pnpm scripts: validate, opencode:install
@@ -146,7 +148,9 @@ Rules:
 
 ## Hooks (Claude Code, Codex)
 
-Path: `hooks/hooks.json`. Both platforms read the same file and format.
+Path: `hooks/hooks.json` (Claude Code) and `hooks/codex-hooks.json` (Codex). Both platforms
+read the same format. The `hooks` key must be equal in both files; `pnpm validate` checks it.
+Codex refuses a whole hooks file with an unknown key, so `modules` is only in the first one.
 Hook logic lives in Node scripts under `scripts/hooks/`.
 
 ```json
@@ -216,6 +220,18 @@ Use only events that exist on every selected platform:
   required for the plugin to work.
 - OpenCode does not read `hooks.json`. Document hook behaviour as optional.
 
+## Panel (Claude Code only)
+
+Path: `hooks/register.tsx`, named by `modules` in `hooks/hooks.json`. State contract: `types/index.d.ts`.
+
+- Needs Claude Code 2.1.287 or newer. Nothing may depend on the panel: it only shows data that the
+  `crew` CLI and the dashboard also give.
+- Approving, accepting and running happen only when the user presses a button. Never add a command
+  or tool that lets the model do it.
+- The repo is untrusted: never follow its links. A prompt never holds stored text, only an id.
+- Show the whole text and its effect before an approval, and send the `rev` that was shown.
+- When `Info` changes, change the `shape` of its atom. Test with `pnpm test:panel` (needs `claude`).
+
 ## MCP servers (Claude Code, Codex)
 
 Path: `.mcp.json`. Both platforms read the same file.
@@ -265,7 +281,7 @@ The `name` is `agents-crew` in every manifest and marketplace entry.
 - Components are referenced explicitly:
   - `"skills": "./skills/"` when `skills/` exists.
   - `"mcpServers": "./.mcp.json"` when `.mcp.json` exists.
-  - `hooks/hooks.json` is found at its default path.
+  - `"hooks": "./hooks/codex-hooks.json"`, which replaces the default `hooks/hooks.json`.
 - `.agents/plugins/marketplace.json` lists this repo as a `local` source with
   `"path": "./"`, plus `policy` and `category`.
 
@@ -277,6 +293,13 @@ OpenCode has no manifest for file-based components. The installer copies
 
 - When you add a frontmatter key that OpenCode does not accept, add it to the
   `DROP` table in the installer.
+- OpenCode does not expand `${CLAUDE_PLUGIN_ROOT}`. In commands (not in skills or
+  agents) the installer replaces it with the absolute path of the folder it runs
+  from. Keep the placeholder inside double quotes.
+- When that folder is deleted later (under the system temp folder, in a plugin
+  cache, or itself such a copy), the installer first copies the plugin to
+  `<dest>/agents-crew/` and points the commands there. Add a new top-level folder
+  that the scripts need to `COPIED`.
 - Do not add dependencies to the installer. It must run with plain `node`.
 - Run it with `pnpm opencode:install` / `pnpm opencode:uninstall`.
 
@@ -317,6 +340,8 @@ OpenCode has no manifest for file-based components. The installer copies
    names in manifest descriptions exist. `pnpm validate` checks this.
 7. `pnpm validate` exits with 0 errors. Fix warnings unless you have a reason
    to keep them.
+8. An escaped fault gets a check that would have caught it. Before a release, audit the
+   whole plugin, not only the diff.
 
 ## Checks
 

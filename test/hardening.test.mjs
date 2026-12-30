@@ -319,6 +319,8 @@ test("a refused log folder stops every command that writes; nothing is written a
     ["rules", "add", "x"],
     ["ideas", "save", "--file", file],
     ["ideas", "status", "1", "liked"],
+    ["findings", "save", "--file", file],
+    ["findings", "status", "1", "fixed"],
     ["db", "vacuum"],
     ["db", "reindex"],
     ["db", "reset", "--yes"],

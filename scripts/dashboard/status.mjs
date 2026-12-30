@@ -2,10 +2,12 @@
 // Prints one line: the dashboard URL if it runs, else why not and how to fix it.
 // Read-only: never starts a server and writes nothing.
 //
-//   node scripts/dashboard/status.mjs
+//   node scripts/dashboard/status.mjs [--help]
 
 import { readFileSync } from "node:fs";
-import { BUSY_TTL_MS, configuredPort, dashboardEnabled, portBusyPath, serverRunning } from "./lifecycle.mjs";
+import { BUSY_TTL_MS, configuredPort, dashboardEnabled, portBusyPath, serverRunning, startErrors, stderrPath } from "./lifecycle.mjs";
+
+const USAGE = "Usage: crew dashboard\nPrints the dashboard URL if it runs, else why not and how to fix it. Start or stop it: crew server.";
 
 function line() {
   const en = dashboardEnabled();
@@ -23,11 +25,12 @@ function line() {
   } catch {
     // No busy marker.
   }
+  if (startErrors()) return `Dashboard: not running; the last start wrote errors to ${stderrPath()}`;
   return "Dashboard: not started. It starts with the next chat (SessionStart hook; Claude Code, hooks trusted). From a clone: pnpm crew:ui.";
 }
 
 try {
-  console.log(line());
+  console.log(process.argv.slice(2).some((a) => a === "--help" || a === "-h") ? USAGE : line());
 } catch {
   console.log("Dashboard: status unknown.");
 }

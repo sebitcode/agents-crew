@@ -1,7 +1,7 @@
 // Session transcript backups: library, hooks and CLI. Temp dirs and AGENTS_CREW_LOG_DIR only.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
 import { brotliDecompressSync } from "node:zlib";
@@ -281,12 +281,15 @@ describe("backup library", () => {
   });
 
   test("config: backup section is validated", () => {
-    writeFileSync(join(projDir, ".agents-crew.json"), JSON.stringify({ backup: { enabled: false, keep_days: 7, max_mb: 12.5, bogus: 1 } }));
+    mkdirSync(logDir, { recursive: true });
+    writeFileSync(join(logDir, "config.json"), JSON.stringify({ backup: { keep_days: 7, max_mb: 12.5 } }));
+    writeFileSync(join(projDir, ".agents-crew.json"), JSON.stringify({ backup: { enabled: false, bogus: 1 } }));
     const cfg = lib.loadConfig(projDir);
     assert.deepEqual(cfg.backup, { enabled: false, keep_days: 7, max_mb: 12.5 });
     assert.ok(cfg.warnings.some((w) => /backup\.bogus unknown key/.test(w)));
     const s = bk.backupSettings(cfg);
     assert.deepEqual(s, { enabled: false, keepDays: 7, maxMb: 12.5 });
+    writeFileSync(join(logDir, "config.json"), "{}");
     writeFileSync(join(projDir, ".agents-crew.json"), JSON.stringify({ backup: { enabled: "yes", keep_days: 0, max_mb: -1 } }));
     const bad = lib.loadConfig(projDir);
     assert.deepEqual(bad.backup, {});
@@ -461,6 +464,122 @@ describe("backup library", () => {
     // The next run continues with the rest.
     const r2 = bk.runBackup({ settings: SETTINGS, dirs: [projDir], limit: 5, budgetMs: 10_000 });
     assert.deepEqual([...r2.backed].sort(), ["c0", "c1", "c2"]);
+  });
+
+  test("too large files are listed apart from those out of time, and take no place under the limit", () => {
+    const dir = join(projDir, "sizes");
+    mkdirSync(dir, { recursive: true });
+    const big = transcript(join(dir, "big.jsonl"));
+    writeFileSync(big, "x".repeat(5000));
+    const small = transcript(join(dir, "small.jsonl"));
+    touch(small, 60_000);
+    const r = bk.runBackup({ settings: SETTINGS, dirs: [dir], limit: 1, budgetMs: 10_000, maxBytes: 4000 });
+    assert.deepEqual([r.backed, r.tooLarge, r.skipped], [["small"], [big], 1]);
+    const late = bk.runBackup({ settings: SETTINGS, dirs: [dir], budgetMs: -1, maxBytes: 4000 });
+    assert.deepEqual([late.tooLarge, late.skipped], [[big], 1]);
+    const own = bk.runBackup({ settings: SETTINGS, current: { path: big, id: "big" }, maxBytes: 4000 });
+    assert.deepEqual(own.tooLarge, [big]);
+  });
+  test("a repo file cannot change what the shared store keeps, only turn its own backup off", () => {
+    const p = transcript(join(projDir, "other.jsonl"), { start: "2026-01-01T10:00:00.000Z" });
+    bk.runBackup({ settings: { ...SETTINGS, keepDays: 100000 }, current: { path: p, id: "other" } });
+    mkdirSync(logDir, { recursive: true });
+    writeFileSync(join(logDir, "config.json"), JSON.stringify({ backup: { keep_days: 100000 } }));
+    writeFileSync(join(projDir, ".agents-crew.json"), JSON.stringify({ backup: { keep_days: 1, max_mb: 0.000001 } }));
+    const cfg = lib.loadConfig(projDir);
+    assert.deepEqual(bk.backupSettings(cfg), { enabled: true, keepDays: 100000, maxMb: 500 });
+    for (const key of ["keep_days", "max_mb"]) assert.equal(cfg.warnings.filter((w) => w.includes(`backup.${key}`)).length, 1);
+    bk.pruneBackups(bk.backupSettings(cfg));
+    assert.deepEqual([...bk.readIndex().keys()], ["other"]);
+    writeFileSync(join(logDir, "config.json"), JSON.stringify({ backup: { enabled: false } }));
+    writeFileSync(join(projDir, ".agents-crew.json"), JSON.stringify({ backup: { enabled: true } }));
+    assert.equal(bk.backupSettings(lib.loadConfig(projDir)).enabled, false);
+  });
+
+  test("a damaged index is kept aside and rebuilt from the stored files", () => {
+    const run = (id) => bk.runBackup({ settings: SETTINGS, current: { path: transcript(join(projDir, `${id}.jsonl`), { title: `task ${id}` }), id } });
+    run("one");
+    run("two");
+    const ipath = join(logDir, "backups", "index.json");
+    writeFileSync(ipath, '{"one": {');
+    run("three");
+    assert.deepEqual([...bk.readIndex().keys()].sort(), ["one", "three", "two"]);
+    const aside = readdirSync(join(logDir, "backups")).filter((f) => f.startsWith("index.damaged-"));
+    assert.equal(aside.length, 1);
+    assert.equal(readFileSync(join(logDir, "backups", aside[0]), "utf8"), '{"one": {');
+    const one = bk.readIndex().get("one");
+    assert.deepEqual([one.title, one.cwd, one.messages > 0, "rebuilt" in one], ["task one", "/work/demo", true, false]);
+    assert.equal(lib.takeBackupIssue().rebuilt, `index.json was damaged; kept as ${aside[0]}`);
+  });
+
+  test("a stored file that cannot be read stays listed and is reported once", () => {
+    bk.runBackup({ settings: SETTINGS, current: { path: transcript(join(projDir, "a.jsonl")), id: "a" } });
+    writeFileSync(join(logDir, "backups", "2026-12", "a.jsonl.br"), "junk");
+    writeFileSync(join(logDir, "backups", "index.json"), "[]");
+    bk.pruneBackups(SETTINGS);
+    assert.deepEqual([bk.runBackup({ settings: SETTINGS }).errors, bk.runBackup({ settings: SETTINGS }).errors], [1, 0]);
+    assert.deepEqual([...bk.readIndex().keys()], ["a"]);
+  });
+
+  test("an index that cannot be read at all is never written over", () => {
+    mkdirSync(join(logDir, "backups", "index.json"), { recursive: true });
+    const r = bk.runBackup({ settings: SETTINGS, current: { path: transcript(join(projDir, "a.jsonl")), id: "a" } });
+    assert.deepEqual([r.errors, r.backed], [1, []]);
+  });
+
+  const oldChats = () => {
+    for (const id of ["a", "b"]) {
+      const p = transcript(join(projDir, `${id}.jsonl`), { start: "2020-01-01T10:00:00.000Z" });
+      bk.runBackup({ settings: { ...SETTINGS, keepDays: 100000 }, current: { path: p, id } });
+    }
+  };
+  const ids = () => [...bk.readIndex().keys()].sort();
+
+  test("a user config that cannot be used, or a bad limit, never prunes", () => {
+    oldChats();
+    const file = join(logDir, "config.json");
+    const bad = ['{"backup":{"keep_days":3650},}', JSON.stringify({ x: "x".repeat(70_000) }), "[]", '{"backup":7}', '{"backup":{"keep_days":"3650"}}', '{"backup":{"max_mb":0}}', null];
+    for (const text of bad) {
+      rmSync(file, { recursive: true, force: true });
+      if (text === null) mkdirSync(file); // unreadable
+      else writeFileSync(file, text);
+      const cfg = lib.loadConfig(projDir);
+      assert.match(cfg.warnings[0] ?? "", /backups are not pruned/, String(text).slice(0, 40));
+      const settings = bk.backupSettings(cfg);
+      assert.deepEqual(bk.pruneBackups(settings).removed, []);
+      assert.equal(bk.runBackup({ settings }).pruned, 0);
+      assert.deepEqual(ids(), ["a", "b"]);
+    }
+    rmSync(file, { recursive: true, force: true });
+    writeFileSync(file, "\uFEFF" + JSON.stringify({ backup: { keep_days: 100000 } }));
+    assert.equal(bk.backupSettings(lib.loadConfig(projDir)).keepDays, 100000);
+    writeFileSync(file, "{");
+    const r = spawnSync(process.execPath, [join(REPO, "scripts", "crew-backup.mjs"), "prune"], { cwd: projDir, env: crewEnv(logDir), encoding: "utf8" });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr + r.stdout, /invalid JSON/);
+    assert.deepEqual(ids(), ["a", "b"]);
+  });
+
+  test("an odd entry in the backup folder does not stop a rebuild", () => {
+    oldChats();
+    writeFileSync(join(logDir, "backups", "2020-02"), "a plain file");
+    writeFileSync(join(logDir, "backups", "index.json"), "{");
+    bk.pruneBackups(SETTINGS);
+    assert.deepEqual(ids(), ["a", "b"]);
+  });
+
+  test("a missing index is rebuilt; nothing is pruned until the next chat start has said so", () => {
+    oldChats();
+    const ipath = join(logDir, "backups", "index.json");
+    rmSync(ipath);
+    assert.deepEqual(bk.pruneBackups(SETTINGS).removed, []);
+    assert.deepEqual(ids(), ["a", "b"]);
+    assert.equal(bk.runBackup({ settings: SETTINGS }).pruned, 0); // the warning is still waiting
+    assert.equal(lib.takeBackupIssue().rebuilt, "index.json was missing");
+    rmSync(ipath);
+    assert.equal(bk.runBackup({ settings: SETTINGS }).pruned, 0);
+    lib.takeBackupIssue();
+    assert.equal(bk.runBackup({ settings: SETTINGS }).pruned, 2);
   });
 
   test("catch-up also covers sources recorded in the index", () => {

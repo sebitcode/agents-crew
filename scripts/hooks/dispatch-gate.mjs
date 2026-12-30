@@ -75,7 +75,7 @@ function spend(sessionId, pricing) {
 
 // { messages: [...], over: bool } when a budget is set and a threshold is reached, else null.
 function budgetStatus(input) {
-  const { budget, pricing } = loadConfig(input.cwd);
+  const { budget, userPricing: pricing } = loadConfig(input.cwd);
   if (budget.session_usd === undefined && budget.daily_usd === undefined) return null;
   const warnAt = budget.warn_at ?? 0.8;
   const used = spend(input.session_id, pricing);

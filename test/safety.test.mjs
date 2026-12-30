@@ -16,10 +16,10 @@ delete process.env.GIT_CONFIG_COUNT;
 
 const { runInit } = await import(repoUrl("scripts/lib/repo-init.mjs"));
 const cg = await import(repoUrl("scripts/lib/codegraph-auto.mjs"));
-const { gitSafeEnv, echoFilter, safePath, safePathEnv, guardedRoot, gitConfigProblem, codegraphDir } = await import(repoUrl("scripts/lib/safety.mjs"));
-const { findOnPath, programPath, toolkit, toolkitLines } = await import(repoUrl("scripts/hooks/lib.mjs"));
+const { gitSafeEnv, echoFilter, safePath, safePathEnv, guardedRoot, gitConfigProblem, codegraphDir, blocksProblem, mainRepo, repoTop } = await import(repoUrl("scripts/lib/safety.mjs"));
+const { findOnPath, gitRoot, loadConfig, programPath, toolkit, toolkitLines } = await import(repoUrl("scripts/hooks/lib.mjs"));
 const { binPlan } = await import(repoUrl("scripts/lib/claude-plugin.mjs"));
-const { editFile } = await import(repoUrl("scripts/lib/config-edit.mjs"));
+const { editFile, targetFile } = await import(repoUrl("scripts/lib/config-edit.mjs"));
 const { ensureLauncher } = await import(repoUrl("scripts/lib/launcher.mjs"));
 
 const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@b", "-c", "core.autocrlf=false", ...args], { cwd, stdio: "pipe" });
@@ -218,17 +218,123 @@ describe("links that lead out of the repo", () => {
     for (const t of targets) assert.ok(!existsSync(t), t);
   });
 
-  test("AGENTS.md may link to a file in the repo, not outside it or into .git", { skip: !canLink }, async () => {
-    for (const [target, ok] of [["CLAUDE.md", true], [join("..", "secret"), false], [join(".git", "config"), false]]) {
+  test("a linked AGENTS.md is refused; CLAUDE.md and GEMINI.md may link beside them only", { skip: !canLink }, async () => {
+    const cases = [
+      ["CLAUDE.md", "AGENTS.md", true],
+      ["GEMINI.md", "AGENTS.md", true],
+      ["AGENTS.md", "CLAUDE.md", false],
+      ["CLAUDE.md", join("sub", "file.md"), false],
+      ["CLAUDE.md", join("..", "secret"), false],
+      ["GEMINI.md", join(".git", "config"), false],
+    ];
+    for (const [link, target, ok] of cases) {
       const box = sandbox();
-      writeFileSync(join(box.repo, "CLAUDE.md"), "mine\n");
+      mkdirSync(join(box.repo, "sub"));
+      writeFileSync(join(box.repo, "sub", "file.md"), "s\n");
+      writeFileSync(join(box.repo, link === "AGENTS.md" ? "CLAUDE.md" : "AGENTS.md"), "mine\n");
       writeFileSync(join(box.root, "secret"), "s\n");
-      symlinkSync(target, join(box.repo, "AGENTS.md"), "file");
-      const before = readFileSync(join(box.repo, target), "utf8");
+      symlinkSync(target, join(box.repo, link), "file");
       const r = await box.init({ only: ["blocks"] });
-      assert.equal(r.code, ok ? 0 : 1, `${target}: ${r.text}`);
-      assert.equal(readFileSync(join(box.repo, target), "utf8") === before, !ok, target);
+      assert.equal(r.code, ok ? 0 : 1, `${link} -> ${target}: ${r.text}`);
+      if (!ok) assert.match(r.text, new RegExp(`${link.replace(".", "\\.")} is a link`));
     }
+  });
+
+  // Resolving such a target waits on the network for seconds; reading the link does not.
+  test("a link to a network host is refused without contacting it", { skip: !canLink }, () => {
+    for (const name of ["AGENTS.md", "CLAUDE.md", "GEMINI.md"]) {
+      const box = sandbox();
+      symlinkSync("\\\\192.0.2.1\\share\\x", join(box.repo, name), "file");
+      const start = Date.now();
+      assert.equal(blocksProblem(box.repo), `${name} is a link`);
+      assert.ok(Date.now() - start < 2000);
+    }
+  });
+
+  test("chat start does not follow a linked .blocks, .codegraph or codegraph.db", () => {
+    const box = sandbox();
+    const out = join(box.root, "out");
+    mkdirSync(out);
+    writeFileSync(join(out, "codegraph.db"), "");
+    linkDir(out, join(box.repo, ".blocks"));
+    linkDir(out, join(box.repo, ".codegraph"));
+    let t = toolkit(box.repo);
+    assert.deepEqual([t.blocksRepo, t.codegraphIndex], [false, false]);
+    if (!canLink) return;
+    rmSync(join(box.repo, ".codegraph"), { recursive: true });
+    mkdirSync(join(box.repo, ".codegraph"));
+    symlinkSync(join(out, "codegraph.db"), join(box.repo, ".codegraph", "codegraph.db"), "file");
+    t = toolkit(box.repo);
+    assert.equal(t.codegraphIndex, false);
+  });
+});
+
+describe("chat start and links to a network host", () => {
+  const far = "\\\\192.0.2.1\\share\\x";
+
+  test("a linked .agents-crew.json is ignored with a warning, and not written through", { skip: !canLink }, () => {
+    const box = sandbox();
+    symlinkSync(far, join(box.repo, ".agents-crew.json"), "file");
+    const start = Date.now();
+    assert.match(loadConfig(box.repo).warnings.join(), /not a regular file/);
+    assert.throws(() => targetFile({ repo: true, cwd: box.repo }), /not a regular file/);
+    assert.ok(Date.now() - start < 2000);
+  });
+
+  test("a linked .git still marks the repo, but is not followed or indexed", { skip: !canLink }, () => {
+    const box = sandbox();
+    renameSync(join(box.repo, ".git"), join(box.root, "moved-git"));
+    symlinkSync(far, join(box.repo, ".git"), "dir");
+    const sub = join(box.repo, "sub");
+    mkdirSync(sub);
+    const start = Date.now();
+    assert.equal(gitRoot(sub), box.repo);
+    assert.equal(repoTop(sub), box.repo);
+    assert.equal(mainRepo(box.repo), null);
+    const t = { codegraph: true, codegraphIndex: false };
+    assert.equal(cg.codegraphPlan({ t, cwd: sub, env: {}, home: box.root + "-home" }).action, "none");
+    assert.ok(Date.now() - start < 2000);
+  });
+});
+
+describe("other links to a network host", () => {
+  const far = "\\\\192.0.2.1\\share\\x";
+  const quick = (fn) => {
+    const start = Date.now();
+    fn();
+    assert.ok(Date.now() - start < 5000);
+  };
+  const plan = (box) => cg.codegraphPlan({ t: { codegraph: true, codegraphIndex: false }, cwd: box.repo, env: {}, home: box.root + "-home" }).action;
+
+  test("codegraph.json", { skip: !canLink }, () => {
+    const box = sandbox();
+    assert.equal(plan(box), "init");
+    symlinkSync(far, join(box.repo, "codegraph.json"), "file");
+    quick(() => assert.equal(plan(box), "none"));
+    quick(() => gitConfigProblem(box.repo, findOnPath("git"), gitSafeEnv(process.env)));
+  });
+
+  test("the checkout id", { skip: !canLink }, () => {
+    const box = sandbox();
+    symlinkSync(far, join(box.repo, ".git", "agents-crew-id"), "file");
+    quick(() => assert.equal(cg.ensureId(box.repo), null));
+  });
+
+  test("a .git file that names another machine", () => {
+    const box = sandbox();
+    renameSync(join(box.repo, ".git"), join(box.root, "moved-git"));
+    writeFileSync(join(box.repo, ".git"), "gitdir: //192.0.2.1/share/x\n");
+    quick(() => assert.equal(plan(box), "none"));
+  });
+
+  test("a nested .git", { skip: !canLink }, () => {
+    const box = sandbox();
+    const nested = join(box.repo, "vendored");
+    mkdirSync(nested);
+    git(nested, "init", "-q");
+    renameSync(join(nested, ".git"), join(box.root, "nested-git"));
+    symlinkSync(join(box.root, "nested-git"), join(nested, ".git"), "dir");
+    assert.match(gitConfigProblem(box.repo, findOnPath("git"), gitSafeEnv(process.env)), /nested \.git is a link/);
   });
 });
 

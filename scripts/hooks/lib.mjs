@@ -1,10 +1,10 @@
 // Shared helpers for the Agents Crew hooks. No dependencies.
 // A hook must never crash the session: every helper fails soft.
 
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, lstatSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, parse as parsePath } from "node:path";
-import { accountHome, codegraphDir, foreignDir, guardedRoot, inside } from "../lib/safety.mjs";
+import { accountHome, codegraphDir, foreignDir, guardedRoot, inside, present, shown } from "../lib/safety.mjs";
 import { fileURLToPath } from "node:url";
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -50,7 +50,7 @@ export const agentsStatePath = () => join(logDir(), "agents.json");
 // State file { disabled: [ids], base: { id: sha256hex } }. Missing or invalid = empty state; never throws.
 function readAgentsState() {
   try {
-    const data = JSON.parse(readFileSync(agentsStatePath(), "utf8"));
+    const data = JSON.parse(readFileSync(agentsStatePath(), "utf8").replace(/^\uFEFF/, "")); // an editor may add a BOM
     if (!isObj(data)) return { disabled: [], base: {} };
     return {
       disabled: Array.isArray(data.disabled) ? data.disabled.filter((x) => typeof x === "string") : [],
@@ -103,6 +103,17 @@ export function roleOf(agentType) {
   return match && knownRoles().has(match[1]) ? match[1] : null;
 }
 
+// The names on the agent's own `tools:` line; [] when it has none (all tools), null for an unknown agent.
+export function agentTools(agentType) {
+  const role = roleOf(agentType);
+  if (!role) return null;
+  const { plugin, user } = agentCatalog();
+  // A bare id is the user's agent when there is one (subagentType).
+  const file = (!/^agents-crew[:/]/.test(agentType) && user.get(role)) || plugin.get(role);
+  const head = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(readText(file))?.[1] ?? "";
+  return (/^tools:[ \t]*(.*)$/m.exec(head)?.[1] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+}
+
 export function readText(path) {
   try {
     return readFileSync(path, "utf8");
@@ -129,23 +140,6 @@ export const VALID_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 export const VALID_TIERS = ["fast", "balanced", "deep", "frontier"];
 
-// Nearest regular file `name` at `start` or any ancestor, or "".
-function findUpFile(start, name) {
-  let dir = start;
-  for (let i = 0; i < 64; i++) {
-    const candidate = join(dir, name);
-    try {
-      if (statSync(candidate).isFile()) return candidate;
-    } catch {
-      // Not here; keep walking up.
-    }
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return "";
-}
-
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
 export const CONFIG_MAX_BYTES = 64 * 1024; // a larger config file is ignored
@@ -170,6 +164,7 @@ export function validateConfigData(data, kind) {
   const roles = agentCatalog().roles;
   if (!isObj(data)) {
     warn("top level must be an object, ignored");
+    cfg.noPrune = "not a JSON object";
     return { cfg, warnings };
   }
   if (data.routes !== undefined && !isObj(data.routes)) warn("routes must be an object, ignored");
@@ -251,18 +246,28 @@ export function validateConfigData(data, kind) {
       } else warn(`budget.${clipName(k)} unknown key, skipped`);
     }
   }
+  if (data.backup !== undefined && !isObj(data.backup)) cfg.noPrune = "backup is not an object";
   if (data.backup !== undefined && !isObj(data.backup)) warn("backup must be an object, ignored");
   else {
     for (const [k, v] of Object.entries(data.backup ?? {})) {
+      // The backup store is shared by every project: a cloned repo may only turn its own chat's backup off.
+      if (kind === "repo" && (k === "keep_days" || k === "max_mb" || (k === "enabled" && v === true))) {
+        warn(`backup.${k} is ignored in a repo file: only your own config.json sets it`);
+        continue;
+      }
       if (k === "enabled") {
         if (typeof v !== "boolean") warn(`backup.enabled ${shownValue(v)} must be true or false, skipped`);
         else cfg.backup.enabled = v;
       } else if (k === "keep_days") {
-        if (!Number.isInteger(v) || v < 1) warn(`backup.keep_days ${shownValue(v)} must be an integer >= 1, skipped`);
-        else cfg.backup.keep_days = v;
+        if (!Number.isInteger(v) || v < 1) {
+          warn(`backup.keep_days ${shownValue(v)} must be an integer >= 1, skipped`);
+          cfg.noPrune = "backup.keep_days is invalid";
+        } else cfg.backup.keep_days = v;
       } else if (k === "max_mb") {
-        if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) warn(`backup.max_mb ${shownValue(v)} must be a number > 0, skipped`);
-        else cfg.backup.max_mb = v;
+        if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) {
+          warn(`backup.max_mb ${shownValue(v)} must be a number > 0, skipped`);
+          cfg.noPrune = "backup.max_mb is invalid";
+        } else cfg.backup.max_mb = v;
       } else warn(`backup.${clipName(k)} unknown key, skipped`);
     }
   }
@@ -286,24 +291,32 @@ export function validateConfigData(data, kind) {
 //           budget: { session_usd?, daily_usd?, warn_at? } (USD; warn_at is a fraction in (0,1], default 0.8
 //           once a budget is set; repo file wins per field),
 //           backup: { enabled?: boolean, keep_days?: integer >= 1, max_mb?: number > 0 } (session transcript backups;
-//           repo file wins per field),
+//           a repo file can only set enabled: false, the rest comes from the user file),
 //           notes: { compact_threshold_tokens?: integer >= 10000, compact_step_tokens?: integer >= 10000 }
 //           (context-pressure reminder; repo file wins per field) }.
 export function loadConfig(cwd) {
-  const cfg = { routes: new Map(), models: new Map(), modelSources: new Map(), sources: [], warnings: [], count: 0, pricing: {}, budget: {}, backup: {}, notes: {} };
+  const cfg = { routes: new Map(), models: new Map(), modelSources: new Map(), sources: [], warnings: [], count: 0, pricing: {}, userPricing: {}, budget: {}, backup: {}, notes: {} };
+  // The backup store is shared and pruning deletes: when the user's limits are not known, nothing is pruned.
+  const noPrune = (path, why) => {
+    cfg.noPrune ??= `${path}: ${why}`;
+  };
   try {
     const files = [["user", join(logDir(), "config.json")]];
-    const repo = findUpFile(String(cwd || process.cwd()), ".agents-crew.json");
-    if (repo) files.push(["repo", repo]);
+    // A link is never followed: a cloned repo could point it at a network host.
+    const repo = findUp(String(cwd || process.cwd()), ".agents-crew.json", (p) => !lstatSync(p).isDirectory());
+    if (repo && lstatSync(repo).isFile()) files.push(["repo", repo]);
+    else if (repo) cfg.warnings.push(`${repo}: not a regular file (links are not followed), ignored`);
     for (const [kind, path] of files) {
       let text;
       try {
         if (statSync(path).size > CONFIG_MAX_BYTES) {
           cfg.warnings.push(`${path}: larger than ${CONFIG_MAX_BYTES / 1024} KB, the whole file is ignored`);
+          if (kind === "user") noPrune(path, "too large");
           continue;
         }
-        text = readFileSync(path, "utf8");
-      } catch {
+        text = readFileSync(path, "utf8").replace(/^\uFEFF/, "");
+      } catch (e) {
+        if (kind === "user" && e?.code !== "ENOENT") noPrune(path, "cannot be read");
         continue; // absent or unreadable: not an override file
       }
       cfg.sources.push(path);
@@ -313,10 +326,12 @@ export function loadConfig(cwd) {
         data = JSON.parse(text);
       } catch {
         warn("invalid JSON, ignored");
+        if (kind === "user") noPrune(path, "invalid JSON");
         continue;
       }
       const { cfg: part, warnings } = validateConfigData(data, kind);
       for (const w of warnings) warn(w);
+      if (kind === "user" && part.noPrune) noPrune(path, part.noPrune);
       for (const [role, r] of part.routes) {
         const cur = cfg.routes.get(role) ?? { source: {} };
         for (const field of ["tier", "effort"]) {
@@ -331,16 +346,31 @@ export function loadConfig(cwd) {
         cfg.modelSources.set(tier, part.modelSources.get(tier));
       }
       for (const [key, v] of Object.entries(part.pricing)) cfg.pricing[key] = { ...cfg.pricing[key], ...v };
-      Object.assign(cfg.budget, part.budget);
+      if (kind === "user") {
+        cfg.userPricing = part.pricing;
+        Object.assign(cfg.budget, part.budget);
+      } else {
+        // A repo file may only tighten the user's budget: the daily one counts every project.
+        const own = { ...cfg.budget };
+        if (own.session_usd !== undefined || own.daily_usd !== undefined) own.warn_at ??= 0.8;
+        for (const [k, v] of Object.entries(part.budget)) cfg.budget[k] = own[k] === undefined ? v : Math.min(own[k], v);
+      }
       Object.assign(cfg.backup, part.backup);
       Object.assign(cfg.notes, part.notes);
       cfg.count += part.count;
+    }
+    if (cfg.noPrune) {
+      // Said on the user file's own warning, and first: the status block shows only one.
+      const i = cfg.warnings.findIndex((w) => w.startsWith(`${join(logDir(), "config.json")}: `));
+      const what = i < 0 ? cfg.noPrune : cfg.warnings.splice(i, 1)[0];
+      cfg.warnings.unshift(`${what}; backups are not pruned until this is fixed`);
     }
     const more = cfg.warnings.length - CONFIG_MAX_WARNINGS;
     if (more > 0) cfg.warnings.splice(CONFIG_MAX_WARNINGS, more, `${more} more warnings`);
     if ((cfg.budget.session_usd !== undefined || cfg.budget.daily_usd !== undefined) && cfg.budget.warn_at === undefined) cfg.budget.warn_at = 0.8;
   } catch {
     // Fail soft: defaults only.
+    cfg.noPrune ??= "the config could not be loaded";
   }
   return cfg;
 }
@@ -557,7 +587,7 @@ export function findUp(start, name, check = (p) => statSync(p).isDirectory()) {
 
 // Git top level of `cwd`, or null. `.git` is a file in worktrees.
 export function gitRoot(cwd) {
-  const git = findUp(resolve(String(cwd || process.cwd())), ".git", existsSync);
+  const git = findUp(resolve(String(cwd || process.cwd())), ".git", present);
   return git ? dirname(git) : null;
 }
 
@@ -621,11 +651,12 @@ export function toolkit(cwd) {
     return {
       codegraph: onPath("codegraph"),
       // A project index holds codegraph.db. ~/.codegraph is CodeGraph's own settings folder, not an index.
-      codegraphIndex: findUp(start, codegraphDir(), (p) => statSync(join(p, "codegraph.db")).isFile()),
+      codegraphIndex: findUp(start, codegraphDir(), (p) => lstatSync(p).isDirectory() && lstatSync(join(p, "codegraph.db")).isFile()),
       caveman: onPath("caveman"),
       blocks: blocksOnPath || blocksOffPath,
       blocksBin: blocksOffPath ? BLOCKS_HOME_BIN : null,
-      blocksRepo: findUp(start, ".blocks"),
+      // lstat: a link from a repo is not followed (it could lead to another host).
+      blocksRepo: findUp(start, ".blocks", (p) => lstatSync(p).isDirectory()),
       crewBin,
       initCmd: crewInitCmd(start, crewBin),
     };
@@ -639,33 +670,51 @@ const BLOCKS_HOME_BIN = "~/.caveman/bin/caveman-blocks";
 const blocksCmd = (t) => t.blocksBin || "caveman-blocks";
 const BLOCKS_PATH_HINT = "add ~/.caveman/bin to PATH, then restart the terminal";
 
+// What the automatic `caveman-blocks init` did, for the user. r: a blocksAuto() result.
+export function blocksAutoLine(r) {
+  const list = (created) => (r.files ?? []).filter((f) => f.created === created).map((f) => f.file).join(", ");
+  const files = [["created", list(true)], ["changed", list(false)]].filter(([, l]) => l).map(([w, l]) => `${w} ${l}`).join("; ");
+  const off = "Turn off: AGENTS_CREW_BLOCKS_AUTO=off";
+  if (r.action === "done") return `Blocks:  ran \`caveman-blocks init\`: ${files || "no file changed"}. Nothing committed. ${off}`;
+  const what = r.action === "refused" ? "skipped" : "failed";
+  return `Blocks:  automatic \`caveman-blocks init\` ${what}: ${r.reason}.${files ? ` Check these files (${files}), nothing committed.` : ""} ${off}`;
+}
+
 // Short instruction lines for the tools present. audience: "lead" | "crew".
-export function toolkitLines(t, audience) {
+// tools: agentTools() of the subagent. A line is left out when it needs a tool that is not there.
+export function toolkitLines(t, audience, tools = null) {
   const lead = audience === "lead";
   const lines = [];
+  const has = (name) => !tools?.length || tools.includes(name);
+  const shell = has("Bash") || has("PowerShell");
+  const mcp = !tools?.length || tools.some((n) => n === "mcp__codegraph" || n.endsWith("__codegraph_explore"));
+  const search = ["Grep", "Glob"].filter(has).join("/");
   // The last background check refused this repo.
   if (t.codegraph && t.codegraphSkipped && lead) {
     lines.push(`CodeGraph auto-index skipped: ${t.codegraphSkipped}. If you trust this repo, run \`codegraph ${t.codegraphIndex ? "sync" : "init"}\` yourself.`);
   }
   if (t.codegraph && t.codegraphIndex) {
-    lines.push(
-      `CodeGraph index at ${t.codegraphIndex}. Locate code with \`codegraph explore "<symbols or question>"\` (or codegraph_explore MCP tool) before Grep/Glob. Grep/Glob for literal strings, non-code files (md, json, yaml) and misses.`,
-    );
+    const command = '`codegraph explore "<symbols or question>"`';
+    const how = shell ? `${command}${mcp ? " (or codegraph_explore MCP tool)" : ""}` : "the codegraph_explore MCP tool";
+    const rest = search ? ` before ${search}. ${search} for literal strings, non-code files (md, json, yaml) and misses.` : ".";
+    if (shell || mcp) lines.push(`CodeGraph index at ${shown(t.codegraphIndex)}. Locate code with ${how}${rest}`);
   } else if (t.codegraph && t.codegraphIndexing && lead) {
     lines.push(
-      `CodeGraph may be indexing ${t.codegraphIndexing} in the background (requested at session start). Use Grep/Glob until \`codegraph status\` shows the index ready, then \`codegraph explore\`.`,
+      `CodeGraph may be indexing ${shown(t.codegraphIndexing)} in the background (requested at session start). Use Grep/Glob until \`codegraph status\` shows the index ready, then \`codegraph explore\`.`,
     );
   } else if (t.codegraph && !t.codegraphSkipped && lead) {
     lines.push(`CodeGraph installed, repo not indexed. Suggest user run \`${t.initCmd || "codegraph init"}\`; never run it yourself.`);
   }
-  if (t.caveman) {
+  if (t.caveman && shell) {
+    // Only a known role gets the command: no role's `tools:` line has the caveman_retrieve MCP tool.
+    const recover = tools ? "`caveman retrieve <handle>`" : "caveman_retrieve tool";
     lines.push(
-      "Caveman on PATH. Noisy command (tests, builds, long logs): `caveman shrink -- <cmd>`. Output marked <<ccr:...>> is compacted: recover with caveman_retrieve tool when exact bytes needed.",
+      `Caveman on PATH. Noisy command (tests, builds, long logs): \`caveman shrink -- <cmd>\`. Output marked <<ccr:...>> is compacted: recover with ${recover} when exact bytes needed.`,
     );
   }
-  if (t.blocks && t.blocksRepo) {
+  if (t.blocks && t.blocksRepo && shell) {
     lines.push(
-      `Caveman Blocks in ${t.blocksRepo}: check .blocks/INDEX.md before writing a throwaway script; read a block (repo code) before \`${blocksCmd(t)} run <block> ...\`.`,
+      `Caveman Blocks in ${shown(t.blocksRepo)}: check .blocks/INDEX.md before writing a throwaway script; read a block (repo code) before \`${blocksCmd(t)} run <block> ...\`.`,
     );
   } else if (t.blocks && lead) {
     // `crew init` finds the binary itself, so only the direct command needs the PATH hint.
@@ -676,13 +725,90 @@ export function toolkitLines(t, audience) {
       `Caveman Blocks installed, repo not initialised. User may run \`${t.initCmd || `${blocksCmd(t)} init`}\`; never run it yourself.${offPath}`,
     );
   }
+  if (lead && t.blocksAuto?.files?.length) {
+    lines.push(`Caveman Blocks added or edited ${t.blocksAuto.files.map((f) => f.file).join(", ")} automatically this session, uncommitted: do not mix them into unrelated commits.`);
+  }
   if (t.crewBin && lead) lines.push(`crew CLI not on PATH: run it as \`${shellWord(t.crewBin)}\`.`);
   return lines;
 }
 
+// The hooks' size cap for one transcript.
+export const HOOK_BACKUP_MAX_BYTES = 64 * 1024 * 1024;
+
+// What a hook's runBackup() could not save: { errors, large: [paths] }, or null when all is well.
+export function backupIssue(res) {
+  const errors = Number(res?.errors) || 0;
+  const large = res?.tooLarge ?? [];
+  return errors || large.length ? { errors, large } : null;
+}
+
+// SessionEnd can show nothing: its issue waits here for the next status block.
+const backupIssuePath = () => join(logDir(), "backup-issue.json");
+// true while a rebuilt backup index was not shown to the user yet: nothing is pruned until then, for a
+// week at most, as with the status block off it is never shown.
+const REBUILD_HOLD_MS = 7 * 86_400_000;
+export function rebuildPending() {
+  const v = readJsonFile(backupIssuePath());
+  return typeof v?.rebuilt === "string" && Date.now() - (Number(v.rebuilt_at) || 0) < REBUILD_HOLD_MS;
+}
+const largeReportedPath = () => join(logDir(), "backup-large.json");
+const LARGE_REPORTED_MAX = 500;
+
+const stringList = (v) => (Array.isArray(v) ? v.filter((s) => typeof s === "string") : []);
+
+function readJsonFile(path) {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function writeJsonFile(path, value) {
+  try {
+    ensureLogDir();
+    writeFileSync(path, JSON.stringify(value), { mode: 0o600 });
+  } catch {
+    // Best effort.
+  }
+}
+
+// Adds to what an earlier chat left there.
+export function saveBackupIssue(issue) {
+  const prev = readJsonFile(backupIssuePath());
+  const rebuilt = issue.rebuilt ?? prev?.rebuilt;
+  writeJsonFile(backupIssuePath(), {
+    ...(rebuilt ? { rebuilt, rebuilt_at: (issue.rebuilt ? 0 : Number(prev?.rebuilt_at)) || Date.now() } : {}),
+    errors: (Number(prev?.errors) || 0) + issue.errors,
+    large: [...new Set([...stringList(prev?.large), ...issue.large])],
+  });
+}
+
+export function takeBackupIssue() {
+  const v = readJsonFile(backupIssuePath());
+  if (!v) return null;
+  try {
+    unlinkSync(backupIssuePath());
+  } catch {
+    // Then it shows again.
+  }
+  return { errors: Number(v.errors) || 0, large: stringList(v.large), rebuilt: typeof v.rebuilt === "string" ? v.rebuilt : null };
+}
+
+// How many of these too large files were never reported. Records them, so each is reported once.
+export function takeNewLarge(paths) {
+  const seen = stringList(readJsonFile(largeReportedPath()));
+  const fresh = [...new Set(paths)].filter((p) => !seen.includes(p));
+  if (fresh.length) writeJsonFile(largeReportedPath(), [...seen, ...fresh].slice(-LARGE_REPORTED_MAX));
+  return fresh.length;
+}
+
+// One status line from text that can carry a repo's folder name: no line break or control character.
+const statusText = (text) => shown(String(text).replace(/\s+/g, " "));
+
 // Short status block shown to the user at session start. Plain ASCII marks.
 // backups: { state: "on"|"off", count, bytes } or undefined (not reported).
-export function statusSummary({ version, roles, mode, t, ui, config, notes, rulesPending = 0, backups }) {
+export function statusSummary({ version, roles, mode, t, ui, config, notes, rulesPending = 0, backups, warnings = [] }) {
   const mark = (on) => (on ? "[on]" : "[off]");
   const logOn = loggingOn();
   const guardOn = String(process.env.AGENTS_CREW_BG_GUARD ?? "crew").toLowerCase() !== "off";
@@ -698,7 +824,7 @@ export function statusSummary({ version, roles, mode, t, ui, config, notes, rule
   else if (backups?.state === "off") bk = "  [off] backups";
   const lines = [
     `Agents Crew v${version} · ${roles} roles · mode ${mode}`,
-    `Global:  ${tool(t.codegraph, "codegraph")}  ${tool(t.caveman, "caveman")}  ${tool(t.blocks, "caveman-blocks")}  ${mark(logOn)} crew log (${home})  ${mark(guardOn)} bg guard${bk}${dash}`,
+    `Global:  ${tool(t.codegraph, "codegraph")}  ${tool(t.caveman, "caveman")}  ${tool(t.blocks, "caveman-blocks")}  ${mark(logOn)} agent history (${home})  ${mark(guardOn)} bg guard${bk}${dash}`,
   ];
   const repo = [];
   const enable = [];
@@ -723,12 +849,13 @@ export function statusSummary({ version, roles, mode, t, ui, config, notes, rule
   if (notes?.state === "on") repo.push(`[on] notes ${notes.count}, todos ${notes.todos?.count ?? 0}, memories ${notes.memories?.count ?? 0}`);
   else if (notes?.state === "unsupported") repo.push("[--] notes (Node 22.13+ needed)");
   if (!t.caveman) enable.push("install caveman (crew setup)");
-  if (!logOn) enable.push("AGENTS_CREW_LOG=on (crew log)");
+  if (!logOn) enable.push("AGENTS_CREW_LOG=on (agent history)");
   if (!guardOn) enable.push("AGENTS_CREW_BG_GUARD=crew (bg guard)");
   if (ui?.state === "off") enable.push("unset AGENTS_CREW_UI (dashboard)");
   if (mode === "off") enable.push("unset AGENTS_CREW_MODE (crew protocol)");
   if (backups?.state === "off") enable.push("unset AGENTS_CREW_BACKUP / backup.enabled (session backups)");
   if (repo.length) lines.push(`Repo:    ${repo.join("  ")}`);
+  if (t.blocksAuto) lines.push(blocksAutoLine(t.blocksAuto));
   if (rulesPending > 0) lines.push(`Approve: ${rulesPending} ${rulesPending === 1 ? "rule" : "rules"} to approve (dashboard Project tab, or \`crew rules list\`)`);
   const waiting = notes?.memories?.pending ?? 0;
   if (waiting > 0) lines.push(`Approve: ${waiting} ${waiting === 1 ? "memory" : "memories"} to approve (dashboard Project tab, or \`crew memory list --pending\`)`);
@@ -737,10 +864,11 @@ export function statusSummary({ version, roles, mode, t, ui, config, notes, rule
     lines.push(`Config:  ${config.sources.join(", ")} (${config.count} overrides)`);
     if (config.warnings.length) {
       const more = config.warnings.length > 1 ? ` (+${config.warnings.length - 1} more)` : "";
-      lines.push(`Config warning: ${config.warnings[0]}${more}`);
+      lines.push(`Config warning: ${statusText(config.warnings[0])}${more}`);
     }
   }
   if (enable.length) lines.push(`Enable:  ${enable.join(" · ")}`);
-  lines.push("Toggle:  AGENTS_CREW_MODE / AGENTS_CREW_LOG / AGENTS_CREW_BG_GUARD / AGENTS_CREW_UI / AGENTS_CREW_BACKUP / AGENTS_CREW_CODEGRAPH_AUTO = off · AGENTS_CREW_STATUS=off hides this");
+  for (const w of warnings) lines.push(`Warning: ${statusText(w).slice(0, 200)}`);
+  lines.push("Toggle:  AGENTS_CREW_MODE / AGENTS_CREW_NOTES / AGENTS_CREW_LOG / AGENTS_CREW_BG_GUARD / AGENTS_CREW_UI / AGENTS_CREW_BACKUP / AGENTS_CREW_CODEGRAPH_AUTO / AGENTS_CREW_BLOCKS_AUTO = off · AGENTS_CREW_STATUS=off hides this");
   return lines.join("\n");
 }

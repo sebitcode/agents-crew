@@ -2,7 +2,7 @@
 // waits for it. The check runs here so that the session does not wait for it.
 import { spawn } from "node:child_process";
 import { findOnPath } from "../hooks/lib.mjs";
-import { clearRefused, markRefused } from "./codegraph-auto.mjs";
+import { clearRefused, markFailed, markRefused } from "./codegraph-auto.mjs";
 import { gitConfigProblem } from "./safety.mjs";
 
 try {
@@ -11,7 +11,11 @@ try {
   if (problem) markRefused(root, problem, action);
   else {
     clearRefused(root);
-    spawn(cmd, argv, { stdio: "ignore", windowsHide: true, windowsVerbatimArguments: verbatim }).on("error", () => {});
+    spawn(cmd, argv, { stdio: "ignore", windowsHide: true, windowsVerbatimArguments: verbatim })
+      .on("error", () => markFailed(root))
+      .on("exit", (code) => {
+        if (code !== 0) markFailed(root, code);
+      });
   }
 } catch {
   // Skip: nothing runs.

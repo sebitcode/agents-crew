@@ -293,7 +293,7 @@ test("v6 -> v7: rows stay approved, no backup, and the sweep stores lead rows as
   ins.run(repo, "gotcha", "the user wrote this one", "user");
   raw.close();
   const next = await openAt(file);
-  assert.equal(Number(next.prepare("PRAGMA user_version").get().user_version), 9);
+  assert.equal(Number(next.prepare("PRAGMA user_version").get().user_version), 10);
   assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith(".bak")), []);
   assert.equal(mem.getMemory(next, kept).pending, 0);
   const by = Object.fromEntries(mem.listMemories(next, { repo }).map((m) => [m.rule, m.pending]));
@@ -382,7 +382,13 @@ test("cli: approve, list --pending, [pending] marks, reject and restore", { skip
   assert.match(cli(dir, ["list", "--pending", ...at]).stdout, /no pending memories/);
   assert.equal(cli(dir, ["approve", "M1", ...at]).status, 1);
   assert.match(cli(dir, ["restore", "M1", ...at]).stdout, /M1 restored, waiting for your approval/);
-  assert.match(cli(dir, ["approve", "M1", ...at]).stdout, /memory M1 approved/);
+  const { rev } = JSON.parse(cli(dir, ["list", "--pending", "--json", ...at]).stdout)[0];
+  cli(dir, ["edit", "M1", "zebra changed rule", ...at]);
+  const stale = cli(dir, ["approve", "M1", "--rev", rev, ...at]);
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /changed; read it again/);
+  const now = JSON.parse(cli(dir, ["list", "--pending", "--json", ...at]).stdout)[0].rev;
+  assert.match(cli(dir, ["approve", "M1", "--rev", now, ...at]).stdout, /memory M1 approved/);
   assert.doesNotMatch(cli(dir, ["list", ...at]).stdout, /\[pending\]/);
   for (const [id, why] of [["M1", /not waiting/], ["M9", /not found/]]) {
     const r = cli(dir, ["approve", id, ...at]);

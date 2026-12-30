@@ -82,8 +82,10 @@ test("repo target: none found, created at the git root", () => {
   const t = targetFile({ repo: true, cwd: sub });
   assert.equal(t.path, join(repo, ".agents-crew.json"));
   assert.equal(t.exists, false);
-  setKey({ path: t.path, key: "backup.keep_days", value: 7 });
-  assert.equal(getKey(readFileData(t.path), "backup.keep_days"), 7);
+  setKey({ path: t.path, key: "budget.daily_usd", value: 7 });
+  assert.equal(getKey(readFileData(t.path), "budget.daily_usd"), 7);
+  // The shared backup store is the user's: a repo file cannot set its limits.
+  assert.throws(() => setKey({ path: t.path, key: "backup.keep_days", value: 7 }), /backup\.keep_days is ignored in a repo file/);
 });
 
 test("parseValue numbers, booleans, strings", () => {

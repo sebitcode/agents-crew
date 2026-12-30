@@ -17,4 +17,4 @@ If a tool is `missing` or `unconfigured`, show the plan (same command with `--dr
 
 A missing caveman-blocks with a healthy caveman is installed only with `--yes --only blocks`: that can turn caveman modules back on, so ask for it separately. Never run `crew init`, `caveman-blocks init` or `pnpm setup` yourself.
 
-If the path still contains the literal text `${CLAUDE_PLUGIN_ROOT}`, the host does not expand it. Then tell the user to run `crew setup` in a terminal.
+If the path above still starts with `$`, this host did not expand it. Tell the user to run `crew setup` in a terminal: the CLI works there on every host.

@@ -6,14 +6,16 @@
 // without loading the skill first. The roster is built at run time from
 // agents/*.md, routing.md and platforms.md, so it never drifts from them.
 // Optional: the crew-orchestrator skill works without it.
-// Set AGENTS_CREW_MODE=off to disable.
+// Set AGENTS_CREW_MODE=off to disable (the CodeGraph index below still runs).
 // Also indexes the repo with CodeGraph in the background when `codegraph` is on PATH
 // (scripts/lib/codegraph-auto.mjs). AGENTS_CREW_CODEGRAPH_AUTO=off disables it.
+// Also runs `caveman-blocks init` once per checkout in a git repo without .blocks
+// (scripts/lib/blocks-auto.mjs). AGENTS_CREW_BLOCKS_AUTO=off or AGENTS_CREW_MODE=off disables it.
 // Also keeps session backups fresh (scripts/lib/backup.mjs): backs up this chat's transcript on resume
 // and catches up on up to 5 changed ones within about 150 ms. AGENTS_CREW_BACKUP=off disables it.
 
 import { dirname, join, resolve } from "node:path";
-import { LOG_DIR_NOTE, ROOT, agentCatalog, crewBinDir, crewMode, loadConfig, logDir, logDirRefused, notify, readStdin, readText, statusSummary, toolkit } from "./lib.mjs";
+import { HOOK_BACKUP_MAX_BYTES, LOG_DIR_NOTE, ROOT, agentCatalog, backupIssue, blocksAutoLine, crewBinDir, crewMode, loadConfig, logDir, logDirRefused, notify, readStdin, readText, statusSummary, takeBackupIssue, takeNewLarge, toolkit } from "./lib.mjs";
 import { joinBlocks, sessionBlocks, sessionRoster, statusNoteBlock, statusShown } from "../lib/inject.mjs";
 import { dashboardEnabled, ensureServer, touchLease } from "../dashboard/lifecycle.mjs";
 import { loadRules } from "../lib/rules.mjs";
@@ -31,16 +33,24 @@ try {
 } catch {}
 // `crew` launcher and user agents -> Claude Code. Skipped on compaction. Never blocks or fails the hook.
 let syncConflicts = [];
+const warnings = []; // one status line each, for the user only
 if (input.source !== "compact") {
   try {
     const { ensureLauncher } = await import("../lib/launcher.mjs");
-    ensureLauncher({ root: ROOT, version, dir: crewBinDir() });
-  } catch {}
+    const { skipped } = ensureLauncher({ root: ROOT, version, dir: crewBinDir() });
+    if (skipped && skipped !== "newer install present") warnings.push(`crew launcher not written: ${skipped}`);
+  } catch (e) {
+    warnings.push(`crew launcher not written: ${e?.message ?? e}`);
+  }
   try {
     const { syncClaude } = await import("../lib/agents.mjs");
     const r = syncClaude();
     if (Array.isArray(r?.conflicts)) syncConflicts = r.conflicts;
-  } catch {}
+    if (r?.error) warnings.push(`user agents not synced to Claude Code: ${r.error}`);
+    if (r?.invalid?.length) warnings.push(`user agents with a mistake, not copied to Claude Code: ${r.invalid.join(", ")}. Check: crew agents list`);
+  } catch (e) {
+    warnings.push(`user agents not synced to Claude Code: ${e?.message ?? e}`);
+  }
 }
 
 const mode = crewMode();
@@ -54,6 +64,16 @@ try {
   const cg = codegraphAuto({ t, cwd: input.cwd ?? process.cwd(), source: input.source });
   if (cg.refused) t.codegraphSkipped = cg.refused;
   else if (cg.action === "init" && (cg.started || cg.indexing)) t.codegraphIndexing = cg.root;
+  if (cg.failed !== undefined) warnings.push(`the last background \`codegraph ${cg.action}\` failed (exit ${cg.failed}). Run it yourself to see why.`);
+} catch {
+  // Optional.
+}
+// Caveman Blocks: set up the repo, before the toolkit state is rendered. Never fails the hook.
+try {
+  const { blocksAuto } = await import("../lib/blocks-auto.mjs");
+  const bl = blocksAuto({ cwd: input.cwd ?? process.cwd(), source: input.source });
+  if (bl.action === "done") t.blocksRepo = join(bl.root, ".blocks");
+  if (["done", "failed", "refused"].includes(bl.action)) t.blocksAuto = bl;
 } catch {
   // Optional.
 }
@@ -127,7 +147,7 @@ try {
   if (!settings.enabled) backups = { state: "off" };
   else {
     const tp = typeof input.transcript_path === "string" ? input.transcript_path : null;
-    bk.runBackup({
+    const res = bk.runBackup({
       settings,
       current: tp ? { path: tp, id: input.session_id, cwd, skip: input.source !== "resume" } : null,
       dirs: tp ? [dirname(resolve(tp))] : [],
@@ -135,11 +155,23 @@ try {
       limit: 5,
       budgetMs: 150,
       quality: 4,
-      maxBytes: 64 * 1024 * 1024,
+      maxBytes: HOOK_BACKUP_MAX_BYTES,
     });
     backups = { state: "on", ...bk.backupStats() };
+    // Taken only when it is shown.
+    if (statusShown(input.source)) {
+      const now = backupIssue(res);
+      const last = takeBackupIssue();
+      const errors = (now?.errors ?? 0) + (last?.errors ?? 0);
+      const large = takeNewLarge([...(now?.large ?? []), ...(last?.large ?? [])]);
+      if (last?.rebuilt) warnings.push(`session backups: ${last.rebuilt}, list rebuilt from the stored files, nothing pruned`);
+      if (errors) warnings.push(`session backups: ${errors} failed. Check: crew backup run`);
+      if (large) warnings.push(`session backups: ${large} transcript(s) over ${HOOK_BACKUP_MAX_BYTES / 1048576} MB not saved by the hooks. Save: crew backup run`);
+    }
   }
-} catch {}
+} catch (e) {
+  warnings.push(`session backups failed: ${e?.message ?? e}`);
+}
 
 const out = {};
 if (context) out.hookSpecificOutput = { hookEventName: "SessionStart", additionalContext: context };
@@ -151,7 +183,7 @@ if (showStatus) {
   try {
     if (mode === "off") roles = agentCatalog().active.size;
   } catch {}
-  let summary = statusSummary({ version, roles, mode, t, ui, config, notes, rulesPending, backups });
+  let summary = statusSummary({ version, roles, mode, t, ui, config, notes, rulesPending, backups, warnings });
   if (syncConflicts.length) {
     const item = `fix ~/.claude/agents/${syncConflicts[0]}.md conflicts (crew agents list)`;
     summary = /\nEnable: {2}/.test(summary)
@@ -160,6 +192,9 @@ if (showStatus) {
   }
   if (context) out.hookSpecificOutput.additionalContext += "\n" + statusNoteBlock().text;
   notify(summary, out);
+} else if (t.blocksAuto) {
+  // Files in the repo changed: the user hears of it also without the status block.
+  notify(blocksAutoLine(t.blocksAuto), out);
 } else if (context) {
   process.stdout.write(JSON.stringify(out));
 }

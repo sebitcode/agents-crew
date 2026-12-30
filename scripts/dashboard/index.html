@@ -150,6 +150,7 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
 .sx[data-view=log] .sx-list{position:static;max-height:none}
 .sx[data-view=log]:not(.sx-open):not(.sx-none) .sx-list{display:none}
 .sx-count{color:var(--muted);font-size:12px;margin:6px 0}
+.sx-count code{overflow-wrap:anywhere}
 .sx-days{overflow:auto;min-height:0;padding:2px}
 .sx[data-view=log] .sx-days{max-height:60vh;columns:3 300px;column-gap:24px}
 .sx-day{font-size:12px;font-weight:600;color:var(--muted);margin:0;padding:10px 8px 4px;break-after:avoid}
@@ -668,6 +669,50 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
   .idea-bar label{display:flex;flex-direction:column;align-items:stretch;gap:2px}
   .idea-bar select{width:100%;max-width:100%}
 }
+/* Findings tab. Same tokens; every class starts with find-. */
+.find-root [hidden]{display:none!important}
+.find-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:12px}
+.find-bar label{max-width:100%;min-width:0}
+.find-bar select{max-width:min(100%,260px);min-width:0}
+.find-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.find-item{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);min-width:0;overflow-wrap:anywhere}
+.find-h{margin:0;font-size:14px;font-weight:400}
+.find-row{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;width:100%;text-align:left;background:none;border-color:transparent;border-radius:var(--r);padding:10px 14px}
+.find-row:hover{background:var(--raised)}
+.find-row>span{min-width:0;max-width:100%}
+.find-row>.badge{white-space:normal}
+.find-row>.badge:not(.find-sev){border-radius:4px}
+.find-stay{margin:0;padding:0 14px 10px;font-size:12px}
+.find-root button[aria-disabled=true]{opacity:.6;cursor:not-allowed}
+.find-chev{color:var(--muted)}
+.find-row[aria-expanded=true]>.find-chev{transform:rotate(90deg)}
+.badge.critical{background:var(--blocked);border-color:var(--blocked);color:var(--on-blocked);font-weight:600}
+.find-id{font-family:var(--mono);font-size:12px;color:var(--muted)}
+.find-title{flex:1 1 220px;font-weight:600}
+.find-path{flex:1 0 100%;font-family:var(--mono);font-size:12px;color:var(--muted)}
+.find-body{padding:0 14px 14px;border-top:1px solid var(--line)}
+.find-dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;margin:12px 0 0}
+.find-dl dt{color:var(--muted);font-size:12px;padding-top:2px}
+.find-dl dd{margin:0;min-width:0;white-space:pre-wrap}
+.find-dl ol{margin:0;padding-left:20px;white-space:normal}
+.find-dl li{white-space:pre-wrap}
+.find-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.find-sub{margin-top:12px;padding:12px;border:1px solid var(--line-control);border-radius:var(--r-sm);background:var(--raised)}
+.find-sub p{margin:0 0 10px}
+.find-sub .a-field textarea{background:var(--panel)}
+.find-err{color:var(--blocked);margin:8px 0 0}
+.find-sub .find-err{margin:8px 0 0}
+.find-err:empty,.find-sub .find-err:empty{margin:0}
+.find-copied{margin:8px 0 0}
+.find-copied:empty{margin:0}
+@media (max-width:480px){
+  .find-bar{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:end}
+  .find-bar label{display:flex;flex-direction:column;align-items:stretch;gap:2px}
+  .find-bar label[for=find-status]{grid-column:1/-1}
+  .find-bar select{width:100%;max-width:100%}
+  .find-dl{grid-template-columns:minmax(0,1fr);gap:2px}
+  .find-dl dd{margin-bottom:8px}
+}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
 </style>
 </head>
@@ -686,11 +731,13 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
 
   <div id="error" role="alert"></div>
   <div id="stale-note" role="status"></div>
+  <div id="link-note" role="alert"></div>
 
   <div class="tabs" role="tablist" aria-label="Dashboard views">
     <button type="button" role="tab" id="tab-overview" aria-selected="true" aria-controls="view-overview" tabindex="0">Overview</button>
     <button type="button" role="tab" id="tab-project" aria-selected="false" aria-controls="view-project" tabindex="-1">Project</button>
     <button type="button" role="tab" id="tab-ideas" aria-selected="false" aria-controls="view-ideas" tabindex="-1">Ideas</button>
+    <button type="button" role="tab" id="tab-findings" aria-selected="false" aria-controls="view-findings" tabindex="-1">Findings</button>
     <button type="button" role="tab" id="tab-context" aria-selected="false" aria-controls="view-context" tabindex="-1">Context</button>
     <button type="button" role="tab" id="tab-data" aria-selected="false" aria-controls="view-data" tabindex="-1">Data</button>
     <button type="button" role="tab" id="tab-sessions" aria-selected="false" aria-controls="view-sessions" tabindex="-1">Sessions</button>
@@ -774,7 +821,7 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
       <label class="sr" for="p-q">Search rules, todos and memories</label>
       <input type="search" id="p-q" placeholder="Search everything" maxlength="200" autocomplete="off">
     </div>
-    <p class="muted p-note" id="p-notoken" hidden>To mark todos done or change rules and memories, open the dashboard with <code>crew server open</code>.</p>
+    <p class="muted p-note" id="p-notoken" hidden>To mark todos done or change rules and memories, use Open in the crew panel (SYSTEM section), or run <code>crew server open</code>.</p>
     <div class="banner" id="p-banner" hidden>
       <p style="margin:0 0 10px"><strong id="p-err-title"></strong> <span id="p-err-text"></span></p>
       <button type="button" class="primary" id="p-retry">Retry</button>
@@ -863,7 +910,7 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
       </select></label>
       <button type="button" id="idea-clash" aria-pressed="false">Only clashes</button>
     </div>
-    <p class="muted idea-note" id="idea-notoken" hidden>To like, discard, delete or give your opinion, open the dashboard with <code>crew server open</code>.</p>
+    <p class="muted idea-note" id="idea-notoken" hidden>To like, discard, delete or give your opinion, use Open in the crew panel (SYSTEM section), or run <code>crew server open</code>.</p>
     <div class="panel" id="idea-banner" role="alert" hidden>
       <p style="margin:0 0 10px"><strong id="idea-err-title"></strong> <span id="idea-err-text"></span></p>
       <button type="button" id="idea-retry">Retry</button>
@@ -879,6 +926,39 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
     <div id="idea-list"></div>
     <div class="sr" id="idea-live" role="status"></div>
     <div class="sr" id="idea-alert" role="alert"></div>
+  </div>
+
+  <div id="view-findings" class="find-root" role="tabpanel" aria-labelledby="tab-findings" hidden>
+    <h2 class="sr">Findings</h2>
+    <div class="panel" id="find-locked" hidden>
+      <p style="margin:0">To see and decide on findings, use Open in the crew panel (SYSTEM section), or run <code>crew server open</code>.</p>
+    </div>
+    <div id="find-main">
+      <div class="find-bar">
+        <label for="find-repo">Repo <select id="find-repo"><option value="">All repos</option></select></label>
+        <label for="find-severity">Severity <select id="find-severity">
+          <option value="">All severities</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
+        </select></label>
+        <label for="find-status">Status <select id="find-status">
+          <option value="todo">Open and fixed</option><option value="open">Open</option><option value="fixed">Fixed</option><option value="verified">Verified</option><option value="accepted">Accepted risk</option><option value="false_positive">False positive</option><option value="all">All</option>
+        </select></label>
+      </div>
+      <div class="banner" id="find-banner" hidden>
+        <p style="margin:0 0 10px"><strong id="find-err-title"></strong> <span id="find-err-text"></span></p>
+        <button type="button" id="find-retry">Retry</button>
+      </div>
+      <p class="muted" id="find-loading" hidden>Loading findings…</p>
+      <div class="panel" id="find-empty" hidden>
+        <p style="margin:0"><span id="find-none">No findings stored yet.</span> Ask in a chat: <code>ask crew-hacker to look for vulnerabilities in this project</code>.</p>
+      </div>
+      <div class="panel" id="find-nomatch" hidden>
+        <p style="margin:0 0 10px" id="find-nomatch-text">No finding matches these filters.</p>
+        <button type="button" id="find-clear">Clear filters</button>
+      </div>
+      <ul class="find-list" id="find-list"></ul>
+    </div>
+    <div class="sr" id="find-live" role="status"></div>
+    <div class="sr" id="find-alert" role="alert"></div>
   </div>
 
   <div id="view-context" class="cx" role="tabpanel" aria-labelledby="tab-context" hidden>

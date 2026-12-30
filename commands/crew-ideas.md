@@ -9,4 +9,4 @@ Run this command and show its output to the user as is, with no extra commentary
 node "${CLAUDE_PLUGIN_ROOT}/scripts/crew-ideas.mjs" $ARGUMENTS
 ```
 
-If the path still contains the literal text `${CLAUDE_PLUGIN_ROOT}`, the host does not expand it. Then say ideas commands are only available in Claude Code, where the plugin is loaded.
+If the path above still starts with `$`, this host did not expand it. Tell the user to run `crew ideas` in a terminal: the CLI works there on every host.

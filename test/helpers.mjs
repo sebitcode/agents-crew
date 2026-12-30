@@ -45,6 +45,8 @@ export function crewEnv(logDir, extra = {}) {
   env.AGENTS_CREW_UI = "off";
   // Never let an installer run edit the real user PATH: a temp HOME does not sandbox the Windows registry.
   env.AGENTS_CREW_NO_PATH = "1";
+  // Never let a hook run the real caveman-blocks on a test repo, or on this one.
+  env.AGENTS_CREW_BLOCKS_AUTO = "off";
   env.AGENTS_CREW_LOG_DIR = logDir;
   Object.assign(env, extra);
   for (const [k, v] of Object.entries(env)) if (v === undefined) delete env[k];

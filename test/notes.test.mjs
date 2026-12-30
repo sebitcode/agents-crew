@@ -359,7 +359,7 @@ test("notes: migration v3 -> v7 creates the note table, idempotent", { skip }, a
   raw.close();
   const d = await crewDb.openDb(file);
   open.push(d);
-  assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 9);
+  assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 10);
   const cols = d.prepare("PRAGMA table_info(note)").all().map((c) => c.name);
   for (const c of ["id", "scope", "repo", "kind", "text", "source", "created", "updated", "last_used", "hits", "expires", "keywords", "importance", "category"]) {
     assert.ok(cols.includes(c), `column ${c}`);
@@ -373,7 +373,7 @@ test("notes: migration v3 -> v7 creates the note table, idempotent", { skip }, a
   d.close();
   const again = await crewDb.openDb(file);
   open.push(again);
-  assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 9);
+  assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 10);
   assert.equal(notes.listNotes(again, { all: true }).length, 1);
   assert.ok(crewDb.DATA_TABLES.includes("note"));
 });
@@ -410,7 +410,7 @@ test("notes: migration v4 -> v7 adds columns and backfills keywords", { skip }, 
   raw.close();
   const d = await crewDb.openDb(file);
   open.push(d);
-  assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 9);
+  assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 10);
   const rows = d.prepare("SELECT id, keywords, importance, category, kind FROM note ORDER BY id").all();
   assert.equal(rows[0].category, "general");
   assert.equal(Number(rows[0].importance), 3);
@@ -424,14 +424,14 @@ test("notes: migration v4 -> v7 adds columns and backfills keywords", { skip }, 
   d.close();
   const again = await crewDb.openDb(file); // idempotent
   open.push(again);
-  assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 9);
+  assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 10);
   assert.equal(again.prepare("SELECT keywords FROM note WHERE id=1").get().keywords, rows[0].keywords);
   // A DB forced back to v4 with the columns already present migrates without error.
   again.exec("PRAGMA user_version=4");
   again.close();
   const third = await crewDb.openDb(file);
   open.push(third);
-  assert.equal(Number(third.prepare("PRAGMA user_version").get().user_version), 9);
+  assert.equal(Number(third.prepare("PRAGMA user_version").get().user_version), 10);
 });
 
 test("notes: keywords, importance and category are validated", { skip }, async () => {

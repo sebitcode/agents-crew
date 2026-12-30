@@ -76,6 +76,13 @@ describe("scripts/install.mjs", () => {
     assert.match(r.stdout, /claude: ok - installed/);
   });
 
+  test("OpenCode alone gets no launcher, so the setup hint runs crew.mjs with node", () => {
+    const r = sandbox(["opencode"]).run("--only", "opencode");
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.ok(r.stdout.includes(`node "${REPO.replaceAll("\\", "/")}/scripts/crew.mjs" setup`), r.stdout);
+    assert.doesNotMatch(r.stdout, /new Claude Code or Codex chat/);
+  });
+
   test("claude: marketplace already added still installs", () => {
     const box = sandbox(["claude"], { FAKE_FAIL: "marketplace add" });
     const r = box.run();

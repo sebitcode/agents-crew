@@ -5,7 +5,7 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { agentCatalog, crewMode, findOnPath, LOG_DIR_NOTE, loadConfig, logDir, logDirFor, routeInfo, toolkit } from "../hooks/lib.mjs";
+import { agentCatalog, crewMode, findOnPath, LOG_DIR_NOTE, loadConfig, logDir, logDirFor, routeInfo, subagentType, toolkit } from "../hooks/lib.mjs";
 import { configuredPort, dashboardEnabled, serverRunning } from "../dashboard/lifecycle.mjs";
 import { DEFAULT_KEEP_DAYS, DEFAULT_MAX_MB } from "./backup.mjs";
 import { childRunning, codegraphPlan, spawnPlan } from "./codegraph-auto.mjs";
@@ -20,7 +20,7 @@ export const PREVIEW_PROMPT_MAX = 4000;
 const EXCLUDED_MAX = 500;
 // Same length as a real session id, so the size limit cuts at the same place.
 export const SESSION_PLACEHOLDER = "<session-id-of-the-live-chat-xxxxxx>";
-const ENV_NAMES = ["AGENTS_CREW_MODE", "AGENTS_CREW_NOTES", "AGENTS_CREW_STATUS", "AGENTS_CREW_UI", "AGENTS_CREW_UI_PORT", "AGENTS_CREW_CODEGRAPH_AUTO", "AGENTS_CREW_LOG_DIR"];
+const ENV_NAMES = ["AGENTS_CREW_MODE", "AGENTS_CREW_NOTES", "AGENTS_CREW_STATUS", "AGENTS_CREW_UI", "AGENTS_CREW_UI_PORT", "AGENTS_CREW_CODEGRAPH_AUTO", "AGENTS_CREW_BLOCKS_AUTO", "AGENTS_CREW_LOG_DIR"];
 
 const overCapReason = `over the cap of ${CAP} notes: the next session start deletes it`;
 const notesOn = () => String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off";
@@ -253,7 +253,7 @@ function subagentPart(db, cwd, role, differs, dbError) {
       differs.push("crew.db could not be read as it is, so memories are left out. A chat may still load them.");
     }
   }
-  return { blocks: subagentBlocks({ t: toolkit(cwd), memoryLines, rules, items: { ...items, rules: ruleItems } }), excluded };
+  return { blocks: subagentBlocks({ t: toolkit(cwd), agentType: subagentType(role), memoryLines, rules, items: { ...items, rules: ruleItems } }), excluded };
 }
 
 // repo: one the dashboard lists (the caller checks). role: a known role id, for "subagent".

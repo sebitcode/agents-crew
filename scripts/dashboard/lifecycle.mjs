@@ -8,7 +8,7 @@
 
 import { spawn } from "node:child_process";
 import { get as httpGet, request as httpRequest } from "node:http";
-import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ROOT, logDir } from "../hooks/lib.mjs";
@@ -35,6 +35,8 @@ export const serverInfoPath = () => join(dashboardDir(), "server.json");
 export const manualServerInfoPath = () => join(dashboardDir(), "server-manual.json");
 export const portBusyPath = () => join(dashboardDir(), "port-busy.json");
 export const spawnPath = () => join(dashboardDir(), "spawn.json");
+// stderr of the last server start, so that a crash at start leaves a trace.
+export const stderrPath = () => join(dashboardDir(), "server-stderr.log");
 export const takeoverFailedPath = () => join(dashboardDir(), "takeover-failed.json");
 
 export const BUSY_TTL_MS = 10 * 60 * 1000;
@@ -228,16 +230,36 @@ function spawnServer(args) {
   } catch {
     // spawn reports it.
   }
+  let fd;
+  try {
+    fd = openSync(stderrPath(), "w", 0o600);
+  } catch {
+    // No trace then.
+  }
   const child = spawn(process.execPath, [SERVER_PATH, ...args], {
     detached: true,
-    stdio: "ignore",
+    stdio: ["ignore", "ignore", fd ?? "ignore"],
     windowsHide: true,
     cwd,
   });
+  if (fd !== undefined) closeSync(fd);
   child.on("error", () => {});
   child.unref();
   return child;
 }
+
+// true when the last start wrote more to stderr than Node's own warnings.
+export function startErrors() {
+  try {
+    return readFileSync(stderrPath(), "utf8")
+      .split("\n")
+      .some((l) => l.trim() && !/^\(node:\d+\) \w*Warning: |^\(Use `node --trace-/.test(l));
+  } catch {
+    return false;
+  }
+}
+
+const seeStderr = () => (startErrors() ? `; see ${stderrPath()}` : "");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -247,6 +269,18 @@ function pidAlive(pid) {
     return true;
   } catch (e) {
     return e?.code === "EPERM"; // exists, owned by someone else
+  }
+}
+
+// Whether pid is a live process of this user: only then may its recorded token be sent. EPERM is another
+// user's process, and anyone can repeat a leftover pid in /api/health.
+export function ownPid(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -261,18 +295,18 @@ function readInfoFile(path) {
 }
 
 // { info, path } for the auto server's file, else the manual one; null when neither parses.
-function findServerInfo() {
+function findServerInfo(match = () => true) {
   for (const path of [serverInfoPath(), manualServerInfoPath()]) {
     const info = readInfoFile(path);
-    if (info) return { info, path };
+    if (info && match(info)) return { info, path };
   }
   return null;
 }
 
 // Parsed server.json (auto) or server-manual.json (manual), or null. Never throws.
 // Holds the write token: do not print it.
-export function readServerInfo() {
-  return findServerInfo()?.info ?? null;
+export function readServerInfo(match) {
+  return findServerInfo(match)?.info ?? null;
 }
 
 function removeInfoIfPid(path, pid) {
@@ -343,11 +377,12 @@ async function waitGone(pid, ms) {
 
 // Stops the dashboard named in server.json / server-manual.json.
 // Kills only a pid that our dashboard's /api/health confirms on the recorded port.
-// match: stop only when the info read here passes it.
+// match: stop only a server whose info passes it. kill: false only asks it to shut down: what /api/health
+// says can be faked with a leftover info file and a reused pid, so the forced kill needs an explicit stop.
 // { stopped, pid, reason? }
-export async function stopServer({ timeoutMs = 5000, match } = {}) {
-  const found = findServerInfo();
-  if (!found || (match && !match(found.info))) return { stopped: false, pid: null, reason: "not running" };
+export async function stopServer({ timeoutMs = 5000, match, kill = true } = {}) {
+  const found = findServerInfo(match);
+  if (!found) return { stopped: false, pid: null, reason: "not running" };
   const { info, path } = found;
   const pid = info.pid;
   const port = info.port;
@@ -358,12 +393,13 @@ export async function stopServer({ timeoutMs = 5000, match } = {}) {
     removeInfoIfPid(path, pid);
     return { stopped: false, pid, reason: "not running" };
   }
+  if (!ownPid(pid)) return { stopped: false, pid, reason: `pid ${pid} belongs to another user` };
   const health = await probeHealth(port);
   if (!health) return { stopped: false, pid, reason: `no dashboard answers on port ${port}` };
   if (health.pid !== pid) return { stopped: false, pid, reason: `port ${port} is served by pid ${health.pid}, not ${pid}` };
   await postShutdown(port, info.token);
   let gone = await waitGone(pid, timeoutMs);
-  if (!gone) {
+  if (!gone && kill) {
     try {
       process.kill(pid);
     } catch {
@@ -371,7 +407,7 @@ export async function stopServer({ timeoutMs = 5000, match } = {}) {
     }
     gone = await waitGone(pid, 3000);
   }
-  removeInfoIfPid(path, pid);
+  if (gone || kill) removeInfoIfPid(path, pid); // a server left running keeps its key
   return gone ? { stopped: true, pid } : { stopped: false, pid, reason: "process did not exit" };
 }
 
@@ -392,8 +428,8 @@ export async function startServer({ port = configuredPort(), timeoutMs = 20000, 
   while (Date.now() - t0 < timeoutMs) {
     const h = await probeHealth(port, { timeoutMs: 3000 });
     if (h) return { state: "running", url, pid: h.pid };
-    if (exited) return { state: "failed", url, pid: null, reason: `server exited; port ${port} may be in use` };
+    if (exited) return { state: "failed", url, pid: null, reason: `server exited; port ${port} may be in use${seeStderr()}` };
     await sleep(150);
   }
-  return { state: "failed", url, pid: child.pid ?? null, reason: "server did not answer in time" };
+  return { state: "failed", url, pid: child.pid ?? null, reason: `server did not answer in time${seeStderr()}` };
 }

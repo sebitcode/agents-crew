@@ -3,7 +3,7 @@
 // status does. An agent has one opinion per idea: a new one replaces it. Text enters only through a JSON
 // file, never arguments or stdin. No dependencies (node:sqlite, Node 22.13+, through crew-db.mjs).
 // Callers pass an open DB from openDb(); every write runs in BEGIN IMMEDIATE with bound parameters.
-import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readSync } from "node:fs";
 import { resolve } from "node:path";
 import { agentCatalog, assertLogDir } from "../hooks/lib.mjs";
 import { SCOPES, check, cleanText, looksSecret, normalizeText, nowIso, parseId, repoRoot, tx } from "./notes.mjs";
@@ -33,20 +33,20 @@ const validId = (id) => {
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
-function field(value, label, max) {
+export function field(value, label, max) {
   if (typeof value !== "string") throw new RangeError(`${label} must be a string`);
   return normalizeText(value, { label, max });
 }
-const optional = (value, label, max) => (value === undefined || value === null || (typeof value === "string" && !value.trim()) ? null : field(value, label, max));
+export const optional = (value, label, max) => (value === undefined || value === null || (typeof value === "string" && !value.trim()) ? null : field(value, label, max));
 
 // A key name comes from the file too: only a plain one is repeated.
-function noteUnknown(obj, allowed, prefix, ignored) {
+export function noteUnknown(obj, allowed, prefix, ignored) {
   for (const k of Object.keys(obj)) {
     if (!allowed.includes(k)) ignored.add(prefix + (/^[A-Za-z_][A-Za-z0-9_-]{0,29}$/.test(k) && !looksSecret(k) ? k : "?"));
   }
 }
 
-function list(data, key, max) {
+export function list(data, key, max) {
   if (!isObject(data)) throw new RangeError("the file must hold a JSON object");
   const items = data[key];
   if (!Array.isArray(items) || !items.length) throw new RangeError(`${key} must be a list with at least one item`);
@@ -78,7 +78,7 @@ function parseRound(data) {
 }
 
 // A role of agentCatalog() (with or without the plugin namespace) or "user".
-function opinionAgent(value, label) {
+export function opinionAgent(value, label) {
   const a = String(typeof value === "string" ? value : "").trim().toLowerCase().replace(/^agents-crew[:/]/, "");
   const { roles } = agentCatalog();
   if (a !== "user" && !roles.has(a)) throw new RangeError(`${label} must be one of: user, ${[...roles].sort().join(", ")}`);
@@ -90,13 +90,17 @@ const opinionText = (item, at) => ({
   reason: field(item.reason, `${at}reason`, IDEA_LIMITS.reason),
 });
 
+// Two leading slashes name another machine (\\host, //host, \\?\UNC): opening it would contact that host.
+const NETWORK_PATH = /^[\\/]{2}/;
+
 // The JSON of a file the user or the lead wrote: a regular file of at most MAX_FILE_BYTES, UTF-8.
 export function readJsonFile(path) {
   let bytes;
   try {
     const file = resolve(String(path));
+    if (NETWORK_PATH.test(String(path)) || NETWORK_PATH.test(file)) throw new RangeError("--file must not be a network path");
     // Checked before opening: opening a pipe would wait for a writer.
-    if (!statSync(file).isFile()) throw new RangeError("--file must be a regular file");
+    if (!lstatSync(file).isFile()) throw new RangeError("--file must be a regular file, not a link");
     const fd = openSync(file, "r");
     try {
       const buf = Buffer.alloc(MAX_FILE_BYTES + 1);

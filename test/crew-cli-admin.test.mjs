@@ -63,6 +63,24 @@ describe("crew db", { skip: !hasSqlite && "node:sqlite unavailable" }, () => {
     assert.match(r.stdout, /backup: .*db-backups/);
   });
 
+  test("reset --include-notes needs a terminal, also with --yes", async () => {
+    const was = process.stdin.isTTY;
+    try {
+      process.stdin.isTTY = false;
+      for (const args of [["reset", "--include-notes"], ["reset", "--include-notes", "--yes"]]) {
+        const r = await capture(() => db.run(args));
+        assert.equal(r.code, 1);
+        assert.match(r.stderr, /your own terminal/);
+        assert.doesNotMatch(r.stderr, /--yes/);
+        assert.equal(r.stdout, "");
+      }
+      process.stdin.isTTY = true;
+      assert.equal((await capture(() => db.run(["reset", "--include-notes", "--yes"]))).code, 0);
+    } finally {
+      process.stdin.isTTY = was;
+    }
+  });
+
   test("unknown subcommand exits 2", async () => {
     assert.equal((await capture(() => db.run(["nope"]))).code, 2);
   });
@@ -106,6 +124,29 @@ describe("crew agents", () => {
     const r = await capture(() => agents.run(["list", "--json"]));
     assert.equal(r.code, 0);
     assert.ok(JSON.parse(r.stdout).some((a) => a.id === "crew-foo"));
+  });
+
+  test("list names a file with a mistake and a damaged agents.json", async () => {
+    const { readFileSync, writeFileSync, rmSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const dir = process.env.AGENTS_CREW_LOG_DIR;
+    assert.equal((await capture(() => agents.run(["add", "crew-broken", "--description", "Foo"]))).code, 0);
+    writeFileSync(join(dir, "agents", "crew-broken.md"), "no frontmatter");
+    const list = await capture(() => agents.run(["list"]));
+    assert.match(list.stdout + list.stderr, /crew-broken has a mistake and is not used: Agent file must start/);
+    rmSync(join(dir, "agents", "crew-broken.md"));
+    const state = join(dir, "agents.json");
+    let before = null;
+    try {
+      before = readFileSync(state, "utf8");
+    } catch {}
+    writeFileSync(state, "{not json");
+    const r = await capture(() => agents.run(["list", "--json"]));
+    if (before === null) rmSync(state);
+    else writeFileSync(state, before);
+    assert.equal(r.code, 0);
+    JSON.parse(r.stdout);
+    assert.match(r.stderr, /agents\.json/);
   });
 
   test("disable crew-builder is protected, --force works", async () => {

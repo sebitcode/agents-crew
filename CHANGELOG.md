@@ -4,6 +4,101 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [0.8.0] - 2026-12-30
+
+### Added
+- Crew panel in Claude Code 2.1.287 or newer: `/crew-panel`, and a band above the prompt while something
+  runs or waits for you. It shows agents, approvals, findings, todos, rules, memories, notes and tools,
+  with buttons to act on them. Set `AGENTS_CREW_PANEL=off` to turn it off. Not tested in older versions.
+- `crew-hacker` role: attacks your own project, proves each weakness with a safe reproduction and
+  retests stored findings.
+- Security findings store, with `crew findings` and `/agents-crew:crew-findings`. Accepting a risk,
+  marking a false positive and removing need your own terminal.
+- The session start hook runs `caveman-blocks init` once per checkout in a git repo without
+  `.blocks`. It creates or edits `AGENTS.md`, edits `CLAUDE.md` and `GEMINI.md` if present,
+  commits nothing and lists the files. Set `AGENTS_CREW_BLOCKS_AUTO=off` to turn it off.
+- Every crew agent ends its report with `Blocked:`: what it could not do as told. The lead must act on
+  it. The line is asked for by the `SubagentStart` hook, so only where hooks run (not OpenCode or Codex,
+  which has no crew subagents).
+- Dashboard **Findings** tab: read the findings, set their status and remove them. It needs the editing
+  key even to read.
+- The lead adds a check for every fault that escaped, and has the whole project audited before a release.
+- `pnpm validate` fails when an agent has no way to use CodeGraph.
+
+### Changed
+- Codex reads its own hooks file, `hooks/codex-hooks.json`, because it refuses a file that names the panel.
+  The hooks are the same. Not tested in a real Codex.
+- `crew db reset --include-notes` needs your own terminal, also with `--yes`.
+- `crew-pedant` reports every correction it finds, not only 15, and says what it did not cover.
+- `crew-architect` lists every real risk, not only 5.
+- `crew-architect`, `crew-dreamer` and `crew-researcher` can use CodeGraph in Claude Code. They have no
+  shell, so they could not run `codegraph explore`. Without CodeGraph they work as before.
+- `--file` of `crew ideas` and `crew findings` refuses network paths and links.
+
+### Security
+- `crew server open` no longer puts the dashboard editing key in the link: the link holds a code that
+  works once, for 60 seconds. Before, other accounts on Linux and macOS could read the key from the
+  process list. An account that reads the list can still use the code first; your page then says the
+  link was already used.
+- `crew server open` never opens a page it cannot verify, never kills a process, and restarts an older
+  server by itself.
+- The OpenCode installer no longer deletes or writes through links. Before, a linked `skills/`,
+  `agents/` or `commands/` folder, a linked `agents-crew/` inside them or a linked agent file could
+  make install or uninstall delete or overwrite files elsewhere. It now refuses a linked folder before
+  it changes anything, and replaces a linked agent file. A project's `.opencode` must not be a link;
+  the global config folder may be one.
+- A repo's `.agents-crew.json` could shorten `backup.keep_days` or `max_mb` and delete the backups of
+  other projects. These now come only from your own `config.json`. If you set a longer `keep_days` in
+  a repo file, move it there BEFORE you update: older backups are pruned at 90 days by default.
+- Control characters in repo names no longer reach the status or the context.
+
+### Fixed
+- A `config.json` that cannot be used, or an invalid `keep_days` or `max_mb`, no longer prunes backups
+  with the default limits. A BOM in a config file is accepted.
+- A missing backup index is rebuilt from the stored files. After a rebuild nothing is pruned in that run.
+- The OpenCode installer no longer deletes a folder of its own name that holds a `.git` entry.
+- A repo file can no longer raise your budget or change the prices of the budget check.
+- The dashboard takes prices from your own config, not from the folder the server started in.
+- Crew agents are told to use only tools they have. Roles without a shell got shell commands.
+- Chat start now warns when the launcher, the agent sync, a backup or CodeGraph indexing failed. These
+  failures were silent.
+- A dashboard that fails to start leaves its error in `dashboard/server-stderr.log`, and `crew dashboard` names it.
+- `crew dashboard --help` prints usage.
+- OpenCode: 13 commands (`crew-cli`, `crew-todo`, `crew-memory` and others) kept `${CLAUDE_PLUGIN_ROOT}`
+  and ended in "only available in Claude Code". The installer now writes the path of the scripts into
+  them. Run the installer again to get it. If you move or delete the folder they point at, install
+  again.
+- Command `argument-hint` values that are not valid YAML are now quoted, and `pnpm validate`
+  catches them.
+- `crew init` also checks `CLAUDE.md` and `GEMINI.md`, which `caveman-blocks init` edits, and says so.
+- A link in the repo is never resolved to check it (a link to a network host could be contacted).
+- Chat start no longer follows a linked `.agents-crew.json` or `.git`. A linked `.agents-crew.json` is
+  now ignored with a warning, and a repo with a linked `.git` is not indexed automatically. The same goes
+  for a linked `codegraph.json`, a nested linked `.git`, and a `.git` file that names another machine.
+  `CLAUDE.md` and `GEMINI.md` may only link to an instruction file beside them; a linked
+  `AGENTS.md` is refused. A linked `.blocks` or `.codegraph` counts as absent at chat start.
+- The dashboard shows a repo's own budget when that repo is chosen; it never did.
+- "Download CSV" always starts at the first row; from later pages it left out the earlier ones.
+- The dashboard says when backups are off, not that none were saved yet.
+- With OpenCode only, a `crew update` that ends in "needs action" now says to run the installer again.
+  The installer's setup hint no longer tells OpenCode users to start a Claude Code or Codex chat.
+- `crew-orchestrator` says how to reach the crew stores when no session start line gives the command,
+  as in OpenCode, and to say so when nothing was saved.
+- The Codex plugin description no longer promises subagents or cheaper models.
+- `ui-styles` recipes: neumorphism border and dark SaaS control border now reach 3:1, neumorphism has a
+  focus ring, and Liquid Glass, glassmorphism and Y2K chrome text have solid fallbacks.
+- A damaged backup index is rebuilt: older backups no longer drop out of it.
+- A damaged `agents.json` no longer re-enables disabled agents in the Claude Code copies or an OpenCode
+  install, and chat start warns that agents you disabled can run until you fix it.
+- Agent files with a mistake are named instead of vanishing.
+- Transcripts too large to back up are reported once.
+- `crew dashboard` page: session dispatches say "200 of N", sync errors are shown, and Context shows an
+  error when the roles cannot load.
+- A damaged record of OpenCode install targets is kept aside with a warning, instead of being
+  overwritten.
+
 ## [0.7.0] - 2026-12-29
 
 ### Added

@@ -351,6 +351,19 @@ test("dashboard server", async (t) => {
     assert.equal((await fetch(base + "/api/daily?since=nope")).status, 400);
   });
 
+  await t.test("prices come from the user's config, not from the folder the server runs in", async (s2) => {
+    const here = process.cwd();
+    const folder = tempDir("crew-cwd-");
+    s2.after(() => {
+      process.chdir(here);
+      rmTemp(folder);
+    });
+    const price = { in: 999, out: 999, cr: 999, cw5m: 999, cw1h: 999 };
+    writeFileSync(join(folder, ".agents-crew.json"), JSON.stringify({ pricing: { haiku: price, sonnet: price, opus: price, fable: price } }));
+    process.chdir(folder);
+    assert.equal((await (await fetch(base + "/api/summary")).json()).cost_usd, 2);
+  });
+
   await t.test("summary has cost, savings, retries and no budget when none is configured", async () => {
     const s = await (await fetch(base + "/api/summary")).json();
     assert.equal(s.cost_usd, 2);
@@ -940,4 +953,121 @@ test("dashboard Ideas tab: empty state", async () => {
   const ui = await openIdeasTab([]);
   assert.equal(ui.$("idea-empty").hidden, false);
   assert.equal(ui.$("idea-nomatch").hidden, true);
+});
+
+test("a read that keeps failing is logged once, again when the message changes", async (t) => {
+  if (!(await sqliteAvailable())) return t.skip("node:sqlite missing");
+  const { createDashboardServer } = await import(repoUrl("scripts/dashboard/server.mjs"));
+  const { DatabaseSync } = await import("node:sqlite");
+  const empty = new DatabaseSync(":memory:");
+  const closed = new DatabaseSync(":memory:");
+  closed.close();
+  const server = createDashboardServer({ db: empty });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const logged = [];
+  const error = console.error;
+  console.error = (line) => logged.push(String(line));
+  t.after(() => {
+    console.error = error;
+    server.close();
+    server.closeAllConnections();
+    empty.close();
+  });
+  // Past the pause between two reads of the log.
+  const read = async () => {
+    await new Promise((r) => setTimeout(r, 2100));
+    await (await fetch(`http://127.0.0.1:${server.address().port}/api/summary`)).text();
+  };
+  const ingests = () => logged.filter((l) => l.startsWith("ingest failed"));
+  await read();
+  await read();
+  assert.equal(ingests().length, 1, logged.join("\n"));
+  server.setDb(closed);
+  await read();
+  assert.equal(ingests().length, 2, logged.join("\n"));
+});
+
+test("app.js keeps its key unless the server refuses it", async () => {
+  for (const [status, kept] of [[403, false], [null, true]]) {
+    const { doc } = fakeDom();
+    const stored = { "crew-token": "old" };
+    const fetch = async (path) => {
+      if (path === "/api/open-code/redeem") return { ok: false, status: 403, text: async () => "" };
+      if (path === "/api/findings") {
+        if (status === null) throw new Error("timeout");
+        return { ok: false, status, text: async () => "" };
+      }
+      return { ok: true, status: 200, headers: { get: () => null }, json: async () => [], text: async () => "[]" };
+    };
+    runInNewContext(readFileSync(new URL(repoUrl("scripts/dashboard/app.js")), "utf8"), {
+      document: doc, window: { matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener() {}, scrollTo() {} },
+      fetch, console, URL, URLSearchParams, Intl, structuredClone, AbortController,
+      location: { hash: "#c=abc", pathname: "/", search: "" }, history: { replaceState() {} },
+      sessionStorage: { getItem: (k) => stored[k] ?? null, setItem() {} }, localStorage: { getItem: () => null, setItem() {} },
+      navigator: {}, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(doc.getElementById("link-note").childNodes.length === 0, kept, String(status));
+  }
+});
+
+test("budget follows the repo filter; CSV ignores offset; backups say when they are off", async (t) => {
+  if (!(await sqliteAvailable())) return t.skip("node:sqlite missing");
+  const dir = tempDir("crew-dash2-");
+  const saved = { log: process.env.AGENTS_CREW_LOG_DIR, backup: process.env.AGENTS_CREW_BACKUP, cwd: process.cwd() };
+  process.env.AGENTS_CREW_LOG_DIR = dir;
+  delete process.env.AGENTS_CREW_BACKUP;
+  const { createDashboardServer } = await import(repoUrl("scripts/dashboard/server.mjs"));
+  const { openDb } = await import(repoUrl("scripts/lib/crew-db.mjs"));
+  const todos = await import(repoUrl("scripts/lib/todos.mjs"));
+  const { canonRepo } = await import(repoUrl("scripts/lib/notes.mjs"));
+  const db = await openDb(join(dir, "crew.db"));
+  const server = createDashboardServer({ db });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  t.after(() => {
+    process.chdir(saved.cwd);
+    server.close();
+    server.closeAllConnections();
+    db.close();
+    for (const [key, value] of [["AGENTS_CREW_LOG_DIR", saved.log], ["AGENTS_CREW_BACKUP", saved.backup]]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmTemp(dir);
+  });
+  const get = async (path) => (await fetch(base + path)).json();
+  const config = (folder, name, data) => {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, name), JSON.stringify(data));
+  };
+
+  config(dir, "config.json", { budget: { daily_usd: 10, session_usd: 4 } });
+  const listed = join(dir, "listed");
+  const unlisted = join(dir, "unlisted");
+  const elsewhere = join(dir, "elsewhere");
+  for (const folder of [listed, unlisted, elsewhere]) config(folder, ".agents-crew.json", { budget: { daily_usd: folder === listed ? 2 : 99 } });
+  todos.addTodo(db, { repo: listed, text: "so that it is listed" });
+  process.chdir(elsewhere); // whatever folder the server happens to run in gives no budget
+
+  const budget = async (repo) => {
+    const s = await get("/api/summary" + (repo ? "?repo=" + encodeURIComponent(repo) : ""));
+    return [s.budget.daily_usd, s.budget.session_usd];
+  };
+  assert.deepEqual(await budget(), [10, 4], "all repos: the user file");
+  assert.deepEqual(await budget(canonRepo(listed)), [2, 4], "a repo file wins per field");
+  assert.deepEqual(await budget(canonRepo(unlisted)), [10, 4], "an unlisted folder is not read");
+  process.chdir(saved.cwd);
+
+  const csv = async (q) => (await fetch(base + "/api/table.csv?name=todo" + q)).text();
+  assert.equal(await csv("&offset=1"), await csv(""));
+  assert.equal((await get("/api/table?name=todo&offset=1")).rows.length, 0, "the table itself still pages");
+  assert.equal((await get("/api/table?name=todo")).total, 1);
+
+  assert.equal((await get("/api/backups")).disabled, undefined);
+  process.env.AGENTS_CREW_BACKUP = "off";
+  assert.equal((await get("/api/backups")).disabled, true);
+  delete process.env.AGENTS_CREW_BACKUP;
+  config(dir, "config.json", { backup: { enabled: false } });
+  assert.equal((await get("/api/backups")).disabled, true);
 });

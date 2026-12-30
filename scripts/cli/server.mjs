@@ -11,7 +11,7 @@ const USAGE = `Usage: crew server <command>
   restart [--port N]  stop, then start
   status [--json]     show whether the server runs
   open [--port N]     start if needed, then open the dashboard in the browser
-                      (the link carries the token that unlocks agent editing)`;
+                      (the link carries a one-time code that unlocks editing for that tab)`;
 
 const lifecycle = () => import("../dashboard/lifecycle.mjs");
 
@@ -24,30 +24,94 @@ function portOf(flags) {
 
 const urlOf = (info, port) => `http://127.0.0.1:${info?.port ?? port}/`;
 
-// The write token goes in the URL fragment only (never sent to the server, never printed here).
-// The page moves it to sessionStorage and clears the fragment.
-export const withFragment = (url, token) => (typeof token === "string" && /^[A-Za-z0-9_-]{16,}$/.test(token) ? `${url}#t=${token}` : url);
+// A one-time code from the running server (POST /api/open-code). Process arguments can be read by other
+// accounts, so the write token itself never goes into the link. null when the server cannot give one as it
+// is: 404 (an older version) or 403 (another key). Anything else is tried twice and then thrown, so that a
+// busy server is not restarted: that would take the key away from every open tab.
+async function openCode(url, token) {
+  for (let tries = 1; tries <= 2; tries++) {
+    try {
+      const res = await fetch(new URL("/api/open-code", url), {
+        method: "POST",
+        headers: { "X-Crew-Token": String(token), "Content-Type": "application/json" },
+        body: "{}",
+        redirect: "error", // the token header goes to this server only
+        signal: AbortSignal.timeout(3000),
+      });
+      if (res.status === 403 || res.status === 404) return null;
+      const { code } = await res.json();
+      if (res.ok && /^[A-Za-z0-9_-]{16,}$/.test(code)) return code;
+    } catch {
+      // No usable answer: try once more.
+    }
+  }
+  throw new Error(`the dashboard server on port ${new URL(url).port} did not answer: try \`crew server open\` again`);
+}
+
+// Stop, then start in the mode the server had. stopOld resolves false when a server is still in the way:
+// nothing is started then, and the result is null.
+async function restart(lc, port, stopOld) {
+  const wasAuto = (await liveInfo(lc))?.auto === true;
+  if (!(await stopOld())) return null;
+  // An auto server without a live chat lease would exit at once.
+  const auto = wasAuto && lc.liveLeaseCount() > 0;
+  return { ...(await ensureStarted(port, { auto })), auto };
+}
+
+const noKey = (port) => `port ${port} is held by a server this account has no key for, so nothing was opened: run \`crew server open --port <n>\` with a free port`;
+
+// Opens the dashboard with a code in the URL fragment (never sent to the server, never printed here), and
+// never without one: whatever else answers on the port could show a page of its own. A server of ours that
+// gives no code, such as an older version, is restarted here: the user runs nothing first.
+// spawnFn: tests pass their own. wanted: --port, for when the server found cannot be used.
+export async function openDashboard({ url, token }, spawnFn = spawn, wanted) {
+  let code = token ? await openCode(url, token) : null;
+  if (!code) {
+    const lc = await lifecycle();
+    const port = Number(new URL(url).port);
+    let server;
+    try {
+      // Only a server on this port that stopServer verifies as our dashboard, and no forced kill here.
+      server = await restart(lc, port, async () => (await lc.stopServer({ timeoutMs: 5000, match: (info) => info.port === port, kill: false })).stopped);
+    } catch (e) {
+      throw new Error(`the old dashboard server was stopped and the new one did not start (${e.message}): run \`crew server restart\``);
+    }
+    if (server) out("Restarted the dashboard server: the running one gave no one-time code.");
+    else if (wanted && wanted !== port) server = await startOn(lc, wanted);
+    if (server) {
+      ({ url, token } = server);
+      code = token ? await openCode(url, token) : null;
+    }
+    if (!code) throw new Error(noKey(new URL(url).port));
+  }
+  out(`Opening ${url}`);
+  openUrl(`${url}#c=${code}`, spawnFn);
+}
 
 // Server info when a server answers /api/health (manual servers do not refresh server.json), else null.
 async function liveInfo(lc) {
   const auto = lc.serverRunning();
   if (auto?.port) return auto;
-  const info = lc.readServerInfo();
+  const info = lc.readServerInfo((i) => lc.ownPid(i.pid)); // any other file is a leftover
   if (!info || !Number.isInteger(info.port)) return null;
   const health = await lc.probeHealth(info.port);
   return health && health.pid === info.pid ? info : null;
 }
 
 // Starts the server unless one runs. Returns { url, started, token }.
-async function ensureStarted(port, { auto = false } = {}) {
+export async function ensureStarted(port, { auto = false } = {}) {
   const lc = await lifecycle();
   const running = await liveInfo(lc);
   if (running) return { url: urlOf(running, port), started: false, token: running.token };
+  return startOn(lc, port, auto);
+}
+
+async function startOn(lc, port, auto = false) {
   const res = await lc.startServer(port === undefined ? { auto } : { port, auto });
   if (res?.state !== "running") throw new Error(`could not start the server${res?.reason ? `: ${res.reason}` : ""}`);
-  const info = lc.readServerInfo();
-  const sameServer = info && res.url.includes(`:${info.port}/`);
-  return { url: res.url, started: true, token: sameServer ? info.token : undefined };
+  // The file of this server: a leftover file of another one must not hide its key.
+  const info = lc.readServerInfo((i) => res.url.includes(`:${i.port}/`) && lc.ownPid(i.pid));
+  return { url: res.url, started: true, token: info?.token };
 }
 
 async function stop() {
@@ -58,7 +122,7 @@ async function stop() {
   return res?.stopped || !res?.pid ? 0 : 1;
 }
 
-function openUrl(url) {
+function openUrl(url, spawnFn) {
   let cmd;
   let args;
   if (process.platform === "win32") {
@@ -69,11 +133,11 @@ function openUrl(url) {
     args = [url];
   }
   try {
-    const child = spawn(cmd, args, { detached: true, stdio: "ignore", windowsHide: true, shell: false });
+    const child = spawnFn(cmd, args, { detached: true, stdio: "ignore", windowsHide: true, shell: false });
     child.on("error", () => {});
     child.unref();
   } catch {
-    // The URL is printed anyway.
+    // The URL is printed anyway, without the code.
   }
 }
 
@@ -107,22 +171,21 @@ async function handler(argv) {
     case "restart": {
       // Keep the mode. An auto server without a live chat lease would exit at once.
       const lc = await lifecycle();
-      const wasAuto = (await liveInfo(lc))?.auto === true;
-      const code = await stop();
-      // After a crash there is nothing to stop: only a server that still answers is in the way.
-      if (code !== 0 && (await liveInfo(lc))) return code;
-      const auto = wasAuto && lc.liveLeaseCount() > 0;
-      const { url } = await ensureStarted(port, { auto });
-      out(`Dashboard server started: ${url}`);
-      if (!auto) out("It runs until `crew server stop`.");
+      let code = 0;
+      const res = await restart(lc, port, async () => {
+        code = await stop();
+        // After a crash there is nothing to stop: only a server that still answers is in the way.
+        return code === 0 || !(await liveInfo(lc));
+      });
+      if (!res) return code;
+      out(`Dashboard server started: ${res.url}`);
+      if (!res.auto) out("It runs until `crew server stop`.");
       return 0;
     }
     case "status":
       return status(flags);
     case "open": {
-      const { url, token } = await ensureStarted(port);
-      out(`Opening ${url}`);
-      openUrl(withFragment(url, token));
+      await openDashboard(await ensureStarted(port), spawn, port);
       return 0;
     }
     default:

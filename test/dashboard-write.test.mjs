@@ -789,3 +789,216 @@ describe("dashboard rules API", { skip }, async () => {
     }
   });
 });
+
+describe("dashboard findings API (in process)", { skip }, async () => {
+  const { createDashboardServer } = await import(repoUrl("scripts/dashboard/server.mjs"));
+  const { openDb } = await import(repoUrl("scripts/lib/crew-db.mjs"));
+  const findings = await import(repoUrl("scripts/lib/findings.mjs"));
+  const { canonRepo } = await import(repoUrl("scripts/lib/notes.mjs"));
+
+  const data = tempDir("crew-fdash-");
+  const repoA = join(data, "repo-a");
+  const repoB = join(data, "repo-b");
+  for (const r of [repoA, repoB]) mkdirSync(join(r, ".git"), { recursive: true });
+  const db = await openDb(join(data, "crew.db"));
+  const server = createDashboardServer({ db });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  const token = server.token;
+  after(async () => {
+    await new Promise((res) => {
+      server.close(res);
+      server.closeAllConnections();
+    });
+    db.close();
+    rmTemp(data);
+  });
+
+  const item = (extra) => ({ title: "SECRETTITLE", severity: "low", path: "a.mjs", scenario: "SECRETSCENARIO", reproduced: true, reproduction: ["SECRETSTEP"], fix: "SECRETFIX", ...extra });
+  const save = (repo, items) => findings.saveFindings(db, { found_by: "crew-hacker", findings: items }, { repo });
+  save(repoA, [item({}), item({ path: "b.mjs", severity: "critical" })]);
+  save(repoB, [item({ title: "other repo", severity: "high" })]);
+
+  const call = async (path, { method = "GET", body, headers = {}, auth = token } = {}) => {
+    const res = await raw(port, path, {
+      method,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: { ...(body === undefined ? {} : { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(JSON.stringify(body)) }), ...(auth ? { "X-Crew-Token": auth } : {}), ...headers },
+    });
+    return res;
+  };
+  const list = async (q = "") => (await call("/api/findings" + q)).json;
+  const one = async (id) => (await list()).findings.find((f) => f.id === id);
+  const put = async (id, body) => call(`/api/findings/${id}`, { method: "PUT", body: { rev: (await one(id)).rev, ...body } });
+  const rows = () => db.prepare("SELECT * FROM finding ORDER BY id").all().map((r) => ({ ...r }));
+
+  test("without the token, with a wrong one or from elsewhere: refused, with no finding text", async () => {
+    const before = rows();
+    const rev = (await one(1)).rev;
+    const cases = [
+      [{ auth: null }, "missing token"],
+      [{ auth: "x".repeat(token.length) }, "bad token"],
+      [{ headers: { Host: "evil.example" } }, "forbidden host"],
+      [{ headers: { Origin: "http://evil.example" } }, "forbidden origin"],
+      [{ headers: { "Sec-Fetch-Site": "cross-site" } }, "cross-site request refused"],
+    ];
+    for (const [opts, error] of cases) {
+      for (const [path, method, body] of [["/api/findings", "GET"], ["/api/findings/1", "GET"], ["/api/findings/1", "PUT", { rev, status: "fixed" }], ["/api/findings/1", "DELETE", { rev }]]) {
+        const r = await call(path, { method, body, ...opts });
+        assert.equal(r.status, 403, `${method} ${path} ${error}`);
+        assert.deepEqual(r.json, { error });
+        assert.doesNotMatch(r.text, /SECRET|other repo/);
+      }
+    }
+    assert.deepEqual(rows(), before);
+    // The other reads need no token: none of them gives away a finding, nor a repo that has only findings.
+    for (const path of ["/api/project", "/api/ideas", "/api/tables", "/api/table?name=finding", "/api/table.csv?name=finding", "/api/context?repo=" + encodeURIComponent(canonRepo(repoA))]) {
+      const r = await call(path, { auth: null });
+      assert.doesNotMatch(r.text, /SECRET|other repo/, path);
+    }
+    for (const path of ["/api/project", "/api/ideas"]) assert.deepEqual((await call(path, { auth: null })).json.repos, [], path);
+    assert.equal((await call("/api/context?repo=" + encodeURIComponent(canonRepo(repoA)), { auth: null })).status, 400);
+  });
+
+  test("GET: full shape, order, counts and the repo filter", async () => {
+    const all = await list();
+    assert.deepEqual(Object.keys(all), ["repos", "counts", "findings"]);
+    assert.deepEqual(all.repos, [canonRepo(repoA), canonRepo(repoB)].sort());
+    assert.deepEqual((await list("?repo=" + encodeURIComponent(canonRepo(repoB)))).repos, all.repos, "the picker keeps every repo");
+    assert.deepEqual(all.counts, { open: 3, fixed: 0, verified: 0, accepted: 0, false_positive: 0 });
+    assert.deepEqual(all.findings.map((f) => f.id), [2, 3, 1]);
+    assert.deepEqual(Object.keys(all.findings[0]), ["id", "repo", "title", "severity", "reproduced", "category", "path", "line", "status", "found_by", "reopened", "created", "updated", "last_seen", "scenario", "reproduction", "fix", "reason", "rev"]);
+    assert.deepEqual([all.findings[0].category, all.findings[0].line, all.findings[0].reason, all.findings[0].reproduction], [null, null, null, ["SECRETSTEP"]]);
+    const b = await list("?repo=" + encodeURIComponent(canonRepo(repoB)));
+    assert.deepEqual([b.findings.map((f) => f.id), b.counts.open], [[3], 1]);
+    assert.equal((await call("/api/findings?repo=//host/share")).status, 400);
+    assert.equal((await call("/api/findings", { method: "POST", body: {} })).status, 405);
+    assert.equal((await call("/api/findings/1")).status, 405);
+  });
+
+  test("PUT: input, reason rules, verified only from fixed, stale rev", async () => {
+    const { rev } = await one(1);
+    const refused = async (body, status, code, id = 1) => {
+      const before = rows();
+      const r = await call(`/api/findings/${id}`, { method: "PUT", body });
+      assert.deepEqual([r.status, r.json.code], [status, code], JSON.stringify(body));
+      assert.deepEqual(rows(), before, "nothing changed");
+    };
+    for (const status of ["accepted", "false_positive"]) {
+      assert.equal((await call("/api/findings/1", { method: "PUT", body: { rev, status } })).json.error, "a reason is required");
+    }
+    for (const body of [{}, { status: "fixed" }, { rev }, { rev, status: "closed" }, { rev, status: "verified" }, { rev, status: "accepted" }, { rev, status: "false_positive" }, { rev, status: "fixed", reason: "no" }, { rev, status: "accepted", reason: 5 }, { rev, status: "accepted", reason: "password=hunter2hunter2" }, { rev, status: "fixed", title: "x" }]) {
+      await refused(body, 400, "BAD_INPUT");
+    }
+    await refused({ rev, status: "fixed" }, 400, "BAD_ID", "F1");
+    await refused({ rev, status: "fixed" }, 404, "NOT_FOUND", 99);
+
+    const fixed = await put(1, { status: "fixed" });
+    assert.deepEqual([fixed.status, fixed.json.status, fixed.json.scenario], [200, "fixed", "SECRETSCENARIO"]);
+    assert.deepEqual(fixed.json, await one(1));
+    await refused({ rev, status: "open" }, 409, "CONFLICT");
+    assert.equal((await put(1, { status: "verified" })).json.status, "verified");
+    const accepted = await put(1, { status: "accepted", reason: "Local tool only" });
+    assert.deepEqual([accepted.json.status, accepted.json.reason], ["accepted", "Local tool only"]);
+    assert.deepEqual([(await put(1, { status: "open" })).json.reason, (await put(1, { status: "false_positive", reason: "Not reachable" })).json.status], [null, "false_positive"]);
+  });
+
+  test("DELETE: a stale rev keeps the finding, the current one removes it", async () => {
+    const del = (id, body) => call(`/api/findings/${id}`, { method: "DELETE", body });
+    const { rev } = await one(3);
+    assert.equal((await del(3)).json.code, "BAD_INPUT");
+    await put(3, { status: "fixed" });
+    const stale = await del(3, { rev });
+    assert.deepEqual([stale.status, stale.json.code, rows().length], [409, "CONFLICT", 3]);
+    const gone = await del(3, { rev: (await one(3)).rev });
+    assert.deepEqual([gone.status, gone.json, rows().length], [200, { id: 3, deleted: true }, 2]);
+    assert.equal((await del(3, { rev })).status, 404);
+  });
+
+  test("no finding table: empty list, writes are NOT_FOUND", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const bare = new DatabaseSync(":memory:");
+    server.setDb(bare);
+    try {
+      assert.deepEqual(await list(), { repos: [], counts: { open: 0, fixed: 0, verified: 0, accepted: 0, false_positive: 0 }, findings: [] });
+      for (const method of ["PUT", "DELETE"]) {
+        const r = await call("/api/findings/1", { method, body: method === "PUT" ? { rev: "x", status: "fixed" } : { rev: "x" } });
+        assert.equal(r.json.code, "NOT_FOUND", method);
+      }
+    } finally {
+      server.setDb(db);
+      bare.close();
+    }
+  });
+});
+
+describe("dashboard one-time code (in process)", { skip }, async () => {
+  const { createDashboardServer } = await import(repoUrl("scripts/dashboard/server.mjs"));
+  const servers = [];
+  after(() => {
+    for (const s of servers) {
+      s.close();
+      s.closeAllConnections();
+    }
+  });
+  const start = async (opts) => {
+    const server = createDashboardServer(opts);
+    servers.push(server);
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const { port } = server.address();
+    const post = (path, { body = {}, headers = {} } = {}) => {
+      const text = JSON.stringify(body);
+      return raw(port, path, { method: "POST", body: text, headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(text), ...headers } });
+    };
+    const create = (headers = { "X-Crew-Token": server.token }) => post("/api/open-code", { headers });
+    const redeem = (code, headers) => post("/api/open-code/redeem", { body: { code }, headers });
+    return { server, port, create, redeem };
+  };
+
+  test("creating needs the token; a code works once", async () => {
+    const { server, port, create, redeem } = await start();
+    for (const headers of [{}, { "X-Crew-Token": "x".repeat(server.token.length) }]) {
+      const r = await create(headers);
+      assert.equal(r.status, 403);
+      assert.equal(r.json.code, undefined);
+    }
+    const made = await create();
+    assert.equal(made.status, 200);
+    assert.deepEqual(Object.keys(made.json), ["code"]);
+    assert.match(made.json.code, /^[A-Za-z0-9_-]{43}$/);
+    const first = await redeem(made.json.code);
+    assert.deepEqual([first.status, first.json], [200, { token: server.token }]);
+    for (const code of [made.json.code, "x".repeat(43), "", 5, undefined]) {
+      const r = await redeem(code);
+      assert.equal(r.status, 403, String(code));
+      assert.equal(typeof r.json.error, "string");
+      assert.equal(r.json.token, undefined);
+    }
+    for (const path of ["/api/open-code", "/api/open-code/redeem"]) assert.equal((await raw(port, path)).status, 405, path);
+  });
+
+  test("a foreign Host, Origin or site is refused and does not spend the code", async () => {
+    const { server, create, redeem } = await start();
+    const { code } = (await create()).json;
+    for (const headers of [{ Host: "evil.example" }, { Origin: "http://evil.example" }, { "Sec-Fetch-Site": "cross-site" }, { "Sec-Fetch-Site": "same-site" }]) {
+      const r = await redeem(code, headers);
+      assert.equal(r.status, 403, JSON.stringify(headers));
+      assert.equal(r.json.token, undefined);
+      assert.equal((await create({ "X-Crew-Token": server.token, ...headers })).status, 403, JSON.stringify(headers));
+    }
+    assert.equal((await redeem(code)).status, 200);
+  });
+
+  test("a code expires; only a few are live at a time", async () => {
+    const short = await start({ codeTtlMs: 20 });
+    const { code } = (await short.create()).json;
+    await sleep(60);
+    assert.equal((await short.redeem(code)).status, 403);
+
+    const many = await start();
+    const codes = [];
+    for (let i = 0; i < 6; i++) codes.push((await many.create()).json.code);
+    assert.equal((await many.redeem(codes[0])).status, 403, "the oldest is dropped");
+    for (const c of codes.slice(1)) assert.equal((await many.redeem(c)).status, 200);
+  });
+});

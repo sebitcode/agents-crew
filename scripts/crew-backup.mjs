@@ -22,7 +22,8 @@ Options:
   -h, --help               show this help
 
 Files: <log dir>/backups/<YYYY-MM>/<session_id>.jsonl.br plus index.json.
-Settings (config.json or .agents-crew.json): "backup": { "enabled": true, "keep_days": 90, "max_mb": 500 }
+Settings (your config.json): "backup": { "enabled": true, "keep_days": 90, "max_mb": 500 }
+  A repo's .agents-crew.json can only set "enabled": false.
 Environment:
   AGENTS_CREW_LOG_DIR   log folder (default ~/.agents-crew)
   AGENTS_CREW_BACKUP=off  no automatic backups (hooks) and no run
@@ -94,7 +95,9 @@ if (cmd === "list") {
     fail(e?.code === "E2BIG" ? "backup is too large to show as text; use --raw" : `${id}: ${e?.message ?? "failed"}`);
   }
 } else {
+  if (settings.noPrune) fail(`nothing pruned: fix your config first (${settings.noPrune})`);
   const r = pruneBackups(settings, { waitMs: 5000 });
   if (r.busy) fail("another backup is running; try again in a moment");
-  console.log(`pruned ${r.removed.length} backup(s) (keep_days ${settings.keepDays}, max_mb ${settings.maxMb})`);
+  if (r.rebuilt) console.log(`${r.rebuilt}, list rebuilt from the stored files; nothing pruned in this run. Check \`crew backup list\`, then prune again.`);
+  else console.log(`pruned ${r.removed.length} backup(s) (keep_days ${settings.keepDays}, max_mb ${settings.maxMb})`);
 }

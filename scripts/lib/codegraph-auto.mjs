@@ -7,22 +7,38 @@
 
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureLogDir, findOnPath, gitRoot, logDir, unsafeRoot } from "../hooks/lib.mjs";
 import { systemCmd } from "./claude-plugin.mjs";
-import { accountHome, codegraphDir, codegraphProblem, gitDir, gitSafeEnv, guardedRoot, inside, safePathEnv } from "./safety.mjs";
+import { accountHome, codegraphDir, codegraphProblem, gitDir, gitSafeEnv, guardedRoot, inside, present, safePathEnv } from "./safety.mjs";
 
 export const THROTTLE_MS = 10 * 60 * 1000;
 // The longest one `codegraph` call of `crew init` may take.
 export const INIT_TIMEOUT = 600_000;
 
-const sameKey = (p) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
+export const sameKey = (p) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
 
 export const codegraphAutoOn = (env = process.env) =>
   String(env.AGENTS_CREW_CODEGRAPH_AUTO ?? "on").toLowerCase() !== "off";
+
+function badGit(root) {
+  try {
+    const at = lstatSync(join(root, ".git"));
+    if (at.isSymbolicLink()) return true;
+    if (!at.isFile()) return false;
+  } catch {
+    return false; // no .git here
+  }
+  try {
+    gitDir(root);
+    return false;
+  } catch {
+    return true;
+  }
+}
 
 // What to do for this session. Pure apart from reading the file system.
 // t: toolkit() result. Returns { action: "off" | "none" | "init" | "sync", root? }.
@@ -31,7 +47,8 @@ export function codegraphPlan({ t, cwd, source, env = process.env, home = accoun
   if (!t?.codegraph) return { action: "none" };
   if (source === "compact") return { action: "none" }; // same chat continues; it was handled at its start
   // A .codegraph that a clone could use against the user (link, embedded git repo) is left alone.
-  const refused = (root) => unsafeRoot(root, home) || codegraphProblem(root) !== null;
+  // So is a .git that is a link or names another machine: git would follow it.
+  const refused = (root) => unsafeRoot(root, home) || badGit(root) || codegraphProblem(root) !== null;
   if (t.codegraphIndex) {
     const root = dirname(t.codegraphIndex);
     return refused(root) ? { action: "none" } : { action: "sync", root };
@@ -58,15 +75,18 @@ const idFile = (root) => join(gitDir(root), "agents-crew-id");
 
 function readId(root) {
   try {
-    return readFileSync(idFile(root), "utf8").trim() || null;
+    const file = idFile(root);
+    return (lstatSync(file).isFile() && readFileSync(file, "utf8").trim()) || null;
   } catch {
     return null;
   }
 }
 
-function ensureId(root) {
+export function ensureId(root) {
   try {
-    writeFileSync(idFile(root), `${randomUUID()}\n`, { flag: "wx" });
+    // Even an exclusive create follows a link on Windows, so look first.
+    const file = idFile(root);
+    if (!present(file)) writeFileSync(file, `${randomUUID()}\n`, { flag: "wx" });
   } catch {
     // It exists already, or the git folder cannot be written.
   }
@@ -152,6 +172,12 @@ export function clearRefused(root) {
   if (refused !== undefined) writeStamp(root, rest);
 }
 
+// The hook's background `init` or `sync` ended with an error. The next run's record replaces it.
+export function markFailed(root, code) {
+  const prev = readStamp(root);
+  if (prev) writeStamp(root, { ...prev, failed: Number.isInteger(code) ? code : -1 });
+}
+
 // true when this repo was handled less than THROTTLE_MS ago (by any chat). Otherwise records now and returns false.
 // extra: fields to store in the stamp, e.g. { created: true }. An earlier created:true is kept.
 export function throttled(root, now = Date.now(), extra = {}) {
@@ -207,7 +233,7 @@ export function initInProgress(root, now = Date.now()) {
   if (!createdByHook(root)) return false;
   if (existsSync(join(root, codegraphDir(), "codegraph.db"))) return false;
   const age = now - Number(d.at);
-  return childRunning(root) || (age >= 0 && age < THROTTLE_MS);
+  return childRunning(root) || (d.failed === undefined && age >= 0 && age < THROTTLE_MS);
 }
 
 // true while the hook's background `init` of this repo runs and has written no index file yet.
@@ -281,6 +307,9 @@ export function codegraphAuto({ t, cwd, source, bin: binIn, starter = start }) {
     // What the last check found. It stays until a check passes.
     const why = refusal(plan.root);
     const refused = why ? { refused: why } : {};
+    // Read before throttled() starts a new record.
+    const last = readStamp(plan.root)?.failed;
+    if (Number.isInteger(last)) refused.failed = last;
     // A child from an earlier chat still runs: never start a second one, whatever the throttle says.
     if (childRunning(plan.root)) return { ...plan, ...refused, started: false, indexing: plan.action === "init" };
     if (throttled(plan.root, Date.now(), plan.action === "init" ? { created: true } : {})) {

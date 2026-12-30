@@ -108,17 +108,49 @@ function lstatOrNull(path) {
 
 // ---------- state files ----------
 
-function readState() {
+// {} when the file is absent. One that exists and does not parse is never taken for empty: that would be
+// written back. CONFLICT, so the dashboard answers 409 with the message.
+function readStateFile(path) {
+  let data;
   try {
-    const data = JSON.parse(readFileSync(agentsStatePath(), "utf8"));
-    const base = {};
-    if (isObj(data) && isObj(data.base)) {
-      for (const [k, v] of Object.entries(data.base)) if (isAgentId(k) && typeof v === "string") base[k] = v;
-    }
-    const disabled = isObj(data) && Array.isArray(data.disabled) ? data.disabled.filter(isAgentId) : [];
-    return { disabled: [...new Set(disabled)].sort(), base };
+    data = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")); // an editor may add a BOM
+  } catch (err) {
+    if (err?.code === "ENOENT") return {};
+  }
+  if (!isObj(data)) {
+    const effect = path === agentsStatePath() ? " Until then, agents you disabled can run." : "";
+    throw new AgentError("CONFLICT", `${path} cannot be read as a JSON object. Fix or delete it.${effect} It was not changed.`);
+  }
+  return data;
+}
+
+function readState() {
+  const data = readStateFile(agentsStatePath());
+  const base = {};
+  if (isObj(data.base)) {
+    for (const [k, v] of Object.entries(data.base)) if (isAgentId(k) && typeof v === "string") base[k] = v;
+  }
+  const disabled = Array.isArray(data.disabled) ? data.disabled.filter(isAgentId) : [];
+  return { disabled: [...new Set(disabled)].sort(), base };
+}
+
+// For listing and showing only: writers use readState(), which throws.
+function shownState() {
+  try {
+    return readState();
   } catch {
     return { disabled: [], base: {} };
+  }
+}
+
+// Why a state file cannot be used, or null.
+export function stateProblem() {
+  try {
+    readState();
+    readSyncState();
+    return null;
+  } catch (err) {
+    return err.message;
   }
 }
 
@@ -130,16 +162,12 @@ function writeState(state) {
 }
 
 function readSyncState() {
-  try {
-    const data = JSON.parse(readFileSync(syncPath(), "utf8"));
-    const claude = {};
-    if (isObj(data) && isObj(data.claude)) {
-      for (const [k, v] of Object.entries(data.claude)) if (isAgentId(k) && typeof v === "string") claude[k] = v;
-    }
-    return { claude };
-  } catch {
-    return { claude: {} };
+  const data = readStateFile(syncPath());
+  const claude = {};
+  if (isObj(data.claude)) {
+    for (const [k, v] of Object.entries(data.claude)) if (isAgentId(k) && typeof v === "string") claude[k] = v;
   }
+  return { claude };
 }
 
 // ---------- ids and paths ----------
@@ -317,7 +345,7 @@ function describe(id, cat, state) {
 
 export function listAgents() {
   const cat = agentCatalog();
-  const state = readState();
+  const state = shownState();
   const ids = [...new Set([...cat.plugin.keys(), ...cat.user.keys()])].filter(isAgentId).sort();
   return ids.map((id) => describe(id, cat, state).entry);
 }
@@ -326,7 +354,7 @@ export function getAgent(id) {
   assertId(id);
   const cat = agentCatalog();
   if (!cat.plugin.has(id) && !cat.user.has(id)) throw new AgentError("NOT_FOUND", `No agent ${id}.`);
-  const { entry, file, plugin } = describe(id, cat, readState());
+  const { entry, file, plugin } = describe(id, cat, shownState());
   const eff = file && !file.invalid ? file : file ?? plugin;
   const out = { ...entry, body: eff.body };
   if (entry.source === "override") out.pluginBody = plugin.body;
@@ -353,8 +381,8 @@ export function addAgent(input) {
     body: normalizeBody(input.body),
   };
   const path = userFile(input.id);
+  const state = readState(); // before anything is written
   writeAtomic(path, serialize(fields));
-  const state = readState();
   // A stale disabled entry from an earlier agent with this id must not hide the new one.
   if (state.disabled.includes(input.id)) {
     state.disabled = state.disabled.filter((d) => d !== input.id);
@@ -375,6 +403,7 @@ export function editAgent(id, patch) {
   const inPlugin = cat.plugin.has(id);
   if (!inUser && !inPlugin) throw new AgentError("NOT_FOUND", `No agent ${id}.`);
   const path = userFile(id);
+  readState(); // fails before anything is written
   let current;
   let pluginHash = null;
   if (inUser) {
@@ -429,8 +458,8 @@ export function resetAgent(id) {
   assertId(id);
   const cat = agentCatalog();
   if (!cat.plugin.has(id) || !cat.user.has(id)) throw new AgentError("NOT_FOUND", `Agent ${id} has no override to reset.`);
+  const state = readState(); // before anything is deleted
   unlinkIfExists(userFile(id));
-  const state = readState();
   if (id in state.base) {
     delete state.base[id];
     writeState(state);
@@ -492,7 +521,8 @@ function defaultClaudeDir() {
 }
 
 // Copies active user agents to <claudeDir>/agents. Only touches files whose sha256 equals what we recorded.
-// Returns { written, removed, conflicts }, or { error } on failure. Never throws.
+// Returns { written, removed, conflicts, invalid }, or { error } on failure. Never throws.
+// invalid: ids of active user agent files with a mistake; they are not copied.
 export function syncClaude({ claudeDir } = {}) {
   try {
     const targetDir = join(resolve(claudeDir || defaultClaudeDir()), "agents");
@@ -506,6 +536,7 @@ export function syncClaude({ claudeDir } = {}) {
     let dirty = false;
 
     const active = new Map();
+    const invalid = [];
     for (const id of cat.user.keys()) {
       if (disabled.has(id) || !isAgentId(id)) continue;
       try {
@@ -514,6 +545,7 @@ export function syncClaude({ claudeDir } = {}) {
         active.set(id, buf);
       } catch {
         // Invalid or unreadable user file: do not push it to Claude Code.
+        invalid.push(id);
       }
     }
 
@@ -569,7 +601,7 @@ export function syncClaude({ claudeDir } = {}) {
     }
 
     if (dirty) writeAtomic(syncPath(), JSON.stringify({ claude: rec }, null, 2) + "\n");
-    return { written, removed, conflicts: [...new Set(conflicts)].sort() };
+    return { written, removed, conflicts: [...new Set(conflicts)].sort(), invalid: invalid.sort() };
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   }

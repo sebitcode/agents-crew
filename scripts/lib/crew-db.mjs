@@ -9,7 +9,7 @@ import { baselineUsd, costUsd } from "./pricing.mjs";
 import { MOVED_KINDS, derivedTopics, extractKeywords } from "./notes.mjs";
 import { adoptPending } from "./memories.mjs";
 
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
 const MOVE_VERSION = 6; // the step that moves rows out of `note`; only DBs below it need the backup
 const HEAD_BYTES = 256;
 
@@ -161,6 +161,29 @@ const MIGRATIONS = [
         reason TEXT NOT NULL,
         created TEXT,
         PRIMARY KEY(idea_id, agent)
+      );
+    `);
+  },
+  // v10: the findings of crew-hacker (see lib/findings.mjs). Additive and idempotent.
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS finding (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repo TEXT NOT NULL,
+        title TEXT NOT NULL,
+        severity TEXT NOT NULL CHECK(severity IN ('critical','high','medium','low')),
+        reproduced INTEGER NOT NULL DEFAULT 0 CHECK(reproduced IN (0,1)),
+        category TEXT,
+        path TEXT NOT NULL,
+        line INTEGER,
+        scenario TEXT NOT NULL,
+        reproduction TEXT,
+        fix TEXT,
+        status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','fixed','verified','accepted','false_positive')),
+        reason TEXT,
+        found_by TEXT NOT NULL,
+        reopened INTEGER NOT NULL DEFAULT 0,
+        created TEXT, updated TEXT, last_seen TEXT
       );
     `);
   },
@@ -414,7 +437,7 @@ export async function openDb(file = join(logDir(), "crew.db"), opts = {}) {
         throw e;
       }
     }
-    if (userVersion() === SCHEMA_VERSION) sweepMovedKinds(db, wait);
+    if (userVersion() >= SCHEMA_VERSION) sweepMovedKinds(db, wait);
     db.crewPricing = opts?.pricing;
     return db;
   } finally {
@@ -993,10 +1016,12 @@ export function daily(db, opts = {}) {
 // ---- Raw table browser (read-only). Table names come only from this fixed allow-list. ----
 export const DATA_TABLES = ["session", "dispatch", "meta", "agent_map", "note", "todo", "memory", "rule", "opinion", "idea", "idea_round"];
 const qid = (name) => `"${String(name).replaceAll('"', '""')}"`;
+// finding is not served by the table browser or its CSV (dashboard GETs need no token): only admin sees it.
+const ADMIN_TABLES = [...DATA_TABLES, "finding"];
 
-function existingTables(db) {
+function existingTables(db, names = DATA_TABLES) {
   const have = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name));
-  return DATA_TABLES.filter((t) => have.has(t));
+  return names.filter((t) => have.has(t));
 }
 
 function tableColumns(db, table) {
@@ -1057,12 +1082,12 @@ export function tableCsv(page) {
   return lines.join("\r\n") + "\r\n";
 }
 
-// ---- Admin: info, backup, vacuum, reindex, reset. Notes, rules and ideas live only in the DB: only resetDb
+// ---- Admin: info, backup, vacuum, reindex, reset. Notes, rules, ideas and findings live only in the DB: only resetDb
 // with includeNotes deletes them. Log files are never touched. ----
 
 // Tables filled only by ingest (rebuilt from the log) and the meta keys that track the ingest position.
 const LOG_TABLES = ["session", "dispatch", "agent_map"];
-const USER_TABLES = ["note", "todo", "memory", "rule", "opinion", "idea", "idea_round"];
+const USER_TABLES = ["note", "todo", "memory", "rule", "opinion", "idea", "idea_round", "finding"];
 const INGEST_META = ["log_offset", "log_head_len", "log_head_hash", "last_started_ts"];
 
 const fileSize = (p) => {
@@ -1081,7 +1106,7 @@ const countRows = (db, tables) => {
 
 export function dbInfo(db, { file = logPath() } = {}) {
   const path = dbPathOf(db);
-  const tables = listTables(db).map(({ name, rows }) => ({ name, rows }));
+  const tables = Object.entries(countRows(db, existingTables(db, ADMIN_TABLES))).map(([name, rows]) => ({ name, rows }));
   const offset = Number(getMeta(db, "log_offset") ?? 0);
   return {
     path,
@@ -1096,7 +1121,7 @@ export function dbInfo(db, { file = logPath() } = {}) {
 
 const pad = (n) => String(n).padStart(2, "0");
 
-// Consistent copy via VACUUM INTO. Refuses to overwrite. Returns the destination path.
+// Consistent copy via VACUUM INTO, readable by the owner only. Refuses to overwrite. Returns the destination path.
 export function backupDb(db, dest) {
   if (!dest) {
     const d = new Date();
@@ -1109,6 +1134,11 @@ export function backupDb(db, dest) {
   if (existsSync(dest)) throw new Error(`backup target exists: ${dest}`);
   mkdirSync(dirname(dest), { recursive: true, ...(process.platform === "win32" ? {} : { mode: 0o700 }) });
   db.exec(`VACUUM INTO '${String(dest).replaceAll("'", "''")}'`);
+  try {
+    chmodSync(dest, 0o600);
+  } catch {
+    // A filesystem without modes: the copy is still good.
+  }
   return dest;
 }
 
@@ -1134,7 +1164,7 @@ function ingestWholeLocked(db, file) {
   for (const sid of st.touched) if (sid) linkRetries(db, sid);
 }
 
-// Rebuild session/dispatch/agent_map from log.1.jsonl + log.jsonl. Notes, todos, memories, rules and ideas are untouched.
+// Rebuild session/dispatch/agent_map from log.1.jsonl + log.jsonl. Notes, todos, memories, rules, ideas and findings are untouched.
 export function reindex(db, { file = logPath() } = {}) {
   const have = existingTables(db).filter((t) => LOG_TABLES.includes(t));
   const before = countRows(db, have);
@@ -1158,10 +1188,10 @@ export function reindex(db, { file = logPath() } = {}) {
   return { backup, before, after: countRows(db, have) };
 }
 
-// Clear the log-derived tables and skip everything currently in the log. Notes, todos, memories, rules and ideas stay unless includeNotes. Always backs up first.
+// Clear the log-derived tables and skip everything currently in the log. Notes, todos, memories, rules, ideas and findings stay unless includeNotes. Always backs up first.
 export function resetDb(db, { includeNotes = false, file = logPath() } = {}) {
   const backup = backupDb(db);
-  const cleared = existingTables(db).filter((t) => LOG_TABLES.includes(t) || (includeNotes && USER_TABLES.includes(t)));
+  const cleared = existingTables(db, ADMIN_TABLES).filter((t) => LOG_TABLES.includes(t) || (includeNotes && USER_TABLES.includes(t)));
   // Offset = end of the last complete line, as ingest computes it; a partial tail is read once finished.
   let offset = 0;
   if (existsSync(file)) {

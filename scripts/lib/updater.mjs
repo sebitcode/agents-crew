@@ -256,6 +256,11 @@ async function codexPlugin(ctx) {
   return { bin, has: res.code === 0 && codexHasPlugin(clean(res.text)), error: res.code === 0 ? null : tail(res) };
 }
 
+const INSTALLER = "https://raw.githubusercontent.com/sebitcode/agents-crew/main/install";
+const reinstallHint = (win) =>
+  `run the installer again: ${win ? `irm ${INSTALLER}.ps1 | iex` : `curl -fsSL ${INSTALLER}.sh | bash`}` +
+  " (a project install: from a clone, git pull, then pnpm opencode:install --dest <folder>)";
+
 // The crew plugin: Claude Code, Codex, the launcher and the OpenCode copies.
 async function updatePlugin(ctx, root, dry, latest = "unknown") {
   const before = installedEntry(ctx.env)?.version ?? versionOf(root);
@@ -325,7 +330,12 @@ async function updatePlugin(ctx, root, dry, latest = "unknown") {
   ctx.log("Restart open chats to load it.");
   if (!ok) return { before, ...row("failed", next.version, "see the output above") };
   if (todo.length) return { before, ...row("needs action", next.version, todo.join("; ")) };
-  if (next.version === before && newer(latest, before)) return { before, ...stillOld(before, latest) };
+  if (next.version === before && newer(latest, before)) {
+    const still = stillOld(before, latest);
+    // With OpenCode only, nothing above downloads the plugin: say what does.
+    if (!entry && !codex.has && readInstallTargets().length) still.note += `: ${reinstallHint(ctx.win)}`;
+    return { before, ...still };
+  }
   return { before, ...changed(before, next.version) };
 }
 

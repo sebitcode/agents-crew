@@ -15,6 +15,8 @@ if (!process.env.CREW_TEST_HOME) {
     if (k.startsWith("AGENTS_CREW_") || ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME"].includes(k)) delete process.env[k];
   }
   Object.assign(process.env, { CREW_TEST_HOME: home, HOME: home, USERPROFILE: home });
+  // A hook started by a test must not run the real caveman-blocks on a test repo, or on this one.
+  process.env.AGENTS_CREW_BLOCKS_AUTO = "off";
   process.on("exit", () => {
     try {
       rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

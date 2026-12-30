@@ -248,8 +248,9 @@
         "aria-pressed": r.id === state.session ? "true" : "false", title: "Session " + r.id,
         "aria-label": "Show dispatches of session started " + fmtTime(r.started) + (r.first_task ? ": " + trunc(r.first_task, 60) : "") + " (" + r.id + ")",
         text: fmtTime(r.started) });
+      if (r.id === state.session) state.sessionTotal = r.dispatches;
       btn.addEventListener("click", function () {
-        state.session = r.id; renderSessionsSelection();
+        state.session = r.id; state.sessionTotal = r.dispatches; renderSessionsSelection();
         loadDetail(snap()).catch(function (e) { showError(e && e.message ? e.message : "Unknown error"); });
       });
       var first = el("td", null, btn);
@@ -285,6 +286,7 @@
       if (state.session !== sid) return;
       clear(body);
       body.appendChild(el("p", { class: "muted mono", text: "Session " + sid }));
+      if (rows.length >= 200 && state.sessionTotal > rows.length) body.appendChild(el("p", { class: "muted", text: "Showing " + rows.length + " of " + fmtNum(state.sessionTotal) + " dispatches." }));
       if (!rows.length) { body.appendChild(el("p", { class: "state", text: "No dispatches recorded for this session." })); return; }
       var t = el("table");
       head(t, [["Time"], ["Role"], ["Model"], ["Effort"], ["Status"], ["Duration", "num"], ["Tokens", "num"], ["Cost", "num"], ["Task"]]);
@@ -378,8 +380,11 @@
 
   // Never drops a request: a call while busy sets pending, re-run once afterwards.
   function refresh() {
+    // Loading now would show the read-only notes before the editing key has arrived.
+    if (agPending) return Promise.resolve();
     if (state.tab === "project") return pjLoad();
     if (state.tab === "ideas") return idLoad();
+    if (state.tab === "findings") return fdLoad();
     if (state.tab === "context") return cxLoad();
     if (state.tab === "data") return loadData();
     if (state.tab === "sessions") return loadSessions();
@@ -397,7 +402,7 @@
 
   function setAuto(on) {
     if (state.timer) { clearInterval(state.timer); state.timer = null; }
-    if (on) state.timer = setInterval(function () { if (!document.hidden && (state.tab === "overview" || state.tab === "project" || state.tab === "ideas" || state.tab === "context" || state.tab === "sessions")) refresh(); }, 15000);
+    if (on) state.timer = setInterval(function () { if (!document.hidden && (state.tab === "overview" || state.tab === "project" || state.tab === "ideas" || state.tab === "findings" || state.tab === "context" || state.tab === "sessions")) refresh(); }, 15000);
   }
 
   // ---- Data tab: read-only browser over the raw SQLite tables ----
@@ -464,7 +469,9 @@
     $("d-range").textContent = from + "\u2013" + to + " of " + fmtNum(page.total);
     $("d-prev").disabled = page.offset <= 0;
     $("d-next").disabled = page.offset + page.limit >= page.total;
-    $("d-csv").setAttribute("href", "/api/table.csv?" + dataParams({ limit: 5000, offset: page.offset }).toString());
+    // The file always starts at the first row, whatever page is shown.
+    $("d-csv").setAttribute("href", "/api/table.csv?" + dataParams({ limit: 5000, offset: 0 }).toString());
+    $("d-csv").textContent = page.total > 5000 ? "Download CSV (first 5000 of " + fmtNum(page.total) + ")" : "Download CSV";
     $("d-status").textContent = page.total ? "" : "No rows" + (data.q ? " match this search." : ".");
   }
 
@@ -664,9 +671,12 @@
     var box = $("s-list");
     var key = JSON.stringify([sx.q, sxDayKey(new Date().toISOString()), sx.repos, sx.items.map(function (r) { return [r.id, r.title, r.messages, r.last_ts, r.images, r.cwd]; })]);
     var shown = sx.items.length;
-    $("s-count").textContent = !sx.total ? (sx.q ? "No chat matches this search." : "No saved chats yet. A copy is saved when a chat ends.")
+    var count = !sx.total ? (sx.q ? "No chat matches this search." : sx.off ? "" : "No saved chats yet. A copy is saved when a chat ends.")
       : shown < sx.total ? "Showing " + fmtNum(shown) + " of " + fmtNum(sx.total) + ". Narrow the search to see others."
       : plural(sx.total, "chat");
+    if (sx.off) count = (count ? count.replace(/\.?$/, ". ") : "") + "Backups are off: new chats are not saved. To turn them on, remove `AGENTS_CREW_BACKUP=off` from your environment, or set `backup.enabled` to true in the crew config.";
+    // Rewritten only when it changes: it is a live region.
+    if ($("s-count").getAttribute("data-raw") !== count) pjRich($("s-count"), count).setAttribute("data-raw", count);
     if (key === sx.listKey) return;
     sx.listKey = key;
     var focused = box.contains(document.activeElement) ? document.activeElement.getAttribute("data-id") : null, top = box.scrollTop;
@@ -730,7 +740,7 @@
     return Promise.all([fetchJson("/api/backups?" + p.toString()), repos]).then(function (r) {
       if (seq !== sx.listSeq) return;
       showError("");
-      sx.items = r[0].items; sx.total = r[0].total; sx.repos = r[1];
+      sx.items = r[0].items; sx.total = r[0].total; sx.repos = r[1]; sx.off = r[0].disabled === true;
       renderSessList();
       sxNear();
       $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
@@ -2034,13 +2044,14 @@
     return fetchJson("/api/agents").then(function (rows) {
       var ids = (Array.isArray(rows) ? rows : []).map(function (a) { return a.id; }).filter(function (id) { return /^crew-/.test(id); });
       var sel = $("cx-role");
+      cx.rolesDone = true; cx.rolesError = "";
       if (sel.getAttribute("data-sig") === ids.join()) return;
       sel.setAttribute("data-sig", ids.join());
       clear(sel);
       ids.forEach(function (id) { sel.appendChild(el("option", { value: id, text: id })); });
       if (ids.indexOf(cx.role) < 0) cx.role = ids.indexOf("crew-builder") >= 0 ? "crew-builder" : ids[0] || "";
       sel.value = cx.role;
-    }).catch(function () { /* the role select stays as it is */ });
+    }).catch(function (e) { cx.rolesDone = true; cx.rolesError = e.message || "The dashboard did not answer."; }); // the role select stays as it is
   }
   function cxRepoSelect() {
     var sel = $("cx-repo"), names = baseCounts(cx.repos);
@@ -2061,7 +2072,7 @@
   function cxLoad() {
     if (!cx.query) cxLoading();
     var had = cx.role;
-    cxRoles().then(function () { if (!had && cx.role && cx.moment === "subagent" && state.tab === "context") cxFetch(); });
+    cxRoles().then(function () { if (!had && cx.repo && cx.moment === "subagent" && state.tab === "context") cxFetch(); });
     return cxRepos().then(function () {
       if (!cx.picked || !cxMatch(cx.repos, cx.repo)) {
         cx.repo = (pj.repo && cxMatch(cx.repos, pj.repo)) || cxMatch(cx.repos, cx.recent) || cx.repos[0] || "";
@@ -2088,7 +2099,18 @@
       cxState(el("div", { class: "panel state" }, el("p", { text: "No repo yet. A repo is listed after its first chat, todo or memory." })));
       return Promise.resolve();
     }
-    if (cx.moment === "subagent" && !cx.role) return Promise.resolve();
+    if (cx.moment === "subagent" && !cx.role) {
+      // No answer can be asked for, so the preview of another moment must not stay.
+      cx.seq++; cx.base = ""; cx.query = "";
+      $("cx-body").hidden = true;
+      if (!cx.rolesDone) cxLoading();
+      else cxProblem(cx.rolesError ? "Could not load the roles." : "No crew role to preview.", cx.rolesError, function () {
+        cx.rolesDone = false;
+        cxLoading();
+        cxRoles().then(cxFetch);
+      });
+      return Promise.resolve();
+    }
     var p = new URLSearchParams(); p.set("repo", cx.repo); p.set("moment", cx.moment);
     if (cx.moment === "prompt") p.set("prompt", $("cx-prompt").value);
     if (cx.moment === "subagent") p.set("role", cx.role);
@@ -2327,7 +2349,7 @@
     }
   }
   // navigator.clipboard needs a secure context; the old command works without one.
-  function cxCopyText(text, button, out, failed) {
+  function cxCopyText(text, button, out, failed, done) {
     function old() {
       var t = el("textarea", { class: "sr", readonly: "", "aria-hidden": "true", tabindex: "-1" });
       t.value = text;
@@ -2339,7 +2361,7 @@
       button.focus({ preventScroll: true });
       return done;
     }
-    function say(ok) { out.textContent = ok ? "Copied " + fmtNum(text.length) + " characters." : failed; }
+    function say(ok) { out.textContent = ok ? done || "Copied " + fmtNum(text.length) + " characters." : failed; }
     out.textContent = "";
     if (window.isSecureContext && navigator.clipboard) navigator.clipboard.writeText(text).then(function () { say(true); }, function () { say(old()); });
     else say(old());
@@ -2639,29 +2661,85 @@
   var AG_PROTECTED = "crew-builder is the only role that edits code; without it the lead cannot delegate edits. ";
   var AG_BASE_HINT = "Plugin version changed since your edit: Edit \u203A Show plugin version to compare, or Reset.";
 
-  // The write token comes from the URL fragment (#t=<token>, opened by `crew server open`), is kept in
-  // sessionStorage for this tab and removed from the address bar. The server never puts it in the page.
-  var agTokenValue = (function () {
-    var tok = "";
-    try {
-      var m = /(?:^#|&)t=([A-Za-z0-9_-]+)(?:&|$)/.exec(location.hash);
-      if (m) {
-        tok = m[1];
-        try { sessionStorage.setItem("crew-token", tok); } catch (e) { /* storage blocked: token lasts until reload */ }
-        try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { /* ignore */ }
-      } else {
-        tok = sessionStorage.getItem("crew-token") || "";
-      }
-    } catch (e) { tok = ""; }
-    return tok;
-  })();
+  // The URL fragment (#c=<code>, opened by `crew server open`) holds a code that works once. It is removed
+  // from the address bar and redeemed for the write token, which is kept in sessionStorage for this tab.
+  // The server never puts the token in the page or in a URL.
+  var agTokenValue = "", agPending = null, agWas = ""; // agPending: the redeem, while it runs
+  try { agTokenValue = sessionStorage.getItem("crew-token") || ""; } catch (e) { agTokenValue = ""; }
+
+  // Takes the code out of the address bar.
+  function agTakeCode() {
+    var m = /(?:^#|&)c=([A-Za-z0-9_-]+)(?:&|$)/.exec(location.hash);
+    if (!m) return "";
+    try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { /* ignore */ }
+    return m[1];
+  }
+  // Gives up after 10 s, so that a server that does not answer cannot leave the page waiting.
+  function agTimed(path, opts) {
+    var abort = new AbortController(), timer = setTimeout(function () { abort.abort(); }, 10000);
+    opts.signal = abort.signal;
+    return fetch(path, opts).then(function (res) {
+      return res.text().then(function (t) { return { ok: res.ok, status: res.status, text: t }; });
+    }).finally(function () { clearTimeout(timer); });
+  }
+  // Whether the key this tab already holds is still accepted.
+  function agKeyWorks() {
+    if (!agTokenValue) return Promise.resolve(false);
+    return agTimed("/api/findings", { headers: { Accept: "application/json", "X-Crew-Token": agTokenValue } })
+      // Only a refusal drops the key: a timeout or a server fault says nothing about it.
+      .then(function (r) { return r.status !== 403; }, function () { return true; });
+  }
+  function agRedeem(code) {
+    clear($("link-note"));
+    return agTimed("/api/open-code/redeem", { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify({ code: code }) })
+      .then(function (r) {
+        if (!r.ok) throw r;
+        var j = JSON.parse(r.text);
+        if (!j || typeof j.token !== "string" || !j.token) throw new Error("no token");
+        agTokenValue = j.token;
+        try { sessionStorage.setItem("crew-token", agTokenValue); } catch (e) { /* storage blocked: token lasts until reload */ }
+      })
+      .catch(function (e) {
+        var used = !!e && e.status === 403;
+        return agKeyWorks().then(function (works) {
+          if (works) return;
+          agTokenValue = "";
+          var why = used ? "This link was already used or has expired." : "This link could not be checked.";
+          var text = (used ? "If you did not open it yourself, use Open in the crew panel (SYSTEM section) only after running `crew server restart`. " : "") +
+            "Findings stay hidden and the rest of the dashboard is read-only. To get a new link, use Open in the crew panel (SYSTEM section), or `crew server open`.";
+          $("link-note").appendChild(el("div", { class: "banner note" }, el("strong", { text: why + " " }), pjRich(el("span"), text)));
+        });
+      });
+  }
+  function agUseCode(code) {
+    if (!code) return;
+    if (!agPending) agWas = $("updated").textContent;
+    var run = (agPending || Promise.resolve()).then(function () {
+      $("updated").textContent = "Checking the link\u2026";
+      return agRedeem(code);
+    }).then(function () {
+      if (agPending !== run) return;
+      agPending = null;
+      agKeyChanged();
+    });
+    agPending = run;
+  }
+  // The tabs show what the key allows: drop what was drawn without it, and load again.
+  function agKeyChanged() {
+    $("updated").textContent = agWas;
+    find.rejected = false; find.error = null; find.sig = ""; idea.sig = ""; pj.sig = "";
+    clear($("a-status"));
+    selectTab(state.tab, false);
+  }
+  agUseCode(agTakeCode());
   function agToken() { return agTokenValue; }
   // Resolves parsed JSON; rejects with an Error that carries .status and .code from the server.
   function agApi(method, path, body) {
     var opts = { method: method, headers: { Accept: "application/json" } };
+    // Findings need the token to be read too.
+    if (method !== "GET" || path.indexOf("/api/findings") === 0) opts.headers["X-Crew-Token"] = agToken();
     if (method !== "GET") {
       opts.headers["Content-Type"] = "application/json";
-      opts.headers["X-Crew-Token"] = agToken();
       opts.body = JSON.stringify(body || {});
     }
     return fetch(path, opts).then(function (res) {
@@ -2669,7 +2747,7 @@
         var j = null;
         try { j = t ? JSON.parse(t) : null; } catch (e) { j = null; }
         if (res.ok) return j;
-        var err = new Error(res.status === 403 ? "The dashboard token was rejected. Copy your text first, then reopen the dashboard with `crew server open`."
+        var err = new Error(res.status === 403 ? "The dashboard token was rejected. Copy your text first, then use Open in the crew panel (SYSTEM section), or run `crew server open`."
           : (j && j.error) || ("Request failed (" + res.status + ")"));
         err.status = res.status; err.code = j && j.code;
         throw err;
@@ -2684,17 +2762,18 @@
     box.appendChild(el("div", { text: text }));
     box.appendChild(el("div", { text: "Takes effect in the next chat." }));
   }
-  function agWarn(conflicts) {
+  function agWarn(sync) {
     var box = $("a-warn"); clear(box);
-    (conflicts || []).forEach(function (c) {
+    if (sync && sync.error) box.appendChild(el("p", { text: "The Claude Code copy was not updated: " + sync.error }));
+    (sync && Array.isArray(sync.conflicts) ? sync.conflicts : []).forEach(function (c) {
       var id = typeof c === "string" ? c : (c && (c.id || c.name)) || "agent";
       id = String(id).replace(/\.md$/, "").replace(/^.*[\\/]/, "");
-      box.appendChild(el("p", { text: "Saved in the crew, but the Claude Code copy ~/.claude/agents/" + id + ".md was not updated because that file was edited by hand. Delete or rename it so the crew can sync it." }));
+      box.appendChild(el("p", { text: "The Claude Code copy was not updated: that file was changed outside the crew. File: ~/.claude/agents/" + id + ".md. Delete or rename it so the crew can sync it." }));
     });
   }
   function agSaved(text, r) {
     agNotice(text);
-    agWarn(r && r.sync && Array.isArray(r.sync.conflicts) ? r.sync.conflicts : []);
+    agWarn(r && r.sync);
   }
   // Error text plus an optional Retry button, inside a live region that is always present.
   function agMsgBox(box, text, retry) {
@@ -2732,7 +2811,7 @@
     return agApi("GET", "/api/agents").then(function (rows) {
       ag.items = Array.isArray(rows) ? rows : []; ag.loaded = true;
       agError(""); agRender();
-      if (!agToken()) { var nb = $("a-status"); clear(nb); nb.appendChild(el("div", { text: "To edit agents, open the dashboard with `crew server open`." })); }
+      if (!agToken()) { var nb = $("a-status"); clear(nb); nb.appendChild(el("div", { text: "To edit agents, use Open in the crew panel (SYSTEM section), or run `crew server open`." })); }
     }).catch(function (e) {
       if (!ag.loaded) $("a-state").hidden = true;
       agError("Could not load agents. " + (e && e.message ? e.message : ""), function () { agLoad(); });
@@ -2835,7 +2914,7 @@
   // Runs a change, then reloads. PROTECTED errors offer a forced retry labelled by forceLabel (if given).
   function agMutate(a, opener, run, okText, forceLabel, force) {
     if (ag.busy) return;
-    agError(""); agNotice(""); agWarn([]);
+    agError(""); agNotice(""); agWarn(null);
     agBusy(true);
     run(!!force).then(function (r) {
       agSaved(okText, r);
@@ -2895,7 +2974,7 @@
   }
   function agOpen(id, opener) { agGuard(opener, function () { agDoOpen(id, opener); }); }
   function agDoOpen(id, opener) {
-    agCloseConfirm(false); agError(""); agNotice(""); agWarn([]);
+    agCloseConfirm(false); agError(""); agNotice(""); agWarn(null);
     ag.opener = opener || $("a-new");
     ["id", "desc-in", "tools", "body-in"].forEach(function (n) { agFieldErr(n, ""); });
     agFormErr("");
@@ -3781,9 +3860,9 @@
     var text = e.message;
     if (e.status === 503) {
       title = "The crew database is not available.";
-      text = "The server has not opened it yet. Retry in a few seconds; if it keeps failing, run `crew server restart`.";
-    } else if (e.status === 404) text = "This dashboard server is older than this page. Run `crew server restart`.";
-    else if (!e.status) text = "The dashboard server did not answer. Check it with `crew server status`.";
+      text = "The server has not opened it yet. Retry in a few seconds; if it keeps failing, use Open in the crew panel (SYSTEM section), or run `crew server restart`.";
+    } else if (e.status === 404) text = "This dashboard server is older than this page. Use Open in the crew panel (SYSTEM section), or run `crew server restart`.";
+    else if (!e.status) text = "The dashboard server did not answer. Use Open in the crew panel (SYSTEM section), or check it with `crew server status`.";
     if (pj.data) text += " The lists below may be out of date.";
     box.hidden = false;
     // Only touch the text when it changes, so a failing auto-refresh does not repeat itself.
@@ -3845,7 +3924,7 @@
     });
   }
   function pjWriteError(e) {
-    if (e && e.status === 403) return "The dashboard token was rejected. Reopen the dashboard with `crew server open`.";
+    if (e && e.status === 403) return "The dashboard token was rejected. Use Open in the crew panel (SYSTEM section), or run `crew server open`.";
     if (!e || !e.status) return "The dashboard server did not answer.";
     if (e.code === "LIMIT") return RL_FULL;
     return e.message;
@@ -4304,9 +4383,9 @@
     var text = e.message;
     if (e.status === 503) {
       title = "The crew database is not available.";
-      text = "The server has not opened it yet. Retry in a few seconds; if it keeps failing, run `crew server restart`.";
-    } else if (e.status === 404) text = "This dashboard server is older than this page. Run `crew server restart`.";
-    else if (!e.status) text = "The dashboard server did not answer. Check it with `crew server status`.";
+      text = "The server has not opened it yet. Retry in a few seconds; if it keeps failing, use Open in the crew panel (SYSTEM section), or run `crew server restart`.";
+    } else if (e.status === 404) text = "This dashboard server is older than this page. Use Open in the crew panel (SYSTEM section), or run `crew server restart`.";
+    else if (!e.status) text = "The dashboard server did not answer. Use Open in the crew panel (SYSTEM section), or check it with `crew server status`.";
     if (idea.data) text += " The ideas below may be out of date.";
     box.hidden = false;
     // Only touched when it changes, so that a failing auto-refresh does not repeat itself.
@@ -4413,8 +4492,490 @@
   });
   $("idea-retry").addEventListener("click", idLoad);
 
+  // ---- Findings tab: what crew-hacker stored. All of it is untrusted text: textContent only.
+  // Rows are kept and updated in place, as the idea cards are. The repo filter is the one of the Overview.
+  var FD_SEV = { critical: ["Critical", "critical"], high: ["High", "not_started"], medium: ["Medium", "running"], low: ["Low", "other"] };
+  var FD_STATUS = { open: ["Open", "running"], fixed: ["Fixed", "stale"], verified: ["Verified", "done"], accepted: ["Accepted risk", "other"], false_positive: ["False positive", "off"] };
+  var FD_ASK = { accepted: "Why accept this risk?", false_positive: "Why is this a false positive?" };
+  var find = { data: null, sig: "", repo: "", repos: [], severity: "", status: "todo", seq: 0, epoch: 0, error: null, rejected: false, retrying: false, retried: "", cards: {} };
+
+  function fdSay(text, urgent) {
+    var box = $(urgent ? "find-alert" : "find-live");
+    box.textContent = "";
+    setTimeout(function () { box.textContent = text; }, 30);
+  }
+  function fdName(f) { return "F" + f.id; }
+  function fdStatusMatch(f, s) { return s === "all" || (s === "todo" ? f.status === "open" || f.status === "fixed" : f.status === s); }
+  function fdSeverityMatch(f) { return !find.severity || f.severity === find.severity; }
+  // The order of the server: open first, then by severity, then by id.
+  function fdRank(c) {
+    var f = c.pin || c.data;
+    return (f.status === "open" ? 0 : 10) + Object.keys(FD_SEV).indexOf(f.severity);
+  }
+  function fdBadge(map, value, cls) {
+    var d = map[value] || [value, "other"];
+    return el("span", { class: "badge " + d[1] + (cls || ""), text: d[0] });
+  }
+
+  // One spelling per folder: the dispatch log and the findings can write a repo differently.
+  function fdRepoId(r) {
+    var p = String(r).replace(/\\/g, "/").replace(/\/+$/, "");
+    return /^[A-Za-z]:/.test(p) ? p.toLowerCase() : p;
+  }
+  function fdRenderRepos() {
+    var sel = $("find-repo"), seen = {}, repos = [], cur = $("repo").value;
+    Array.prototype.map.call($("repo").getElementsByTagName("option"), function (o) { return o.getAttribute("value"); }).concat(cur, find.repos).forEach(function (r) {
+      if (!r || seen[fdRepoId(r)]) return;
+      seen[fdRepoId(r)] = true;
+      repos.push(r);
+    });
+    var sig = JSON.stringify(repos);
+    if (sel.getAttribute("data-sig") !== sig) {
+      sel.setAttribute("data-sig", sig);
+      clear(sel);
+      sel.appendChild(el("option", { value: "", text: "All repos" }));
+      var names = baseCounts(repos);
+      repos.forEach(function (r) { sel.appendChild(el("option", { value: r, text: repoName(r, names), title: r })); });
+    }
+    if (sel.value !== cur) sel.value = cur;
+  }
+
+  function fdRenderError() {
+    var e = find.error, box = $("find-banner");
+    if (!e) {
+      var had = box.contains(document.activeElement);
+      box.hidden = true;
+      $("find-err-title").textContent = ""; $("find-err-text").textContent = "";
+      find.retried = "";
+      if (had) $("find-status").focus();
+      return;
+    }
+    var title = find.data ? "Could not refresh the findings." : "Could not load the findings.";
+    var text = e.message;
+    if (e.status === 403) {
+      title = "The editing key was rejected.";
+      text = "Copy any text you typed, then use Open in the crew panel (SYSTEM section), or run `crew server open`.";
+    } else if (e.status === 503) {
+      title = "The crew database is not available.";
+      text = "The server has not opened it yet. Retry in a few seconds; if it keeps failing, use Open in the crew panel (SYSTEM section), or run `crew server restart`.";
+    } else if (e.status === 404) text = "This dashboard server is older than this page. Use Open in the crew panel (SYSTEM section), or run `crew server restart`.";
+    else if (!e.status) text = "The dashboard server did not answer. Use Open in the crew panel (SYSTEM section), or check it with `crew server status`.";
+    if (find.data) text += " The findings below may be out of date.";
+    if (find.retried) text += " Tried again at " + find.retried + ".";
+    box.hidden = false;
+    // A rejected key stays rejected: there is nothing to retry.
+    var retry = $("find-retry");
+    if (e.status === 403 && document.activeElement === retry) $("find-status").focus();
+    retry.hidden = e.status === 403;
+    // Only touched when it changes, so that a failing auto-refresh does not repeat itself.
+    if ($("find-err-title").textContent !== title || $("find-err-text").getAttribute("data-raw") !== text) {
+      $("find-err-title").textContent = title;
+      pjRich($("find-err-text"), text).setAttribute("data-raw", text);
+      fdSay(title + " " + text.split("`").join(""), true);
+    }
+  }
+
+  // No write is possible while one runs, after the key was rejected, or for a finding that is gone.
+  function fdBlocked(c) { return c.busy || find.rejected || c.gone; }
+  function fdLock(c) {
+    var set = function (b, off) { if (off) b.setAttribute("aria-disabled", "true"); else b.removeAttribute("aria-disabled"); };
+    var blocked = fdBlocked(c), asks = c.data.status === "accepted" || c.data.status === "false_positive";
+    ["fixed", "verified", "open", "accepted", "false_positive", "remove"].forEach(function (k) { set(c.btn[k], blocked); });
+    set(c.btn.copy, c.busy);
+    if (c.subBtns) { set(c.subBtns[0], blocked); set(c.subBtns[1], c.busy); }
+    // The reason form has the one primary button while it is open.
+    c.btn.copy.className = c.btn.verified.className = c.form ? "" : "primary";
+    ["open", "accepted", "false_positive", "remove"].forEach(function (k) {
+      if (k === "open" && !asks) c.btn[k].removeAttribute("aria-expanded");
+      else c.btn[k].setAttribute("aria-expanded", c.openBy === k ? "true" : "false");
+    });
+  }
+
+  // The answer to a write: the list is older than it until the next load.
+  function fdWrite(c, method, body, done, failed) {
+    if (c.busy) return;
+    c.busy = true; c.err.textContent = ""; find.epoch++;
+    c.copied.textContent = "Saving\u2026";
+    fdLock(c);
+    var settled = function () { c.busy = false; find.epoch++; find.sig = ""; c.copied.textContent = ""; fdLock(c); };
+    agApi(method, "/api/findings/" + c.id, body).then(function (row) {
+      settled();
+      done(row);
+    }, function (e) {
+      settled();
+      var text = e.status === 409 ? "This finding changed since you read it. It has been reloaded: read it again, then try again." : pjWriteError(e);
+      if (e.status === 403) {
+        text = "The editing key was rejected. Copy your text first, then use Open in the crew panel (SYSTEM section), or run crew server open.";
+        find.rejected = true; find.error = e; fdRender();
+      }
+      failed(text);
+      fdSay(fdName(c.data) + ": " + text, true);
+      if (e.status === 409 || e.status === 404) fdLoad();
+    });
+  }
+
+  function fdSetStatus(c, status, reason) {
+    if (fdBlocked(c)) return;
+    var before = c.data, form = c.form, body = { rev: c.data.rev, status: status };
+    if (reason !== undefined) body.reason = reason;
+    fdWrite(c, "PUT", body, function (row) {
+      var act = document.activeElement, here = !act || act === document.body || c.node.contains(act);
+      c.data = row; c.shownRev = row.rev;
+      c.kept = true; c.pin = c.pin || before; // stays where it is until a filter changes
+      if (find.data) find.data.findings = find.data.findings.map(function (x) { return x.id === row.id ? row : x; });
+      // A reason still being typed for another action is not thrown away.
+      if (c.form === form && c.form && (reason !== undefined || !c.form.reason.value.trim())) fdCloseSub(c, null);
+      else if (c.confirm) fdCloseSub(c, null);
+      else fdRender();
+      act = document.activeElement;
+      if (here && (!act || act === document.body || act.hidden || !c.node.contains(act))) c.row.focus();
+      fdSay(fdName(row) + ": " + ((FD_STATUS[row.status] || [row.status])[0]) + ".");
+    }, function (text) { c.err.textContent = "Not saved: " + text; });
+  }
+
+  function fdCloseSub(c, back) {
+    c.form = null; c.confirm = null; c.openBy = null; c.subBtns = null;
+    if (!c.gone) c.err.textContent = "";
+    c.kept = true; // the focus returns to this row: a filter must not take it away here
+    clear(c.sub);
+    c.sub.hidden = true;
+    fdRender();
+    if (back) (back.hidden ? c.row : back).focus();
+  }
+  function fdOpenSub(c, node) {
+    c.form = null; c.confirm = null; c.openBy = null; c.subBtns = null;
+    if (!c.gone) c.err.textContent = "";
+    clear(c.sub);
+    c.sub.appendChild(node);
+    c.sub.hidden = false;
+  }
+
+  function fdReasonForm(c, status) {
+    if (fdBlocked(c)) return;
+    var name = fdName(c.data);
+    // Already open: what was typed stays, only the question changes.
+    if (c.form) {
+      c.form.ask(status);
+      return c.form.reason.focus();
+    }
+    var key = "find-why-" + c.id, want = status;
+    var reason = el("textarea", { id: key, rows: "3", maxlength: "400", required: "", "aria-describedby": key + "-num" });
+    var num = el("span", { class: "r-num", id: key + "-num" });
+    var label = el("label", { for: key });
+    var err = el("p", { class: "find-err", role: "alert" });
+    var save = el("button", { type: "submit", class: "primary" });
+    var cancel = el("button", { type: "button", text: "Cancel", "aria-label": "Cancel the reason for " + name });
+    var node = el("form", { novalidate: "" }, el("div", { class: "a-field r-field" }, label, reason, num), el("div", { class: "a-row" }, save, cancel), err);
+    var ask = function (s) {
+      want = s;
+      label.textContent = FD_ASK[s];
+      node.setAttribute("aria-label", FD_ASK[s] + " " + name);
+      save.textContent = s === "accepted" ? "Accept risk" : "Mark false positive";
+      save.setAttribute("aria-label", save.textContent + " for " + name);
+      c.openBy = s;
+      fdLock(c);
+    };
+    fdOpenSub(c, node);
+    c.form = { reason: reason, ask: ask };
+    c.subBtns = [save, cancel];
+    ask(status);
+    rlCounter(reason, num);
+    reason.addEventListener("input", function () { rlCounter(reason, num); reason.removeAttribute("aria-invalid"); err.textContent = ""; });
+    node.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (fdBlocked(c)) return;
+      if (!reason.value.trim()) {
+        err.textContent = "Write a reason.";
+        reason.setAttribute("aria-invalid", "true");
+        return reason.focus();
+      }
+      fdSetStatus(c, want, reason.value.trim());
+    });
+    cancel.addEventListener("click", function () { if (!c.busy) fdCloseSub(c, c.btn[want]); });
+    reason.focus();
+  }
+
+  // An inline confirmation. o: { by, group, text, yes, yesLabel, cls, keepLabel, run }
+  function fdAsk(c, o) {
+    if (fdBlocked(c)) return;
+    if (c.form && c.form.reason.value.trim()) {
+      c.err.textContent = "Save or cancel your reason first.";
+      c.form.reason.focus();
+      return fdSay(c.err.textContent, true);
+    }
+    var note = "find-ask-" + c.id;
+    var yes = el("button", { type: "button", class: o.cls, text: o.yes, "aria-label": o.yesLabel, "aria-describedby": note });
+    var keep = el("button", { type: "button", text: "Keep", "aria-label": o.keepLabel, "aria-describedby": note });
+    fdOpenSub(c, el("div", { role: "group", "aria-label": o.group },
+      el("p", { id: note, text: o.text }),
+      el("div", { class: "a-row" }, yes, keep)));
+    c.confirm = { keep: keep };
+    c.openBy = o.by; c.subBtns = [yes, keep];
+    keep.addEventListener("click", function () { if (!c.busy) fdCloseSub(c, c.btn[o.by]); });
+    yes.addEventListener("click", function () { if (!fdBlocked(c)) o.run(); });
+    fdLock(c);
+    keep.focus();
+  }
+  function fdAskRemove(c) {
+    var name = fdName(c.data);
+    fdAsk(c, { by: "remove", group: "Confirm removing " + name, cls: "danger", yes: "Remove", yesLabel: "Remove " + name + " for good", keepLabel: "Keep " + name,
+      text: "Remove this finding for good? This cannot be undone. If it is not a real problem, False positive keeps it on record.",
+      run: function () { fdWrite(c, "DELETE", { rev: c.data.rev }, function () { fdRemoved(c); }, function (text) { c.err.textContent = "Not removed: " + text; }); } });
+  }
+  // Reopening an accepted risk or a false positive drops the reason the user wrote.
+  function fdReopen(c) {
+    var name = fdName(c.data), status = c.data.status;
+    if (status !== "accepted" && status !== "false_positive") return fdSetStatus(c, "open");
+    fdAsk(c, { by: "open", group: "Confirm reopening " + name, cls: "", yes: "Reopen", yesLabel: "Reopen " + name + " and delete its reason", keepLabel: "Keep " + name + " as it is",
+      text: "Reopen? The saved reason will be deleted.",
+      run: function () { fdSetStatus(c, "open"); } });
+  }
+  function fdRemoved(c) {
+    var shown = Array.prototype.slice.call($("find-list").childNodes), at = shown.indexOf(c.node), near = shown[at + 1] || shown[at - 1];
+    var act = document.activeElement, here = !act || act === document.body || c.node.contains(act);
+    var name = fdName(c.data);
+    delete find.cards[c.id];
+    if (find.data) find.data.findings = find.data.findings.filter(function (x) { return x.id !== c.id; });
+    fdRender();
+    var next = Object.keys(find.cards).map(function (k) { return find.cards[k]; }).filter(function (x) { return x.node === near; })[0];
+    if (here) (next ? next.row : $("find-status")).focus();
+    fdSay(name + " removed.");
+  }
+
+  function fdCard(id) {
+    var c = { id: id, sig: "", shownRev: null, open: false, kept: false, pin: null, gone: false, busy: false, form: null, confirm: null, openBy: null, subBtns: null, btn: {} };
+    var body = "find-body-" + id;
+    c.row = el("button", { type: "button", class: "find-row", id: "find-row-" + id, "aria-expanded": "false", "aria-controls": body });
+    c.facts = el("dl", { class: "find-dl" });
+    c.acts = el("div", { class: "find-acts" });
+    c.sub = el("div", { class: "find-sub", hidden: "" });
+    c.err = el("p", { class: "find-err" });
+    c.copied = el("p", { class: "muted find-copied", role: "status" });
+    c.body = el("div", { class: "find-body", id: body, hidden: "" }, c.facts, c.acts, c.sub, c.err, c.copied);
+    c.stay = el("p", { class: "muted find-stay", hidden: "", text: "Stays here until you change a filter." });
+    c.node = el("li", { class: "find-item" }, el("h3", { class: "find-h" }, c.row), c.stay, c.body);
+    var add = function (key, label, cls, fn) {
+      var b = c.btn[key] = el("button", { type: "button", class: cls, text: label, "aria-label": label + " F" + id });
+      b.addEventListener("click", fn);
+      c.acts.appendChild(b);
+    };
+    add("copy", "Copy fix request", "primary", function () {
+      if (c.busy) return;
+      var ask = "Fix finding " + fdName(c.data) + " with the crew";
+      cxCopyText(ask + "\nRepo: " + c.data.repo, c.btn.copy, c.copied,
+        "Could not copy. In a chat in " + c.data.repo + ", ask: " + ask, "Copied. Paste it into a chat in that project.");
+    });
+    add("fixed", "Mark fixed", "", function () { fdSetStatus(c, "fixed"); });
+    add("verified", "Mark verified", "", function () { fdSetStatus(c, "verified"); });
+    add("open", "Reopen", "", function () { fdReopen(c); });
+    add("accepted", "Accept risk", "", function () { fdReasonForm(c, "accepted"); });
+    add("false_positive", "False positive", "", function () { fdReasonForm(c, "false_positive"); });
+    add("remove", "Remove", "danger", function () { fdAskRemove(c); });
+    c.row.addEventListener("click", function () {
+      c.open = !c.open;
+      if (c.open) c.kept = true;
+      fdFill(c);
+    });
+    // Esc closes a remove confirm, or a reason form with nothing typed.
+    c.node.addEventListener("keydown", function (e) {
+      if (e.key !== "Escape" || c.busy) return;
+      if (c.confirm || (c.form && !c.form.reason.value.trim())) { e.preventDefault(); fdCloseSub(c, c.btn[c.openBy]); }
+    });
+    return c;
+  }
+
+  // Text is rebuilt only when it changes, so that a refresh keeps a selection.
+  function fdFill(c) {
+    var f = c.data, sig = JSON.stringify(f) + find.repo;
+    c.row.setAttribute("aria-expanded", c.open ? "true" : "false");
+    c.body.hidden = !c.open;
+    c.btn.copy.hidden = c.gone || f.status !== "open";
+    c.btn.fixed.hidden = c.gone || f.status !== "open";
+    c.btn.verified.hidden = c.gone || f.status !== "fixed";
+    c.btn.open.hidden = c.gone || f.status === "open";
+    c.btn.accepted.hidden = c.gone || f.status === "accepted";
+    c.btn.false_positive.hidden = c.gone || f.status === "false_positive";
+    c.btn.remove.hidden = c.gone;
+    fdLock(c);
+    if (c.shownRev && c.shownRev !== f.rev && (c.form || c.confirm) && !c.busy && !c.err.textContent) {
+      c.err.textContent = "This finding changed. Read it again before you save.";
+      fdSay(fdName(f) + ": " + c.err.textContent, true);
+    }
+    c.shownRev = f.rev;
+    if (sig === c.sig) return;
+    c.sig = sig;
+    c.node.setAttribute("data-severity", f.severity);
+    var where = f.path ? f.path + (f.line === null ? "" : ":" + f.line) : "No path";
+    clear(c.row);
+    // The spaces keep the parts apart in the name a screen reader reads.
+    [el("span", { class: "find-chev", "aria-hidden": "true", text: "\u25B8" }),
+      fdBadge(FD_SEV, f.severity, " find-sev"),
+      el("span", { class: "find-id", text: fdName(f) }),
+      el("span", { class: "find-title", text: f.title || "(no title)" }),
+      fdBadge(FD_STATUS, f.status),
+      el("span", { class: "badge " + (f.reproduced ? "other" : "off"), text: f.reproduced ? "Reproduced" : "Suspected" }),
+      f.reopened ? el("span", { class: "badge running", text: f.reopened > 1 ? "Reopened " + f.reopened + " times" : "Reopened" }) : null,
+      el("span", { class: "find-path", text: where + (find.repo ? "" : " \u00B7 " + repoName(f.repo)) })
+    ].forEach(function (n) { if (n) { c.row.appendChild(n); c.row.appendChild(document.createTextNode(" ")); } });
+    clear(c.facts);
+    var fact = function (label, value) {
+      c.facts.appendChild(el("dt", { text: label }));
+      c.facts.appendChild(el("dd", null, typeof value === "string" ? el("span", { text: value }) : value));
+    };
+    var steps = f.reproduction || [];
+    if (f.reason) fact(f.status === "accepted" ? "Why accepted" : f.status === "false_positive" ? "Why false positive" : "Reason", f.reason);
+    fact("Scenario", f.scenario || "Not given");
+    fact("Steps to reproduce", steps.length ? el.apply(null, ["ol", null].concat(steps.map(function (s) { return el("li", { text: s }); }))) : "No steps recorded");
+    fact("Proposed fix", f.fix || "Not given");
+    fact("Category", f.category || "Not given");
+    fact("Repo", f.repo || "Unknown");
+    fact("Found by", f.found_by || "Unknown");
+    fact("Created", fmtTime(f.created));
+    fact("Updated", fmtTime(f.updated));
+    fact("Last seen", fmtTime(f.last_seen));
+  }
+
+  // Returns how many findings are on screen.
+  function fdRender() {
+    var key = !!agToken();
+    $("find-locked").hidden = key;
+    $("find-main").hidden = !key;
+    if (!key) return 0;
+    fdRenderRepos();
+    fdRenderError();
+    $("find-loading").hidden = !(!find.data && !find.error);
+    var act = document.activeElement, list = $("find-list"), present = {}, shown = [];
+    var all = find.data ? find.data.findings : [];
+    all.forEach(function (f) {
+      var c = find.cards[f.id] || (find.cards[f.id] = fdCard(f.id));
+      c.data = f;
+      present[f.id] = true;
+    });
+    Object.keys(find.cards).forEach(function (k) {
+      var c = find.cards[k], here = !!present[c.id];
+      // Gone from the answer: kept while it is open or a reason is being typed.
+      if (find.data && !here && !c.form && !c.open) return delete find.cards[k];
+      if (find.data && here && c.gone) { c.gone = false; c.err.textContent = ""; }
+      if (find.data && !here) {
+        var first = !c.gone;
+        c.gone = true;
+        c.err.textContent = "This finding is not in the list any more (removed, or another repo is chosen). Copy your text if you need it.";
+        if (first) fdSay(fdName(c.data) + ": " + c.err.textContent, true);
+      }
+      var match = fdSeverityMatch(c.data) && fdStatusMatch(c.data, find.status);
+      if (!match && c.node.contains(act)) c.kept = true;
+      c.stay.hidden = !(c.kept && !match && !c.gone && !c.form && !c.confirm);
+      if (c.gone || match || c.kept || c.form || c.confirm) shown.push(c);
+    });
+    shown.sort(function (a, b) { return fdRank(a) - fdRank(b) || a.id - b.id; });
+    shown.forEach(function (c) {
+      if (c.open) c.kept = true;
+      fdFill(c);
+    });
+    idPlace(list, shown.map(function (c) { return c.node; }));
+    // A row that had to move lost the focus on the way.
+    if (act && act !== document.activeElement && list.contains(act)) act.focus({ preventScroll: true });
+    // A refresh that hides the focused button would drop the focus on the page.
+    if (act && act.hidden && list.contains(act)) shown.forEach(function (c) { if (c.node.contains(act)) c.row.focus(); });
+    if (!find.data) {
+      $("find-empty").hidden = true; $("find-nomatch").hidden = true;
+      return 0;
+    }
+
+    var scope = all.filter(fdSeverityMatch);
+    Array.prototype.forEach.call($("find-status").getElementsByTagName("option"), function (o) {
+      var v = o.getAttribute("value");
+      var label = (v === "todo" ? "Open and fixed" : v === "all" ? "All" : FD_STATUS[v][0]) + " (" + scope.filter(function (f) { return fdStatusMatch(f, v); }).length + ")";
+      if (o.textContent !== label) o.textContent = label;
+    });
+    var none = !all.length && !shown.length, nomatch = !!all.length && !shown.length;
+    $("find-none").textContent = find.repo ? "No findings stored for this repo." : "No findings stored yet.";
+    $("find-empty").hidden = !none;
+    if (!nomatch && $("find-nomatch").contains(document.activeElement)) $("find-status").focus();
+    var todo = find.status === "todo" && !find.severity;
+    $("find-nomatch-text").textContent = todo ? "No open or fixed findings." : "No finding matches these filters.";
+    $("find-clear").textContent = todo ? "Show all" : "Clear filters";
+    $("find-nomatch").hidden = !nomatch;
+    return shown.length;
+  }
+
+  // Another repo: rows without typed text go, and the list loads again.
+  function fdReset(repo) {
+    Object.keys(find.cards).forEach(function (k) {
+      var c = find.cards[k];
+      c.open = false; c.kept = false; c.pin = null;
+      if (!c.form) delete find.cards[k];
+    });
+    find.repo = repo; find.data = null; find.sig = ""; find.error = null;
+    idPlace($("find-list"), []);
+  }
+
+  function fdLoad() {
+    if (agPending) return Promise.resolve();
+    // Both would be refused every time: the key is read once, and a rejected one stays rejected.
+    if (!agToken() || find.rejected) { fdRender(); return Promise.resolve(); }
+    var repo = $("repo").value;
+    if (repo !== find.repo) fdReset(repo);
+    var seq = ++find.seq, epoch = find.epoch;
+    if (!find.data) fdRender();
+    return agApi("GET", "/api/findings" + (repo ? "?repo=" + encodeURIComponent(repo) : "")).then(function (d) {
+      if (seq !== find.seq) return;
+      // A write started or ended while this request ran: the answer may be older than it.
+      if (epoch !== find.epoch) return fdLoad();
+      var next = { repos: (d && d.repos) || [], findings: (d && d.findings) || [] };
+      var sig = JSON.stringify(next), same = sig === find.sig && !find.error;
+      find.data = next; find.sig = sig; find.error = null;
+      find.repos = next.repos; // repos with findings, which the other lists may not name
+      $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+      if (same) fdRenderRepos(); else fdRender();
+    }).catch(function (e) {
+      if (seq !== find.seq) return;
+      find.error = e || new Error("Unknown error");
+      if (find.error.status === 403) find.rejected = true;
+      fdRender();
+    });
+  }
+
+  // A filter the user changes lets go of the rows that were only kept after an action or while open.
+  function fdFilter(say) {
+    Object.keys(find.cards).forEach(function (k) {
+      var c = find.cards[k];
+      c.kept = false; c.pin = null;
+      // An open row that the new filter leaves out closes.
+      if (!c.form && !(fdSeverityMatch(c.data) && fdStatusMatch(c.data, find.status))) c.open = false;
+    });
+    var n = fdRender();
+    if (say && find.data) fdSay(n === 1 ? "1 finding shown." : n + " findings shown.");
+  }
+  $("find-repo").addEventListener("change", function () {
+    var repo = $("find-repo").value, sel = $("repo");
+    if (!Array.prototype.some.call(sel.getElementsByTagName("option"), function (o) { return o.getAttribute("value") === repo; })) sel.appendChild(el("option", { value: repo, text: repoName(repo) }));
+    sel.value = repo;
+    state.session = null; state.limit = STEP;
+    fdLoad().then(function () { if (find.data) fdFilter(true); });
+  });
+  $("find-severity").addEventListener("change", function () { find.severity = $("find-severity").value; fdFilter(true); });
+  $("find-status").addEventListener("change", function () { find.status = $("find-status").value; fdFilter(true); });
+  $("find-clear").addEventListener("click", function () {
+    find.status = "all"; find.severity = "";
+    $("find-status").value = "all"; $("find-severity").value = "";
+    fdFilter(true);
+    $("find-status").focus();
+  });
+  $("find-retry").addEventListener("click", function () {
+    var b = $("find-retry");
+    if (find.retrying) return;
+    find.retrying = true; find.rejected = false;
+    b.textContent = "Retrying\u2026"; b.setAttribute("aria-disabled", "true");
+    fdLoad().then(function () {
+      find.retrying = false;
+      b.textContent = "Retry"; b.removeAttribute("aria-disabled");
+      if (find.error) { find.retried = new Date().toLocaleTimeString(); fdRenderError(); }
+    });
+  });
+
   // WAI-ARIA tabs: roving tabindex, arrow keys, Home/End. Activation follows focus.
-  var TABS = ["overview", "project", "ideas", "context", "data", "sessions", "agents"];
+  var TABS = ["overview", "project", "ideas", "findings", "context", "data", "sessions", "agents"];
   function selectTab(name, focus) {
     state.tab = name;
     TABS.forEach(function (n) {
@@ -4424,7 +4985,8 @@
       $("view-" + n).hidden = !on;
     });
     if (focus) $("tab-" + name).focus();
-    if (name === "data") { data.tables = []; loadData(); } else if (name === "sessions") loadSessions(); else if (name === "agents") agLoad(); else if (name === "project") pjLoad(); else if (name === "context") cxLoad(); else if (name === "ideas") idLoad(); else refresh();
+    if (agPending) return; // loaded when the editing key has arrived
+    if (name === "data") { data.tables = []; loadData(); } else if (name === "sessions") loadSessions(); else if (name === "agents") agLoad(); else if (name === "project") pjLoad(); else if (name === "context") cxLoad(); else if (name === "ideas") idLoad(); else if (name === "findings") fdLoad(); else refresh();
   }
   TABS.forEach(function (n, i) {
     $("tab-" + n).addEventListener("click", function () { if (state.tab !== n) selectTab(n, false); });
@@ -4444,7 +5006,9 @@
   $("repo").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
   $("since").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
   $("more").addEventListener("click", function () { state.limit = Math.min(MAX_LIMIT, state.limit + STEP); refresh(); });
-  document.addEventListener("visibilitychange", function () { if (!document.hidden && state.timer && (state.tab === "overview" || state.tab === "project" || state.tab === "ideas" || state.tab === "context" || state.tab === "sessions")) refresh(); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && state.timer && (state.tab === "overview" || state.tab === "project" || state.tab === "ideas" || state.tab === "findings" || state.tab === "context" || state.tab === "sessions")) refresh(); });
   setAuto($("auto").checked);
-  refresh();
+  // A link pasted into an open tab changes only the fragment: no new page load.
+  window.addEventListener("hashchange", function () { agUseCode(agTakeCode()); });
+  if (!agPending) refresh(); // otherwise the redeem loads the tab
 })();

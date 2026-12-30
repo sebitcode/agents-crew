@@ -26,7 +26,7 @@ const STEP = {
     tool: "caveman-blocks",
     args: ["init"],
     files: [".blocks/config.toml", ".blocks/INDEX.md"],
-    changes: ".blocks/ and AGENTS.md (commit them)",
+    changes: ".blocks/, AGENTS.md, CLAUDE.md and GEMINI.md (commit them)",
     problem: blocksProblem,
     data: ".blocks",
   },
@@ -144,22 +144,32 @@ function preview(ctx, root, planned, state) {
   for (const name of planned) {
     for (const text of commandTexts(name, state.get(name))) ctx.log(`  ${text}`);
   }
-  if (planned.includes("blocks") && existsSync(join(root, "AGENTS.md"))) {
-    ctx.log("Note: caveman-blocks init edits your existing AGENTS.md.");
+  const docs = ["AGENTS.md", "CLAUDE.md", "GEMINI.md"].filter((f) => isFile(join(root, f)));
+  if (planned.includes("blocks") && docs.length) {
+    ctx.log(`Note: caveman-blocks init edits your existing ${docs.join(" and ")}.`);
   }
 }
+
+// A regular file. A link is not followed: the repo could point it anywhere.
+const isFile = (path) => {
+  try {
+    return lstatSync(path).isFile();
+  } catch {
+    return false;
+  }
+};
 
 // Content of every file that init may write and git should get: path -> text.
 function snapshot(root) {
   const files = new Map();
   const add = (rel) => {
     try {
-      files.set(rel, readFileSync(join(root, rel), "latin1"));
+      if (isFile(join(root, rel))) files.set(rel, readFileSync(join(root, rel), "latin1"));
     } catch {
       // Not there.
     }
   };
-  for (const rel of ["AGENTS.md", "CLAUDE.md", ".gitignore", CONFIG_FILE]) add(rel);
+  for (const rel of ["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".gitignore", CONFIG_FILE]) add(rel);
   try {
     // A linked .blocks could lead anywhere: not listed.
     if (lstatSync(join(root, ".blocks")).isSymbolicLink()) return files;

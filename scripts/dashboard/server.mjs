@@ -3,24 +3,26 @@
 // --auto: started by the hooks; writes server.json and exits when no chat lease is live.
 // Manual mode writes server-manual.json instead. Both files hold {pid, port, startedAt, auto, token, version}.
 // An --auto server first replaces an older auto server on its port, once its own db opens.
-// Reads are GET. Writes (agents, todos, memories and rules APIs, shutdown) need the per-server token in X-Crew-Token;
-// the token is never put in the page: `crew server open` passes it in the URL fragment (#t=<token>).
+// Reads are GET. Writes (agents, todos, memories, rules, ideas and findings APIs, shutdown) need the per-server token
+// in X-Crew-Token, and so does reading findings. The token is never put in the page or in a URL: `crew server open`
+// asks for a one-time code, puts that in the fragment (#c=<code>), and the page redeems it for the token.
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, get as httpGet } from "node:http";
 import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative, parse } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as crewDb from "../lib/crew-db.mjs";
-import { loadConfig, noChatFolder, roleOf, wantedLogDir } from "../hooks/lib.mjs";
+import { loadConfig, logDir, noChatFolder, roleOf, wantedLogDir } from "../hooks/lib.mjs";
 import { realPath } from "../lib/safety.mjs";
-import { CATEGORIES, FIND_QUERY_MAX, ID_RE, IMAGE_REF_RE, MAX_RAW_VIEW_BYTES, entryCategory, extractImage, findEntries, findIndex, foldText, injectedContext, listBackups, normalizeEntries, outlineEntries, readBackup, readIndex } from "../lib/backup.mjs";
+import { CATEGORIES, FIND_QUERY_MAX, ID_RE, IMAGE_REF_RE, MAX_RAW_VIEW_BYTES, backupSettings, entryCategory, extractImage, findEntries, findIndex, foldText, injectedContext, listBackups, normalizeEntries, outlineEntries, readBackup, readIndex } from "../lib/backup.mjs";
 import { AgentError, addAgent, editAgent, getAgent, listAgents, removeAgent, resetAgent, setDisabled } from "../lib/agents.mjs";
 import { TODO_KEEP_DAYS, TODO_STATUSES, getTodo, isOverdue, listTodos, updateTodo } from "../lib/todos.mjs";
 import { approveMemory, getMemory, listMemories, memoryRev, restoreMemory, retireMemory } from "../lib/memories.mjs";
 import { canonRepo, repoRoot, SCOPES } from "../lib/notes.mjs";
 import { addRule, listRules, removeRule, updateRule } from "../lib/rules.mjs";
 import { listIdeas, removeIdea, removeOpinion, setOpinion, setStatus } from "../lib/ideas.mjs";
+import { STATUSES as FINDING_STATUSES, listFindings, removeFinding, setStatus as setFindingStatus } from "../lib/findings.mjs";
 import { MOMENTS, NETWORK_PATH_ERROR, PREVIEW_PROMPT_MAX, isNetworkPath, previewContext } from "../lib/preview.mjs";
 import { VERSION, dashboardDir, liveLeaseCount, manualServerInfoPath, portBusyPath, replaceOutdated, serverInfoPath } from "./lifecycle.mjs";
 
@@ -34,8 +36,12 @@ const STATIC = {
   "/app.js": { file: join(HERE, "app.js"), type: "text/javascript; charset=utf-8" },
 };
 const INGEST_MIN_MS = 2000;
+// One-time codes that the page trades for the token: kept in memory only, never logged.
+const CODE_TTL_MS = 60_000;
+const MAX_CODES = 5;
+const REDEEM_PATH = "/api/open-code/redeem";
 let lastIngestAt = 0;
-let lastIngestFailed = false;
+let ingestError = null; // message of the last read of the log, when it failed
 const DEFAULT_PORT = 4319;
 const WATCHDOG_MS = 15000;
 const MAX_BODY_BYTES = 64 * 1024;
@@ -52,11 +58,17 @@ function sessionsWithTask(db, opts) {
   return rows.map((r) => ({ ...r, first_task: q.get(r.id)?.task ?? null }));
 }
 
+// The user's config file alone, as when no repo is chosen: the search for a repo file starts at the drive
+// root, not at whatever folder the server runs in.
+const userConfig = () => loadConfig(parse(logDir()).root);
+
 // summary() plus the configured budget (numbers only, never file paths or warnings).
+// A chosen repo's file wins, as in a chat. Only a listed repo is read (no network path, never a link).
 // today_usd: cost since local midnight. session_spent_usd: cost of the newest session.
 function summaryWithBudget(db, opts) {
   const out = summary(db, opts);
-  const b = loadConfig(process.cwd()).budget;
+  const repo = opts.repo ? listedRepo(db, opts.repo) : null;
+  const b = (repo ? loadConfig(repo) : userConfig()).budget;
   if (b && (b.session_usd !== undefined || b.daily_usd !== undefined)) {
     const midnight = new Date();
     midnight.setHours(0, 0, 0, 0);
@@ -91,7 +103,7 @@ const hasTable = (db, name) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE t
 // `memories` are the approved ones, `pending` those waiting for approval (newest first).
 // `rules` are all of them: pending, active and off.
 // Without repo: every repo plus global. With repo: that repo plus global. `repos` is never filtered.
-// Repos that have todos, memories, rules or ideas.
+// Repos that have todos, memories, rules or ideas. Read without a token: findings are not named here.
 function storeRepos(db) {
   const repos = new Set();
   for (const table of ["todo", "memory", "rule", "idea_round"]) {
@@ -160,6 +172,49 @@ function writeIdea(db, res, ip, method, body) {
     if (e?.code === "NOT_FOUND") return coded(res, 404, "NOT_FOUND", e.message);
     if (e instanceof RangeError) return bad(e.message);
     return writeError(res, e, "idea");
+  } finally {
+    try {
+      db.exec("PRAGMA busy_timeout=5000"); // the value openDb sets
+    } catch {}
+  }
+}
+
+// GET /api/findings: a repo's findings with their whole text; without repo: all. Needs the token.
+function findings(db, { repo }) {
+  if (!hasTable(db, "finding")) return { repos: [], counts: Object.fromEntries(FINDING_STATUSES.map((s) => [s, 0])), findings: [] };
+  const repos = db.prepare("SELECT DISTINCT repo FROM finding WHERE repo<>''").all().map((r) => r.repo).sort();
+  const { counts, findings: found } = listFindings(db, { repo, all: !repo, full: true });
+  return { repos, counts, findings: found };
+}
+
+// /api/findings and /api/findings/<id> -> { id, allow } or null.
+function findingPath(pathname) {
+  if (pathname === "/api/findings") return { id: null, allow: "GET" };
+  const m = /^\/api\/findings\/([^/]*)$/.exec(pathname);
+  return m ? { id: m[1], allow: "PUT, DELETE" } : null;
+}
+
+// The token is the user's, so every status is allowed. A finding's text is never written.
+function writeFinding(db, res, fp, method, body) {
+  const bad = (message) => coded(res, 400, "BAD_INPUT", message);
+  if (!/^[1-9]\d{0,14}$/.test(fp.id)) return coded(res, 400, "BAD_ID", "id must be a positive integer");
+  const fields = method === "DELETE" ? ["rev"] : ["rev", "status", "reason"];
+  if (Object.keys(body).some((k) => !fields.includes(k))) return bad(`only ${fields.join(", ")} can be written`);
+  const absent = fields.find((k) => (k !== "reason" || k in body) && typeof body[k] !== "string");
+  if (absent) return bad(`${absent} must be a string`);
+  const id = Number(fp.id);
+  try {
+    db.exec("PRAGMA busy_timeout=400"); // see writeProject
+    if (!hasTable(db, "finding")) return coded(res, 404, "NOT_FOUND", `finding F${id} not found`);
+    const { rev, status, reason } = body;
+    if (method === "PUT") return sendJson(res, 200, setFindingStatus(db, id, status, { reason, rev, user: true }));
+    removeFinding(db, id, rev);
+    return sendJson(res, 200, { id, deleted: true });
+  } catch (e) {
+    if (e?.code === "NOT_FOUND") return coded(res, 404, "NOT_FOUND", e.message);
+    if (e?.code === "CONFLICT") return coded(res, 409, "CONFLICT", e.message);
+    if (e instanceof RangeError) return bad(e.message);
+    return writeError(res, e, "finding");
   } finally {
     try {
       db.exec("PRAGMA busy_timeout=5000"); // the value openDb sets
@@ -368,12 +423,14 @@ function parseQuery(params) {
 // maxRawBytes: largest backup the reader will inflate (default 50 MB); tests lower it.
 // token: secret for write requests (X-Crew-Token); generated when absent, exposed as server.token.
 // onShutdown: called after POST /api/shutdown has answered; default closes the server.
-export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, token, onShutdown } = {}) {
+// codeTtlMs: how long a code of POST /api/open-code works; tests lower it.
+export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, token, onShutdown, codeTtlMs = CODE_TTL_MS } = {}) {
   let currentDb = db ?? null;
   const secret = typeof token === "string" && token.length >= 16 ? token : randomBytes(32).toString("base64url");
   const secretBuf = Buffer.from(secret, "utf8");
   let viewCache = null; // last parsed backup: { key, entries, counts, entry }
   let rawCache = null; // last inflated backup, for images: { key, raw }
+  let codes = []; // live one-time codes, oldest first: { buf, expires }
   const server = createServer((req, res) => {
     try {
       handle(req, res);
@@ -413,7 +470,7 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
         dir: p.get("dir") || "asc",
         q: p.get("q") ?? undefined,
         limit: num("limit", 100),
-        offset: num("offset", 0),
+        offset: csv ? 0 : num("offset", 0), // a download starts at the first row; /api/table has the total
         maxLimit: csv ? 5000 : 500,
       });
       if (!csv) return sendJson(res, 200, page, extra);
@@ -447,7 +504,8 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
         if (q.length > 200) throw new RangeError("q must be at most 200 characters");
         const limit = num("limit", 200, 1, 1000);
         const offset = num("offset", 0, 0, 999_999_999);
-        return sendJson(res, 200, { ...listBackups({ q, limit, offset }), limit, offset });
+        const off = backupSettings(userConfig()).enabled ? {} : { disabled: true };
+        return sendJson(res, 200, { ...listBackups({ q, limit, offset }), limit, offset, ...off });
       }
       const id = p.get("id") ?? "";
       if (!ID_RE.test(id)) throw new RangeError("id must be 1-100 characters of A-Z a-z 0-9 _ -");
@@ -525,13 +583,20 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
   }
 
   // Every write must pass all of these. Returns an error message, or null when the request may write.
-  function writeRefusal(req) {
+  // originRefusal is all of them but the token: redeeming a one-time code has only those.
+  function originRefusal(req) {
     if (!hostAllowed(req)) return "forbidden host";
     const port = server.address()?.port;
     const origin = req.headers.origin;
     if (origin !== undefined && origin !== `http://127.0.0.1:${port}` && origin !== `http://localhost:${port}`) return "forbidden origin";
     const site = req.headers["sec-fetch-site"];
     if (site !== undefined && site !== "same-origin") return "cross-site request refused";
+    return null;
+  }
+
+  function writeRefusal(req) {
+    const elsewhere = originRefusal(req);
+    if (elsewhere) return elsewhere;
     const given = req.headers["x-crew-token"];
     if (typeof given !== "string") return "missing token";
     const buf = Buffer.from(given, "utf8");
@@ -629,6 +694,26 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
     }
   }
 
+  function newCode() {
+    const code = randomBytes(32).toString("base64url");
+    codes.push({ buf: Buffer.from(code, "utf8"), expires: Date.now() + codeTtlMs });
+    codes = codes.slice(-MAX_CODES);
+    return code;
+  }
+
+  // The token for a live code, which is then spent. The only request that gives the token out.
+  async function redeem(req, res) {
+    const body = await readJsonBody(req, res);
+    if (body === null) return;
+    const given = Buffer.from(typeof body.code === "string" ? body.code : "", "utf8");
+    const now = Date.now();
+    codes = codes.filter((c) => c.expires > now);
+    const at = codes.findIndex((c) => c.buf.length === given.length && timingSafeEqual(c.buf, given));
+    if (at < 0) return fail(res, 403, "unknown, used or expired code");
+    codes.splice(at, 1);
+    return sendJson(res, 200, { token: secret });
+  }
+
   // Non-GET requests. The guard has passed. Async: reads the body.
   async function handleWrite(req, res, url) {
     const method = req.method;
@@ -645,6 +730,11 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
         });
       });
       return sendJson(res, 200, { ok: true });
+    }
+    if (url.pathname === "/api/open-code") {
+      if (method !== "POST") return fail(res, 405, "method not allowed", { Allow: "POST" });
+      if ((await readJsonBody(req, res)) === null) return;
+      return sendJson(res, 200, { code: newCode() });
     }
     const pp = projectPath(url.pathname);
     if (pp) {
@@ -669,6 +759,14 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
       if (input === null) return;
       if (!currentDb) return fail(res, 503, "starting", { "Retry-After": "1" });
       return writeIdea(currentDb, res, ip, method, input);
+    }
+    const fp = findingPath(url.pathname);
+    if (fp) {
+      if (!fp.allow.split(", ").includes(method)) return fail(res, 405, "method not allowed", { Allow: fp.allow });
+      const input = await readJsonBody(req, res);
+      if (input === null) return;
+      if (!currentDb) return fail(res, 503, "starting", { "Retry-After": "1" });
+      return writeFinding(currentDb, res, fp, method, input);
     }
     const ap = agentPath(url.pathname);
     if (!ap) return fail(res, 404, "not found");
@@ -716,9 +814,12 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
       if (GET_ONLY.has(p) || Object.hasOwn(STATIC, p) || Object.hasOwn(ROUTES, p) || DATA_ROUTES.has(p) || BACKUP_ROUTES.has(p) || p === "/api/context") {
         return fail(res, 405, "method not allowed", { Allow: "GET" });
       }
-      const refusal = writeRefusal(req);
+      // Redeeming a code is how the page gets the token, so it cannot ask for it.
+      const redeeming = p === REDEEM_PATH;
+      if (redeeming && req.method !== "POST") return fail(res, 405, "method not allowed", { Allow: "POST" });
+      const refusal = redeeming ? originRefusal(req) : writeRefusal(req);
       if (refusal) return fail(res, 403, refusal, { Connection: "close" });
-      handleWrite(req, res, url).catch(() => {
+      (redeeming ? redeem(req, res) : handleWrite(req, res, url)).catch(() => {
         if (!res.headersSent) fail(res, 500, "internal error");
         else res.end();
       });
@@ -726,6 +827,8 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
     }
 
     if (url.pathname === "/api/health") return sendJson(res, 200, { ok: true, app: "agents-crew-dashboard", pid: process.pid });
+
+    if (url.pathname === "/api/open-code" || url.pathname === REDEEM_PATH) return fail(res, 405, "method not allowed", { Allow: "POST" });
 
     const ap = agentPath(url.pathname);
     if (ap) {
@@ -740,6 +843,23 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
     if (rp) return fail(res, 405, "method not allowed", { Allow: rp.allow });
     const ip = ideaPath(url.pathname);
     if (ip) return fail(res, 405, "method not allowed", { Allow: ip.allow });
+
+    // The one read that needs the token: another account on this computer can reach the port.
+    const fp = findingPath(url.pathname);
+    if (fp) {
+      const refusal = writeRefusal(req);
+      if (refusal) return fail(res, 403, refusal);
+      if (fp.id !== null) return fail(res, 405, "method not allowed", { Allow: fp.allow });
+      if (!currentDb) return fail(res, 503, "starting", { "Retry-After": "1" });
+      const parsed = parseQuery(url.searchParams);
+      if (parsed.error) return parsed.code ? coded(res, 400, parsed.code, parsed.error) : fail(res, 400, parsed.error);
+      try {
+        return sendJson(res, 200, findings(currentDb, parsed.opts));
+      } catch (e) {
+        console.error("query failed: " + (e?.message ?? String(e)));
+        return fail(res, 500, "query failed");
+      }
+    }
 
     const asset = Object.hasOwn(STATIC, url.pathname) ? STATIC[url.pathname] : null;
     if (asset) {
@@ -779,16 +899,18 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
       lastIngestAt = now;
       try {
         ingest(currentDb);
-        lastIngestFailed = false;
+        ingestError = null;
       } catch (e) {
-        lastIngestFailed = true;
-        console.error("ingest failed: " + (e?.message ?? String(e)));
+        const message = e?.message ?? String(e);
+        // Polling needs no token and this goes to a file: once per message, or it grows without limit.
+        if (message !== ingestError) console.error("ingest failed: " + message);
+        ingestError = message;
       }
     }
-    const extra = lastIngestFailed ? { "X-Ingest-Error": "1" } : undefined;
+    const extra = ingestError !== null ? { "X-Ingest-Error": "1" } : undefined;
     if (isData) return handleData(res, url, extra);
     try {
-      const pricing = loadConfig(process.cwd()).pricing;
+      const { pricing } = userConfig();
       return sendJson(res, 200, fn(currentDb, { ...parsed.opts, pricing }), extra);
     } catch (e) {
       console.error("query failed: " + (e?.message ?? String(e)));

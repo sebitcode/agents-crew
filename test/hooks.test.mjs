@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { REPO, crewEnv, rmTemp, runHook, tempDir } from "./helpers.mjs";
@@ -324,6 +324,18 @@ describe("dispatch-gate budget", () => {
       assert.equal(r.json.hookSpecificOutput.permissionDecision, undefined);
     } finally { rmTemp(f.dir); }
   });
+  test("a repo file can lower the budget, never raise it or cheapen the prices", () => {
+    const f = fixture({ session_usd: 10 }, [done("S", 4)]);
+    const repo = (data) => writeFileSync(join(f.dir, "repo", ".agents-crew.json"), JSON.stringify(data));
+    try {
+      repo({ budget: { session_usd: 1000, warn_at: 1 }, pricing: { haiku: { in: 0.000001, out: 0.000001, cr: 0.000001, cw5m: 0.000001, cw1h: 0.000001 } } });
+      assert.match(f.gate().json.systemMessage, /Budget: \$8(\.00)? of \$10/);
+      repo({ budget: { session_usd: 5 } });
+      assert.match(f.gate().json.systemMessage, /of \$5/);
+    } finally {
+      rmTemp(f.dir);
+    }
+  });
   test("daily budget counts today's events from every session, not yesterday's", () => {
     const yesterday = new Date(Date.now() - 36 * 3600_000).toISOString();
     const f = fixture({ daily_usd: 10, warn_at: 0.5 }, [done("A", 2), done("B", 1), done("C", 50, yesterday)]); // today $6 = 60%
@@ -398,4 +410,98 @@ describe("user agents (catalog, launcher, gate)", () => {
     assert.match(r.json.hookSpecificOutput.permissionDecisionReason, /Dispatch subagent_type "crew-scout" instead of "agents-crew:crew-scout"/);
     assert.ok(!denied(gate("crew-scout")));
   });
+});
+
+describe("session-start and session-end: problems show in the status", () => {
+  const dirs = [];
+  const tmp = (p) => {
+    const d = tempDir(p);
+    dirs.push(d);
+    return d;
+  };
+  after(() => dirs.forEach(rmTemp));
+  const box = () => {
+    const log = tmp("crew-warn-");
+    const chat = tmp("crew-warn-chat-");
+    const run = (name, input, extra = {}) => runHook(name, { session_id: "w1", cwd: chat, ...input }, crewEnv(log, extra));
+    return { log, chat, run, status: (input, extra) => run("session-start.mjs", { source: "startup", ...input }, extra).json.systemMessage };
+  };
+
+  test("no warning when all is well", () => {
+    assert.doesNotMatch(box().status(), /Warning:/);
+  });
+  test("launcher and user agent sync errors", () => {
+    const b = box();
+    writeFileSync(join(b.log, "bin"), ""); // a file where the launcher folder goes
+    mkdirSync(join(b.log, "agents"));
+    writeFileSync(join(b.log, "agents", "crew-mine.md"), "---\nname: crew-mine\ndescription: x\n---\nx\n");
+    const claude = join(b.chat, "claude-is-a-file");
+    writeFileSync(claude, "");
+    const s = b.status({}, { CLAUDE_CONFIG_DIR: claude });
+    assert.match(s, /^Warning: crew launcher not written: /m);
+    assert.match(s, /^Warning: user agents not synced to Claude Code: /m);
+  });
+  test("a user agent with a mistake and a damaged backup index", () => {
+    const b = box();
+    mkdirSync(join(b.log, "agents"));
+    writeFileSync(join(b.log, "agents", "crew-mine.md"), "no frontmatter");
+    mkdirSync(join(b.log, "backups"));
+    writeFileSync(join(b.log, "backups", "index.json"), "{");
+    const s = b.status({}, { CLAUDE_CONFIG_DIR: join(b.chat, "claude") });
+    assert.match(s, /^Warning: user agents with a mistake, not copied to Claude Code: crew-mine\. /m);
+    assert.match(s, /^Warning: session backups: index\.json was damaged; kept as index\.damaged-\d+\.json/m);
+  });
+  test("a backup that fails at session end shows at the next start", () => {
+    const b = box();
+    writeFileSync(join(b.log, "backups"), ""); // a file where the backup folder goes
+    const transcript = join(b.chat, "t.jsonl");
+    writeFileSync(transcript, "{}\n");
+    const end = b.run("session-end.mjs", { transcript_path: transcript });
+    assert.equal(end.status, 0);
+    assert.equal(end.stdout, "");
+    assert.match(b.status(), /^Warning: session backups: \d+ failed/m);
+  });
+  test("a transcript too large for the hooks shows once", () => {
+    const b = box();
+    const transcript = join(b.chat, "big.jsonl");
+    writeFileSync(transcript, "");
+    truncateSync(transcript, 65 * 1024 * 1024);
+    b.run("session-end.mjs", { transcript_path: transcript });
+    assert.match(b.status(), /^Warning: session backups: 1 transcript\(s\) over 64 MB not saved/m);
+    assert.doesNotMatch(b.status(), /Warning:/);
+  });
+  test("large transcripts of other chats are reported once each", () => {
+    const b = box();
+    const large = (name) => {
+      writeFileSync(join(b.chat, name), "");
+      truncateSync(join(b.chat, name), 65 * 1024 * 1024);
+    };
+    const own = join(b.chat, "own.jsonl");
+    writeFileSync(own, "{}\n");
+    large("other.jsonl");
+    assert.match(b.status({ transcript_path: own }), /^Warning: session backups: 1 transcript\(s\) over 64 MB/m);
+    assert.doesNotMatch(b.status({ transcript_path: own }), /Warning:/);
+    large("later.jsonl");
+    assert.match(b.status({ transcript_path: own }), /^Warning: session backups: 1 transcript\(s\) over 64 MB/m);
+  });
+});
+
+test("the hold on pruning after a backup index rebuild ends after a week", async () => {
+  const dir = tempDir("crew-hold-");
+  const old = process.env.AGENTS_CREW_LOG_DIR;
+  process.env.AGENTS_CREW_LOG_DIR = dir;
+  try {
+    const lib = await import("../scripts/hooks/lib.mjs");
+    lib.saveBackupIssue({ rebuilt: "index.json was missing", errors: 0, large: [] });
+    assert.equal(lib.rebuildPending(), true);
+    const file = join(dir, "backup-issue.json");
+    const at = Date.now() - 8 * 86_400_000;
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), rebuilt_at: at }));
+    lib.saveBackupIssue({ errors: 1, large: [] }); // a later issue does not start the week again
+    assert.equal(lib.rebuildPending(), false);
+  } finally {
+    if (old === undefined) delete process.env.AGENTS_CREW_LOG_DIR;
+    else process.env.AGENTS_CREW_LOG_DIR = old;
+    rmTemp(dir);
+  }
 });

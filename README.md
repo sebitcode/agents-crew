@@ -30,7 +30,9 @@ The script downloads this repository to a temporary folder, runs
 - **OpenCode**: copies skills, agents and commands into `$XDG_CONFIG_HOME/opencode` (default
   `~/.config/opencode`) and records the target in `~/.agents-crew/opencode-installs.json`. Each install
   replaces the `agents-crew/` folders there, so keep your own files elsewhere (custom agents go in
-  `~/.agents-crew/agents/`).
+  `~/.agents-crew/agents/`). The commands run scripts from a folder on your machine: after the one-line
+  installer, a copy of the plugin in `agents-crew/` in that folder (see [OpenCode](#opencode)). To
+  update these files, run the installer again.
 
 Restart open chats afterwards.
 
@@ -48,7 +50,7 @@ any new terminal:
 Open a new terminal afterwards. On Windows, you may need to close the whole terminal app first.
 Use `--no-path` or `AGENTS_CREW_NO_PATH=1` to keep your `PATH` as it is.
 
-Options: `--only claude,codex,opencode`, `--no-path`, `--dry-run` (prints the steps, changes nothing), `--help`.
+Options: `--only claude,codex,opencode`, `--setup` (see [crew setup](#crew-setup)), `--no-path`, `--dry-run` (prints the steps, changes nothing), `--help`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sebitcode/agents-crew/main/install.sh | bash -s -- --only claude
@@ -85,7 +87,8 @@ Uninstall:
 
 - Claude Code: `claude plugin uninstall agents-crew@agents-crew-marketplace`
 - Codex: `codex plugin remove agents-crew@agents-crew-marketplace`
-- OpenCode: `pnpm opencode:uninstall --global` from a clone, see [OpenCode](#opencode)
+- OpenCode: after the one-line installer, `node ~/.config/opencode/agents-crew/scripts/install-opencode.mjs --uninstall --global`
+  (use your `$XDG_CONFIG_HOME` if you set it); from a clone, `pnpm opencode:uninstall --global`, see [OpenCode](#opencode)
 - `PATH` entry: on Windows, remove `.agents-crew\bin` from your user `Path` (Start > "Edit environment
   variables for your account"). On macOS and Linux, delete the lines from `# >>> agents-crew PATH >>>`
   to `# <<< agents-crew PATH <<<` in your shell profile (with fish, delete `conf.d/agents-crew.fish`).
@@ -161,7 +164,7 @@ crew init --check    # the table only
 | Step | Runs | Result |
 |------|------|--------|
 | `codegraph` | `codegraph init --yes --local-only` | `.codegraph/`, local and not in git; later chats keep it synced |
-| `blocks` | `caveman-blocks init` | `.blocks/` and `AGENTS.md`: commit them |
+| `blocks` | `caveman-blocks init` | `.blocks/`, `AGENTS.md`, `CLAUDE.md` and `GEMINI.md`: commit them |
 | `config` | writes `{}` | `.agents-crew.json`, only with `--with-config` or `--only config`; commit it |
 
 Each step has a status:
@@ -185,7 +188,7 @@ unpacked archive, a copy, a shared drive) is only partly covered: do not index o
 
 It never commits or stages anything. It shows the commands before it asks, and lists the files to
 commit at the end; files touched by a failed step are listed apart, so you can check them first.
-`blocks` edits an existing `AGENTS.md`, and an existing `.agents-crew.json` is never overwritten.
+`blocks` edits an existing `AGENTS.md`, `CLAUDE.md` and `GEMINI.md`, and an existing `.agents-crew.json` is never overwritten.
 Change settings with `crew config set <key> <value> --repo`.
 
 Options: `--yes` (do not ask), `--dry-run` (table and commands), `--with-config`,
@@ -194,7 +197,7 @@ Options: `--yes` (do not ask), `--dry-run` (table and commands), `--with-config`
 Exit code 1: a step failed, no tool was installed so nothing was set up, a tool named in `--only` is
 not installed, you said no, there is no terminal and no `--yes`, or the folder is not a git repo (the
 home folder and filesystem roots are refused). `--check` exits 0 whatever the table shows, except for
-a missing `--only` tool or an unusable folder. In Claude Code: `/agents-crew:crew-init`.
+a missing `--only` tool, a `refused` step or an unusable folder. In Claude Code: `/agents-crew:crew-init`.
 
 ## How it works
 
@@ -233,6 +236,7 @@ a missing `--only` tool or an unusable folder. In Claude Code: `/agents-crew:cre
 | `crew-debugger`   | Finds the root cause of bugs            | deep / high           | Temporary only  |
 | `crew-reviewer`   | Reviews the diff                        | balanced / high       | No             |
 | `crew-security`   | Security audit of the change            | deep / high           | No             |
+| `crew-hacker`     | Attacks your own project and proves each weakness; retests [findings](#findings) | deep / high (balanced / medium to retest) | Temporary copy only |
 | `crew-docs`       | README, changelog, docstrings           | fast / low            | Docs only      |
 
 UI work with an open direction starts with `crew-designer`: it makes one HTML mockup with
@@ -259,7 +263,8 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
   dispatch plan only), `crew-roles` (list roles), `crew-log` (what the crew did), `crew-stats` (stats),
   `crew-dashboard` (dashboard URL), `crew-config` (effective routes),
   `crew-setup` (companion tools), `crew-init` (set up the current repo),
-  `crew-note` (context notes), `crew-todo` (todos), `crew-memory` (memories), `crew-design` (design UI variants before building), `crew-cli` (run the `crew` CLI).
+  `crew-note` (context notes), `crew-todo` (todos), `crew-memory` (memories), `crew-rules` (rules), `crew-ideas` (ideas),
+  `crew-design` (design UI variants before building), `crew-cli` (run the `crew` CLI), `crew-findings` (security findings).
 - `scripts/crew.mjs` — the `crew` CLI; subcommands live in `scripts/cli/`. See [crew CLI](#crew-cli).
 - `scripts/crew-log.mjs` — summarises the activity log.
 - `scripts/crew-config.mjs` — prints the effective routes and config files.
@@ -270,12 +275,15 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
 - `scripts/crew-rules.mjs` — rules CLI (add, list, show, edit, approve, off, rm).
 - `scripts/crew-ideas.mjs` — ideas CLI (list, show, names, brief, save, opine, status, rm); library in
   `scripts/lib/ideas.mjs`.
+- `scripts/crew-findings.mjs` — findings CLI (list, show, save, status, rm); library in
+  `scripts/lib/findings.mjs`.
 - `scripts/lib/notes.mjs`, `scripts/lib/todos.mjs`, `scripts/lib/memories.mjs` — the three stores.
 - `scripts/crew-backup.mjs` — session backup CLI (list, run, show, prune); library in `scripts/lib/backup.mjs`.
 - `scripts/lib/` — shared code, including `crew-db.mjs` (SQLite index of the log).
 - `scripts/dashboard/` — local dashboard server, UI and auto start/stop lifecycle.
-- `hooks/hooks.json` — optional hooks that make the lead orchestrate by default
-  (Claude Code, Codex).
+- `hooks/hooks.json` (Claude Code) and `hooks/codex-hooks.json` (Codex) — the same optional hooks, which
+  make the lead orchestrate by default.
+- `hooks/register.tsx`, `types/` — the crew panel. See [Crew panel](#crew-panel-claude-code).
 - `scripts/hooks/` — hook scripts; `session-end.mjs` releases the dashboard lease and backs up the transcript,
   `subagent-start.mjs` tells crew roles which tools to use.
 - `.claude-plugin/`, `.codex-plugin/`, `.agents/plugins/` — manifests and marketplaces.
@@ -316,8 +324,22 @@ delegating after long sessions. In Claude Code a
 missing or not a valid value, so every specialist runs on a deliberate route. The hooks are optional: without them, the
 skill still triggers from its description and from the commands.
 
-- Skip the crew for one prompt: start it with `/solo`, `solo:` or `no crew:`. Short questions (under 80 characters, ending in `?`) get no reminder either.
-- Turn the hooks off: set the environment variable `AGENTS_CREW_MODE=off`.
+- Skip the crew for one prompt: start it with `/solo`, `solo:` or `no crew:`. Short questions (under 80 characters, ending in `?`), prompts under 12 characters and slash commands get no reminder either.
+- Turn the crew protocol off: set the environment variable `AGENTS_CREW_MODE=off`. It stops the
+  context the hooks inject (protocol, roster, rules, memories, notes, the per-prompt reminder and the
+  tool notes for subagents), the gate's `model` and `effort` check, the automatic dashboard start and
+  the Caveman Blocks auto-init. It does not turn every hook off. These keep running:
+
+  | Still runs | Turn it off with |
+  |------------|------------------|
+  | [Background process guard](#background-process-guard-claude-code) | `AGENTS_CREW_BG_GUARD=off` |
+  | Activity log (dispatch notices still show) | `AGENTS_CREW_LOG=off` |
+  | [Session backups](#session-backups) | `AGENTS_CREW_BACKUP=off` |
+  | CodeGraph auto-index | `AGENTS_CREW_CODEGRAPH_AUTO=off` |
+  | Status summary at session start | `AGENTS_CREW_STATUS=off` |
+  | `crew` launcher and [user agent](#custom-agents) sync | no variable |
+  | Gate denial of roles you disabled or replaced | no variable |
+
 - Codex runs plugin hooks only after you trust the plugin.
 
 ## Background process guard (Claude Code)
@@ -350,12 +372,18 @@ default:
   `codegraph explore` before Grep/Glob. Grep/Glob still cover literal strings,
   non-code files and anything CodeGraph misses.
 
+  `crew-architect`, `crew-dreamer` and `crew-researcher` have no shell, so in Claude Code the binary is
+  not enough for them: the CodeGraph MCP server must be registered. `codegraph install` does that.
+  `crew setup` runs `codegraph install --yes` only when it installs CodeGraph itself; if `codegraph`
+  was already on your machine, run `codegraph install` yourself.
+
   **Auto-index (on by default).** At the start of each chat, the
   `SessionStart` hook keeps the index fresh in the background, so the chat
   never waits:
   - git repo with no index: it runs `codegraph init --yes --local-only`
     (`.codegraph/` is kept out of git);
-  - repo already indexed: it runs `codegraph sync --quiet`.
+  - repo whose index this hook or `crew init` built: it runs `codegraph sync --quiet`. An index
+    you built yourself with `codegraph` is left alone.
 
   It runs at most once per repo every 10 minutes, only inside a git repo, and
   never when the repo root is your home folder or a filesystem root. Set
@@ -367,7 +395,20 @@ default:
   `caveman_retrieve` tool.
 - **Caveman Blocks** (`caveman-blocks`, on `PATH` or in `~/.caveman/bin/`):
   in a repo with `.blocks/`, agents check `.blocks/INDEX.md` before writing a
-  throwaway script. If the repo has no `.blocks/`, the lead suggests
+  throwaway script.
+
+  **Auto-init (on by default).** At the start of a chat, the `SessionStart`
+  hook runs `caveman-blocks init` in a git repo that has no `.blocks`. It
+  creates `.blocks/`, creates or edits `AGENTS.md`, and edits `CLAUDE.md` and
+  `GEMINI.md` if they are there. Nothing
+  is committed, and a message lists the files. It runs once per checkout: if
+  you delete `.blocks/`, it does not come back. It does not run in the home
+  folder or a filesystem root, in a linked worktree or submodule, in CI, on
+  compaction, with `AGENTS_CREW_MODE=off`, or when one of those files is not a regular file (`CLAUDE.md` and
+  `GEMINI.md` may link to another instruction file beside them).
+  Set `AGENTS_CREW_BLOCKS_AUTO=off` to turn it off.
+
+  If the repo still has no `.blocks/`, the lead suggests
   [`crew init`](#crew-init) (or `caveman-blocks init` when there is no `crew`
   launcher); it never runs it. If the binary is only in
   `~/.caveman/bin/` and that folder is not on `PATH`, the lead and the
@@ -375,9 +416,10 @@ default:
   and tell you to add `~/.caveman/bin` to `PATH`.
 
 Detection happens in the `SessionStart` hook (for the lead) and the
-`SubagentStart` hook (for crew roles), in Claude Code and Codex. It only checks
-the file system, adds about 130 ms per session, and never installs or
-initialises anything. The agent prompts also tell agents to check for
+`SubagentStart` hook (for crew roles), in Claude Code and Codex. Detection only checks
+the file system, adds about 130 ms per session and installs nothing. The
+`SessionStart` hook also sets up the repo as described above (CodeGraph index
+and Caveman Blocks). The agent prompts also tell agents to check for
 `.codegraph/` themselves, so OpenCode, which has no hooks, gets the CodeGraph
 behaviour too.
 
@@ -385,7 +427,7 @@ behaviour too.
 
 On every new chat or resume the `SessionStart` hook shows the user a short status block:
 what is active in this repo and on this machine (CodeGraph, Caveman, Caveman
-Blocks, crew log, background guard) and what could still be enabled, with the
+Blocks, agent history, background guard) and what could still be enabled, with the
 exact command. It is not repeated on `/clear` or compaction. Set `AGENTS_CREW_STATUS=off` to hide it.
 
 ## Seeing what the crew did (Claude Code)
@@ -417,11 +459,23 @@ number of blocked dispatches.
 - Log in another folder: set `AGENTS_CREW_LOG_DIR` to an absolute path. A folder inside the current repo
   (without git: inside the current folder, also below it), a relative or `/proc/` path, or a network or
   device path is ignored: `~/.agents-crew` is used instead, and the chat and the CLI say so.
-  Commands that write (todos, notes, memories, rules, ideas, `crew db vacuum|reindex|reset`, user
+  Commands that write (todos, notes, memories, rules, ideas, findings, `crew db vacuum|reindex|reset`, user
   config and custom agents) do not use the default folder instead: they stop with an error and write
   nothing.
 - The log rotates at 5 MB and keeps one old file (`log.1.jsonl`).
-- Codex and OpenCode have no crew subagents, so nothing is logged there.
+- Codex has no crew subagents, and OpenCode has them but no hooks, so nothing is logged on either.
+
+## Crew panel (Claude Code)
+
+A side panel with what crew is doing in this chat: running and finished agents, what waits for your
+approval, setup steps, findings, todos, rules, memories, notes, Caveman Blocks and the state of the tools.
+Open it with `/crew-panel`, or with **Open crew** in the band above the prompt.
+
+- Its buttons approve or reject memories and rules, run a todo, ask for the fix of a finding, accept a risk
+  or mark a false positive, set up Caveman Blocks and open the dashboard ready to edit. Nothing happens
+  until you press one.
+- It needs Claude Code 2.1.287 or newer. Without the panel, the `crew` CLI and the dashboard do the same.
+- Set `AGENTS_CREW_PANEL=off` to turn it off.
 
 ## Configuration
 
@@ -429,7 +483,8 @@ Change the default routes without editing the plugin (updates would wipe that).
 Two optional JSON files:
 
 - User: `~/.agents-crew/config.json` (`AGENTS_CREW_LOG_DIR` moves it).
-- Repo: `.agents-crew.json`, the nearest one at the working folder or an ancestor.
+- Repo: `.agents-crew.json`, the nearest one at the working folder or an ancestor. It must be a regular
+  file: a link is ignored with a warning.
 
 Precedence: `routing.md` defaults, then the user file, then the repo file.
 
@@ -444,6 +499,9 @@ Precedence: `routing.md` defaults, then the user file, then the repo file.
 - Cost note: a repo file in a cloned repo can raise your cost (for example every role on
   `deep`). The start-up status shows a `Config:` line with the file path whenever an
   override file is in use. Check it before you trust a repo.
+- What a cloned repo's file can change, only for chats in that repo (and in the dashboard when that
+  repo is chosen): routes and models (can raise your cost), shown prices (not in the dashboard), a lower
+  budget, or a budget where you have none, note thresholds, and turning its backup off.
 
 Budget (optional, advisory): warn when a chat or a day gets expensive. Never blocks a dispatch.
 
@@ -452,7 +510,7 @@ Budget (optional, advisory): warn when a chat or a day gets expensive. Never blo
 ```
 
 - `session_usd`, `daily_usd`: numbers > 0 (USD). `warn_at`: fraction in (0, 1], default 0.8.
-  A repo file wins over the user file per field. Invalid values are skipped with a warning.
+  Per field, the lower of the user file and the repo file applies, so a repo cannot raise your budget, and the budget check uses only your own prices. A repo can set a budget where you have none. The dashboard applies a repo's file when that repo is chosen in the Repo filter; with all repos, only the user file. Invalid values are skipped with a warning.
 - At `warn_at` of a budget, the dispatch notice adds `Budget: $X of $Y session (Z%)`.
   Above 100% the model also gets "Over budget: prefer cheaper tier or ask user." The dispatch is still allowed.
 - Spend is summed from the last 512 KB of `~/.agents-crew/log.jsonl` (no database, works on Node 18),
@@ -465,12 +523,13 @@ Commands (from a clone, `pnpm crew:config`, `pnpm crew:stats`, `pnpm crew:dashbo
 - `/agents-crew:crew-stats [--since ISO] [--repo PATH]` - stats per role and model.
 - `/agents-crew:crew-dashboard` - dashboard URL, or why it is not running. It never starts a server.
 - `/agents-crew:crew-config [--json]` - effective routes table, config files and warnings.
-- `/agents-crew:crew-note [add <text> | rm <id> | edit <id> | search <query> | categories | list]` - context notes (see Notes, todos and memories).
+- `/agents-crew:crew-note [add <text> | rm <id> | edit <id> | search <query> | categories | list | prune]` - context notes (see Notes, todos and memories).
 - `/agents-crew:crew-todo [add <text> | done <id> | start <id> | block <id> | reopen <id> | edit <id> | rm <id> | search <query> | list]` - todos.
 - `/agents-crew:crew-design <screen or idea>` - compare UI variants in a mockup, pick one, then build it.
 - `/agents-crew:crew-memory [add <rule> --why <reason> --kind K --topic a,b | edit <id> | supersede <old> <new> | retire <id> | restore <id> | approve <id> | rm <id> | show <id> | search <query> | list [--pending]]` - memories.
 - `/agents-crew:crew-rules [add <rule> --why <reason> --audience lead|all|<role> | list [--all] | show <id>]` - rules (see [Rules](#rules)).
 - `/agents-crew:crew-ideas [list | show <id> | names | status <id> <status>]` - the dreamer's ideas and the opinions on them (see [Ideas](#ideas)).
+- `/agents-crew:crew-findings [list | show <id> | status <id> <status> | save --file <path>]` - security findings (see [Findings](#findings)).
 
 ### Stats database and dashboard
 
@@ -550,18 +609,30 @@ writes go through `POST`, `PUT` and `DELETE` endpoints that need a random token.
 The server makes the token for each run and stores it in
 `~/.agents-crew/dashboard/server.json`, or `server-manual.json` when you start the
 server yourself. The file is readable by you only (mode 0600 on macOS and Linux).
-The page never contains the token. `crew server open` opens the dashboard at
-`http://127.0.0.1:<port>/#t=<token>`; the page keeps the token in `sessionStorage` for
-that tab and removes it from the address bar. Without the token the Agents tab still
-lists agents, but the write buttons stay disabled and a notice says to use
+The page never contains the token. `crew server open` opens
+`http://127.0.0.1:<port>/#c=<code>`. The code works once and for 60 seconds: the page removes it from
+the address bar, trades it for the token and keeps the token in `sessionStorage` for that tab. The
+token itself is never in a link. If the running server is from an older version, `crew server open`
+restarts it by itself. It never opens the page without a code. If another server holds the port, it
+says so: run `crew server open --port <n>` with a free port. It only asks a server to stop and never
+kills it; if the server does not answer, it asks you to try again. One limit remains: another account
+on the computer that reads the process list could use the code first. Your own page then says that the
+link was already used; run `crew server restart`, which makes a new token, and then `crew server open`.
+Without the token the
+Agents tab still lists agents, but the write buttons stay disabled and a notice says to use
 `crew server open`.
 Each write must pass the Origin and Sec-Fetch-Site checks, send JSON, and stay
 under 64 KB. The server listens on 127.0.0.1 only. `crew server stop` uses
 `POST /api/shutdown`.
 
-The **Data** tab browses the raw SQLite tables (session, dispatch, meta, agent_map, note, todo, memory, rule),
+The **Findings** tab lists the [findings](#findings) with their whole text. You can set a status
+(`accepted` and `false_positive` with a reason) or remove one. It is the only tab that needs the
+token to read: open the dashboard with `crew server open`.
+
+The **Data** tab browses the raw SQLite tables (session, dispatch, meta, agent_map, note, todo, memory,
+rule, opinion, idea, idea_round; not finding),
 read-only: pick a table, search its text columns, sort by a column, page through rows
-and download the current filter as CSV (up to 5000 rows; cells starting with `=`, `+`,
+and download the current filter as CSV (at most the first 5000 matching rows; cells starting with `=`, `+`,
 `-` or `@` get a leading `'` so spreadsheets do not run them). Auto-refresh pauses
 while this tab is open; Refresh reloads the current page.
 
@@ -592,10 +663,10 @@ A dispatch whose subagent never started (for example "Agent type not found") is 
 Security:
 
 - The dashboard listens on 127.0.0.1 only. It checks the Host header.
-- It refuses cross-site requests. Writes are limited to agent edits, todo status,
-  and retiring or restoring a memory, and need a per-server token (see the Agents tab above).
+- It refuses cross-site requests. Writes (agents, todos, memories, rules, ideas, your opinions on
+  ideas, findings and stopping the server) need a per-server token (see the Agents tab above).
 - It has no login. On a shared machine, other local users can read it, including
-  your notes, todos and memories.
+  your notes, todos and memories. Findings are the exception: reading them needs the token.
 
 ## crew CLI
 
@@ -623,7 +694,8 @@ export PATH="$HOME/.agents-crew/bin:$PATH"
 ```
 
 Without hooks (OpenCode has none), there is no launcher. Run the script from
-your plugin folder instead:
+your plugin folder instead (with OpenCode, the clone you installed from, or `agents-crew/` in the
+OpenCode config folder after the one-line installer):
 
 ```bash
 node <plugin-folder>/scripts/crew.mjs help
@@ -635,7 +707,9 @@ node <plugin-folder>/scripts/crew.mjs help
 |---------|--------------|
 | `crew rules` | Add, list, approve, turn off and remove your rules (see [Rules](#rules)) |
 | `crew ideas` | List the dreamer's ideas, set their status, remove them (see [Ideas](#ideas)) |
-| `crew log`, `crew stats`, `crew notes`, `crew todo`, `crew memory`, `crew backup`, `crew dashboard` | Same as the older `scripts/crew-*.mjs` scripts. Those paths still work. |
+| `crew findings` | List, show, save and remove security findings and set their status (see [Findings](#findings)) |
+| `crew log`, `crew stats`, `crew notes`, `crew todo`, `crew memory`, `crew backup` | Same as the older `scripts/crew-*.mjs` scripts. Those paths still work. |
+| `crew dashboard` | Show the dashboard URL, or why it is not running |
 | `crew setup [--check] [--yes] [--dry-run] [--only LIST]` | Install and check caveman, caveman-blocks (with Python) and CodeGraph. See [crew setup](#crew-setup) |
 | `crew config` | Show the effective routes and the config files in use |
 | `crew config get <key> [--repo]` | Read one value |
@@ -647,12 +721,12 @@ node <plugin-folder>/scripts/crew.mjs help
 | `crew db backup [dest]` | Back up the database |
 | `crew db vacuum` | Compact the database |
 | `crew db reindex` | Rebuild the index from the log |
-| `crew db reset [--include-notes] [--yes]` | Clear the index. `--include-notes` also clears notes, todos, memories, rules and ideas |
+| `crew db reset [--include-notes] [--yes]` | Clear the index. `--include-notes` also clears notes, todos, memories, rules, ideas and findings, and needs your own terminal |
 | `crew server start [--port N]` | Start the dashboard server |
 | `crew server stop` | Stop the dashboard server |
 | `crew server restart` | Restart the dashboard server |
 | `crew server status [--json]` | Show whether the server runs |
-| `crew server open` | Open the dashboard URL |
+| `crew server open` | Open the dashboard in the browser, with editing unlocked (starts the server if needed) |
 | `crew agents list [--json]` | List plugin and custom agents |
 | `crew agents show <id>` | Show one agent |
 | `crew agents add <id> --description <text> [--tools a,b] [--body-file f \| --body text]` | Add a custom agent |
@@ -678,7 +752,7 @@ crew config set budget.daily_usd 5
 The database is `~/.agents-crew/crew.db`. It needs Node 22.13+. `reindex`
 rebuilds it from `log.jsonl` and `log.1.jsonl`. It keeps your notes and makes
 a backup first in `~/.agents-crew/db-backups/`. `reset` clears the index and
-skips the old log lines. It keeps notes unless you pass `--include-notes`. It
+skips the old log lines. It keeps notes and findings unless you pass `--include-notes`. It
 always makes a backup first and prints its path. It never deletes log files.
 
 ### Update
@@ -715,6 +789,10 @@ version is newer than the latest release it can see; Claude Code's updater decid
 question, and refreshes every copy (Codex, OpenCode, launcher) even at the same version. The exit code is 1 if a row is `failed` or `needs action`, or a tool named in `--only` is
 missing. Restart open chats after an update.
 
+With OpenCode only (no Claude Code or Codex), `crew update` downloads nothing new: run the
+[installer](#install) again (from a clone: `git pull`, then the `pnpm opencode:install` command you
+used, see [OpenCode](#opencode)).
+
 ## Custom agents
 
 You can add your own crew agents, change plugin agents and turn agents off.
@@ -722,7 +800,8 @@ Use `crew agents` or the **Agents** tab of the dashboard.
 
 - Files: `~/.agents-crew/agents/<id>.md` holds each agent. `~/.agents-crew/agents.json`
   holds the disabled list and the base version of each edited agent. Plugin
-  updates do not remove them.
+  updates do not remove them. If `agents.json` cannot be parsed, nothing is synced or changed until you
+  fix or delete it. `crew agents list` also names agent files with a mistake.
 - Ids start with `crew-`, then lowercase letters, digits and hyphens. Max 64 characters.
 - Frontmatter keys: `name` (must equal the id), `description` (required, one
   line) and `tools` (optional, Claude Code only).
@@ -750,7 +829,8 @@ Where custom agents run:
   agent and any disabled role. The crew never overwrites a file in
   `~/.claude/agents` that it did not write. It reports the file as a conflict.
 - **OpenCode**: the installer includes custom agents and skips disabled ones.
-  It records the install targets. Agent changes and `crew update` refresh them.
+  It records the install targets. `crew update` (see [Update](#update)) or running the installer
+  again refreshes them. Changing an agent does not.
 - **Codex**: no agents. Codex plugins cannot ship agents.
 
 ## Rules
@@ -791,8 +871,41 @@ crew ideas rm 1                 # needs your own terminal
 - The lead saves the ideas word for word. It asks agents for an opinion (`for`, `doubts` or
   `against`, with a reason) on the ideas you like or name. There is no vote and no score: you decide.
 - `crew ideas save` and `crew ideas opine` read their text only from `--file` (UTF-8 JSON).
-- You can also set the status of an idea, give your own opinion and remove ideas through the
-  dashboard API.
+- The dashboard **Ideas** tab shows them. There you can like, discard or delete an idea and give
+  your own opinion (open it with `crew server open`).
+
+## Findings
+
+The `crew-hacker` role attacks a working build of your own project and proves each weakness
+with a safe, minimal reproduction. `crew-security` is different: it reads a sensitive diff and
+gives a ship verdict. The lead starts `crew-hacker` only when you ask, or to retest a finding.
+After large risky work it may offer it once.
+
+Findings are saved in `crew.db`, per project:
+
+```sh
+crew findings list                        # --status, --all, --json
+crew findings show 3                      # scenario, reproduction and fix
+crew findings save --file <path>          # UTF-8 JSON, up to 64 KB and 30 items
+crew findings status 3 fixed              # open, fixed or verified (verified only from fixed)
+crew findings status 3 accepted --reason "..."   # needs your own terminal
+crew findings rm 3                        # needs your own terminal
+```
+
+The dashboard **Findings** tab shows them and changes them. It needs the editing key even to
+read, so open the dashboard with `crew server open`.
+
+- Session transcripts, their backups and the dashboard Sessions view can contain the hacker's
+  report, and any program on this computer can read that view.
+- Only you can mark a finding `accepted` or `false_positive`, undo that, or remove a finding:
+  in your own terminal or in the dashboard. This is a working rule, not a security barrier: a
+  program running as you can read the dashboard key and do it.
+- A finding that comes back after it was fixed is opened again.
+- Finding text is never loaded into any context. Text that looks like a secret is refused.
+- Database backups include findings. Removed text can survive in old backups in
+  `~/.agents-crew/db-backups/` until you delete them and run `crew db vacuum`.
+- The limits of `crew-hacker` (local or throwaway targets only, a temporary copy, no damage)
+  are instructions in its prompt. They are not a sandbox. Run it where a mistake is harmless.
 
 ## Notes, todos and memories
 
@@ -906,7 +1019,7 @@ refuses a secret. The usefulness of a memory is for the agent to judge. At most 
   next time this version opens it. `crew-notes.mjs add` with an old kind still works: it stores the
   item in its new table and prints a hint. A memory added that way has a placeholder reason
   (`Added with crew-notes`); fix it with `crew-memory.mjs edit <id> --why "<reason>"`.
-- `crew db reset --include-notes` clears notes, todos, memories, rules and ideas. Without the flag they stay.
+- `crew db reset --include-notes` clears notes, todos, memories, rules, ideas and findings. It needs your own terminal, also with `--yes`. Without the flag they stay.
 - `AGENTS_CREW_NOTES=off` turns off the injection for all three (session start, each prompt,
   subagents) and the reminders. The CLIs still work.
 
@@ -945,8 +1058,9 @@ pnpm crew:notes prune       # drop expired notes, enforce the cap
 
 Chat transcripts are kept by the host (for example `~/.claude/projects/`) and can be
 cleaned up. Agents Crew copies them, compressed with brotli, so you can read old chats later.
-Roughly 10 times smaller than the transcript. Needs Claude Code or Codex hooks;
-OpenCode has no hooks, so run `pnpm crew:backup run` by hand there.
+Roughly 10 times smaller than the transcript. Needs Claude Code or Codex hooks.
+OpenCode has no hooks, so its chats are not backed up: `pnpm crew:backup run` there only finds
+transcripts already recorded, or `*.jsonl` files in a `--dir` you give.
 
 - When: SessionEnd backs up the chat. SessionStart backs up a resumed chat and catches up
   on up to 5 other transcripts of the same project that changed since their backup
@@ -961,8 +1075,10 @@ OpenCode has no hooks, so run `pnpm crew:backup run` by hand there.
   `transcript_path`, nothing is backed up. Backups hold your whole conversation, including
   tool output; they are plain files in your home folder, so treat them like the transcripts.
 - Retention: `keep_days` (default 90) and `max_mb` (default 500, compressed size). Older
-  backups go first. Settings go in `config.json` or `.agents-crew.json`:
-  `{ "backup": { "enabled": true, "keep_days": 90, "max_mb": 500 } }`.
+  backups go first. `keep_days` and `max_mb` go only in your own `config.json`, because the store is
+  shared by every project: `{ "backup": { "enabled": true, "keep_days": 90, "max_mb": 500 } }`.
+  A repo's `.agents-crew.json` can only set `backup.enabled` to `false`.
+$&
 - `AGENTS_CREW_BACKUP=off` turns it off. The status summary shows `[on] backups N (X MB)`.
 - Dashboard: the **Sessions** tab lists the backups by day, with search by title or repo, and
   downloads the raw JSONL. Each chat has two views: **Conversation** reads like a chat (tool calls
@@ -989,9 +1105,10 @@ pnpm crew:backup prune               # apply keep_days and max_mb now
 ## Requirements
 
 - Node.js 18+ on `PATH`. Hooks and the scripts in `scripts/` run with `node`.
-- Node.js 22.13+ is needed only for `pnpm crew:stats` and the dashboard
-  (`pnpm crew:ui` and the auto start). They use the built-in `node:sqlite`. On
-  older Node the scripts print a message and stop, and the hooks skip the dashboard.
+- Node.js 22.13+ is needed for what uses `crew.db` through the built-in `node:sqlite`: notes,
+  todos, memories, rules, ideas, findings, `crew db`, `pnpm crew:stats` and the dashboard
+  (`pnpm crew:ui` and the auto start). On older Node the scripts print a message and stop, and the
+  hooks skip the dashboard.
 - [pnpm](https://pnpm.io) for scripts. Do not use npm or yarn.
 
 Check the plugin with:
@@ -1031,6 +1148,7 @@ Commands: `/agents-crew:crew <task>`, `/agents-crew:crew-plan <task>`,
 `/agents-crew:crew-roles`, `/agents-crew:crew-log`, `/agents-crew:crew-stats`,
 `/agents-crew:crew-dashboard`, `/agents-crew:crew-config`,
 `/agents-crew:crew-note`, `/agents-crew:crew-todo`, `/agents-crew:crew-memory`, `/agents-crew:crew-rules`, `/agents-crew:crew-ideas`,
+`/agents-crew:crew-findings`, `/agents-crew:crew-cli`,
 `/agents-crew:crew-design <screen or idea>`, `/agents-crew:crew-setup`, `/agents-crew:crew-init`.
 
 ## Codex
@@ -1053,6 +1171,18 @@ pnpm opencode:uninstall --global                          # remove
 ```
 
 Items are namespaced under `agents-crew/`, for example `/agents-crew/crew`.
+
+OpenCode does not expand `${CLAUDE_PLUGIN_ROOT}`, so the installer writes into each command the
+absolute path of the folder it runs from, such as your clone. If you move or delete that folder,
+install again. When the installer runs from a temporary folder (the one-line installer) or from a
+Claude Code or Codex plugin cache, it first copies the plugin to `agents-crew/` in the target folder
+and the commands point there; uninstall removes that copy. It stops if an `agents-crew/` folder it
+did not make is already there, or one that is a link. The copy holds its own `.gitignore`, so a project
+install does not commit it. The copy holds only the plugin's kinds of file (never a `.env*`), and a
+new one replaces the old one only when it is complete. The installer never deletes or writes through
+a link: it refuses a linked `skills/`, `agents/` or `commands/` folder, a linked `agents-crew/` inside
+them, and a linked target folder, except the global config folder. A path with a double quote, `$`, a backtick, a backslash (outside Windows)
+or a line break is refused. OpenCode has no hooks: nothing is injected, logged or backed up there.
 OpenCode sets the model per agent, so add a model per role in `opencode.json`
 for routing to apply. See `skills/crew-orchestrator/references/platforms.md`.
 

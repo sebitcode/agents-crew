@@ -208,7 +208,7 @@ describe("edit, reset, remove, disable", () => {
     const a = ag.getAgent("crew-scout");
     const res = ag.editAgent("crew-scout", { description: a.description, tools: a.tools, body: a.body });
     assert.equal(res.unchanged, true);
-    assert.ok(res.sync);
+    assert.ok(res.sync && !res.sync.error, res.sync?.error);
     assert.ok(!existsSync(userFile("crew-scout")));
     assert.equal(ag.getAgent("crew-scout").source, "plugin");
   });
@@ -229,7 +229,7 @@ describe("edit, reset, remove, disable", () => {
     const before = readFileSync(userFile("crew-mine"), "utf8");
     const res = ag.editAgent("crew-mine", { description: good.description, body: good.body });
     assert.equal(res.unchanged, true);
-    assert.ok(res.sync);
+    assert.ok(res.sync && !res.sync.error, res.sync?.error);
     assert.equal(readFileSync(userFile("crew-mine"), "utf8"), before);
   });
 
@@ -314,7 +314,7 @@ describe("syncClaude", () => {
     assert.deepEqual(readFileSync(claudeFile("crew-mine")), content);
     const rec = JSON.parse(readFileSync(join(logDir, "agents-sync.json"), "utf8"));
     assert.deepEqual(rec, { claude: { "crew-mine": sha(content) } });
-    assert.deepEqual(ag.syncClaude(), { written: [], removed: [], conflicts: [] });
+    assert.deepEqual(ag.syncClaude(), { written: [], removed: [], conflicts: [], invalid: [] });
   });
 
   test("explicit claudeDir argument", () => {
@@ -344,7 +344,7 @@ describe("syncClaude", () => {
     mkdirSync(join(claudeDir, "agents"), { recursive: true });
     writeFileSync(claudeFile("crew-mine"), "my own agent\n");
     const res = ag.addAgent(good);
-    assert.deepEqual(res.sync, { written: [], removed: [], conflicts: ["crew-mine"] });
+    assert.deepEqual(res.sync, { written: [], removed: [], conflicts: ["crew-mine"], invalid: [] });
     assert.equal(readFileSync(claudeFile("crew-mine"), "utf8"), "my own agent\n");
     // A later edit still must not clobber it.
     const again = ag.editAgent("crew-mine", { body: "Changed" });
@@ -359,14 +359,14 @@ describe("syncClaude", () => {
     ag.addAgent(good);
     writeFileSync(claudeFile("crew-mine"), "edited by the user\n");
     const upd = ag.editAgent("crew-mine", { body: "Changed" });
-    assert.deepEqual(upd.sync, { written: [], removed: [], conflicts: ["crew-mine"] });
+    assert.deepEqual(upd.sync, { written: [], removed: [], conflicts: ["crew-mine"], invalid: [] });
     assert.equal(readFileSync(claudeFile("crew-mine"), "utf8"), "edited by the user\n");
     const off = ag.setDisabled("crew-mine", true);
     assert.deepEqual(off.sync.removed, []);
     assert.deepEqual(off.sync.conflicts, ["crew-mine"]);
     assert.equal(readFileSync(claudeFile("crew-mine"), "utf8"), "edited by the user\n");
     // The conflict is reported once; the file is no longer tracked.
-    assert.deepEqual(ag.syncClaude(), { written: [], removed: [], conflicts: [] });
+    assert.deepEqual(ag.syncClaude(), { written: [], removed: [], conflicts: [], invalid: [] });
   });
 
   test("an edit rewrites the file we wrote", () => {
@@ -423,12 +423,43 @@ describe("syncClaude", () => {
 });
 
 describe("state files", () => {
-  test("a corrupt agents.json reads as empty and is replaced on the next write", () => {
-    mkdirSync(logDir, { recursive: true });
-    writeFileSync(join(logDir, "agents.json"), "{not json");
-    assert.equal(ag.listAgents().find((a) => a.id === "crew-scout").disabled, false);
-    ag.setDisabled("crew-scout", true);
-    assert.deepEqual(state().disabled, ["crew-scout"]);
+  test("a damaged agents.json: a disabled agent is not written back, nothing is changed", () => {
+    ag.addAgent(good);
+    ag.setDisabled("crew-mine", true);
+    assert.ok(!existsSync(claudeFile("crew-mine")));
+    const file = join(logDir, "agents.json");
+    writeFileSync(file, "{not json");
+    assert.match(ag.syncClaude().error, /agents\.json.*agents you disabled can run/);
+    assert.ok(!existsSync(claudeFile("crew-mine")));
+    for (const write of [
+      () => ag.setDisabled("crew-mine", false),
+      () => ag.addAgent({ ...good, id: "crew-other" }),
+      () => ag.editAgent("crew-mine", { description: "Changed." }),
+      () => ag.editAgent("crew-scout", { description: "Changed." }),
+      () => ag.removeAgent("crew-mine"),
+    ]) throwsCode(write, "CONFLICT");
+    assert.equal(readFileSync(file, "utf8"), "{not json");
+    assert.ok(existsSync(userFile("crew-mine")));
+    assert.ok(!existsSync(userFile("crew-other")) && !existsSync(userFile("crew-scout")));
+    assert.ok(ag.listAgents().some((a) => a.id === "crew-mine"));
+    assert.match(ag.stateProblem(), /agents\.json/);
+  });
+
+  test("a damaged agents-sync.json is not written over", () => {
+    ag.addAgent(good);
+    const file = join(logDir, "agents-sync.json");
+    writeFileSync(file, "");
+    assert.match(ag.syncClaude().error, /agents-sync\.json/);
+    assert.equal(readFileSync(file, "utf8"), "");
+  });
+
+  test("sync names the user agent files with a mistake", () => {
+    ag.addAgent(good);
+    writeFileSync(userFile("crew-mine"), "no frontmatter");
+    const r = ag.syncClaude();
+    assert.deepEqual([r.invalid, r.removed], [["crew-mine"], ["crew-mine"]]);
+    ag.setDisabled("crew-mine", true);
+    assert.deepEqual(ag.syncClaude().invalid, []);
   });
 
   test("no temp files are left behind", () => {

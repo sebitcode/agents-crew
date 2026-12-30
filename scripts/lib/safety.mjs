@@ -1,6 +1,6 @@
 // What a cloned repo must not be able to do through the tools the crew runs in it. No dependencies.
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 
@@ -82,6 +82,8 @@ const entry = (path) => {
     return null;
   }
 };
+// existsSync without following a link, which a repo could point at a network host.
+export const present = (path) => entry(path) !== null;
 
 // The folder CodeGraph keeps its index in: CODEGRAPH_DIR when it is a plain name, as CodeGraph reads it.
 export function codegraphDir(env = process.env) {
@@ -89,23 +91,26 @@ export function codegraphDir(env = process.env) {
   return !raw || raw === "." || raw.includes("..") || /[\\/]/.test(raw) || isAbsolute(raw) ? ".codegraph" : raw;
 }
 
+// The instruction files that may link to each other, as CLAUDE.md -> AGENTS.md.
+const SIBLINGS = ["AGENTS.md", "CLAUDE.md", "GEMINI.md"];
+
+// Reads the link's own text only: resolving a repo link could contact the host of a UNC target.
+function linksSibling(path) {
+  try {
+    const target = readlinkSync(path);
+    return SIBLINGS.includes(target) && entry(join(dirname(path), target))?.isFile() === true;
+  } catch {
+    return false;
+  }
+}
+
 // Why `rel` must not be written, or null. kind: "file" or "folder". A link could lead out of the repo.
-// linkInside: a link is fine when it ends at a regular file in the repo, outside .git.
-function pathProblem(root, rel, kind, { linkInside = false } = {}) {
+// linkToSibling: a link is fine when it names another instruction file beside it, a regular file.
+function pathProblem(root, rel, kind, { linkToSibling = false } = {}) {
   const path = join(root, rel);
   const at = entry(path);
   if (!at) return null;
-  if (at.isSymbolicLink()) {
-    if (linkInside) {
-      try {
-        const real = realKey(path);
-        if (statSync(path).isFile() && under(realKey(root), real) && !under(realKey(join(root, ".git")), real)) return null;
-      } catch {
-        // Leads nowhere.
-      }
-    }
-    return `${rel} is a link`;
-  }
+  if (at.isSymbolicLink()) return linkToSibling && linksSibling(path) ? null : `${rel} is a link`;
   return (kind === "folder" ? at.isDirectory() : at.isFile()) ? null : `${rel} is not a ${kind}`;
 }
 
@@ -156,7 +161,10 @@ export function codegraphProblem(root, env = process.env) {
   // would look at another name than CodeGraph opens.
   const raw = String(env.CODEGRAPH_DIR ?? "").trim();
   if (raw !== "." && /[. ]$|:/.test(raw)) return `CODEGRAPH_DIR "${raw}" is not a plain folder name`;
-  return first([...new Set([codegraphDir(env), ".codegraph", ".codegraph-wsl"])].map((name) => () => indexProblem(root, name)));
+  return first([
+    () => pathProblem(root, "codegraph.json", "file"),
+    ...[...new Set([codegraphDir(env), ".codegraph", ".codegraph-wsl"])].map((name) => () => indexProblem(root, name)),
+  ]);
 }
 
 export const blocksProblem = (root) =>
@@ -164,7 +172,10 @@ export const blocksProblem = (root) =>
     () => pathProblem(root, ".blocks", "folder"),
     () => pathProblem(root, ".blocks/config.toml", "file"),
     () => pathProblem(root, ".blocks/INDEX.md", "file"),
-    () => pathProblem(root, "AGENTS.md", "file", { linkInside: true }),
+    // The tool refuses a linked AGENTS.md and leaves a half setup.
+    () => pathProblem(root, "AGENTS.md", "file"),
+    () => pathProblem(root, "CLAUDE.md", "file", { linkToSibling: true }),
+    () => pathProblem(root, "GEMINI.md", "file", { linkToSibling: true }),
   ]);
 
 export const configProblem = (root) => pathProblem(root, ".agents-crew.json", "file");
@@ -225,7 +236,7 @@ export function guardedRoot(root, home = accountHome()) {
   if (!root || inside(root, home)) return null;
   let out = resolve(root);
   for (let dir = dirname(out); dir !== dirname(dir) && !inside(dir, home); dir = dirname(dir)) {
-    if (existsSync(join(dir, ".git"))) out = dir;
+    if (present(join(dir, ".git"))) out = dir;
   }
   return out;
 }
@@ -248,10 +259,12 @@ function gitLine(path) {
 // The repo's git folder. In a worktree or submodule .git is a file that names it.
 export function gitDir(root) {
   const dir = join(root, ".git");
-  if (!statSync(dir).isFile()) return dir;
+  if (!lstatSync(dir).isFile()) return dir;
   const line = gitLine(dir);
   if (!line.startsWith("gitdir:")) throw new Error(`not a gitdir file: ${dir}`);
-  return resolve(root, line.slice("gitdir:".length).trim());
+  const target = resolve(root, line.slice("gitdir:".length).trim());
+  if (onNetwork(target) && !onNetwork(root)) throw new Error(`git folder on another machine: ${dir}`);
+  return target;
 }
 
 // The git root of the folder `start`, else `start` itself.
@@ -259,7 +272,7 @@ export function repoTop(start) {
   const from = resolve(start);
   let dir = from;
   for (let i = 0; i < 64; i++) {
-    if (existsSync(join(dir, ".git"))) return dir;
+    if (present(join(dir, ".git"))) return dir;
     const up = dirname(dir);
     if (up === dir) break;
     dir = up;
@@ -289,7 +302,7 @@ const samePath = (a, b) => nameKey(realPath(a)) === nameKey(realPath(b));
 export function mainRepo(root) {
   try {
     const dotGit = join(root, ".git");
-    if (!statSync(dotGit).isFile()) return null;
+    if (!lstatSync(dotGit).isFile()) return null;
     // Paths a repo wrote: never follow one to another machine.
     const near = (path) => {
       if (onNetwork(path) && !onNetwork(resolve(root))) throw new Error("network path");
@@ -331,9 +344,11 @@ export function foreignDir(dir, chats, home) {
 
 // Whether codegraph.json asks CodeGraph to look into ignored folders. In doubt, yes.
 function includesIgnored(repo) {
+  const file = join(repo, "codegraph.json");
+  if (entry(file)?.isSymbolicLink()) return true; // never followed
   let text;
   try {
-    text = readFileSync(join(repo, "codegraph.json"), "utf8");
+    text = readFileSync(file, "utf8");
   } catch (error) {
     return error.code !== "ENOENT";
   }
@@ -517,13 +532,16 @@ function repoProblem(root, repo, call, todo) {
     const path = staged ? (staged[1] === "160000" ? line.slice(staged[0].length) : null) : line.endsWith("/") ? line : null;
     if (path === null) continue;
     const dir = resolve(repo, path);
-    if (!todo.includes(dir) && under(resolve(root), dir) && existsSync(join(dir, ".git"))) todo.push(dir);
+    if (todo.includes(dir) || !under(resolve(root), dir)) continue;
+    const nestedGit = entry(join(dir, ".git"));
+    if (nestedGit?.isSymbolicLink()) return "a nested .git is a link";
+    if (nestedGit) todo.push(dir);
   }
   return null;
 }
 
 // Text for one line of a terminal: a path can hold control characters.
-export const shown = (text) => String(text).replace(/[\x00-\x1f\x7f-\x9f]/g, "?");
+export const shown = (text) => String(text).replace(/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/g, "?");
 
 // Colours (SGR) stay; every other escape sequence and control character goes.
 const UNSAFE = /(\x1b\[[0-9;:]*m)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[\s\S]?|[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f-\x9f]/g;

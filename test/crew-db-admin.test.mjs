@@ -65,7 +65,7 @@ test("crew-db admin", async (t) => {
     const info = m.dbInfo(d, { file: log });
     assert.equal(info.notes, 2);
     assert.equal(info.tables.find((x) => x.name === "dispatch").rows, 3);
-    assert.equal(info.schemaVersion, 9);
+    assert.equal(info.schemaVersion, 10);
     assert.equal(info.unreadLogBytes, 10);
     assert.ok(info.sizeBytes > 0);
     assert.ok(info.path.endsWith("crew.db"));
@@ -101,7 +101,7 @@ test("crew-db admin", async (t) => {
     assert.ok(existsSync(r.backup));
     assert.deepEqual(d.prepare("SELECT * FROM note ORDER BY id").all().map((x) => ({ ...x })), notes);
     assert.equal(d.prepare("SELECT status FROM dispatch WHERE id='o1'").get().status, "done");
-    assert.equal(d.prepare("PRAGMA user_version").get().user_version, 9);
+    assert.equal(d.prepare("PRAGMA user_version").get().user_version, 10);
     assert.equal(m.dbInfo(d, { file: log }).unreadLogBytes, 0);
   });
 

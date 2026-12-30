@@ -6,6 +6,7 @@
 // Also adds the memories with a trigger for that role and the `always` ones (scripts/lib/memories.mjs;
 // AGENTS_CREW_NOTES=off).
 // Optional: the crew works without it.
+// Asks for a `Blocked:` line at the end of the report: what the agent could not do as told.
 // Puts the user's rules for that role first (scripts/lib/rules.mjs), also with AGENTS_CREW_NOTES=off.
 // Set AGENTS_CREW_MODE=off to disable.
 
@@ -36,7 +37,7 @@ try {
         // Optional.
       }
     }
-    const blocks = subagentBlocks({ t, memoryLines, rules });
+    const blocks = subagentBlocks({ t, agentType: input.agent_type, memoryLines, rules });
     if (blocks.length) emit("SubagentStart", joinBlocks(blocks));
   }
 } catch {

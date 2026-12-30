@@ -8,9 +8,10 @@ const USAGE = `Usage: crew db <command>
   info [--json]                 size, schema version, rows per table
   backup [dest]                 consistent copy of the database
   vacuum                        compact the database file
-  reindex                       rebuild stats from the event logs (notes, todos, memories, rules and ideas stay)
+  reindex                       rebuild stats from the event logs (notes, todos, memories, rules, ideas and findings stay)
   reset [--include-notes] [--yes]
-                                clear stats; notes, todos, memories, rules and ideas stay unless --include-notes`;
+                                clear stats; notes, todos, memories, rules, ideas and findings stay unless --include-notes,
+                                which needs your own terminal, also with --yes`;
 
 const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
 const countsLine = (c) => Object.entries(c).map(([k, v]) => `${k}=${v}`).join(" ") || "none";
@@ -36,9 +37,12 @@ async function handle(argv) {
 
   if (cmd !== "info" && cmd !== "backup") assertLogDir();
 
+  // --include-notes deletes what only the user may delete (rules, findings): --yes is not enough.
+  if (flags["include-notes"] && !process.stdin.isTTY) throw new Error("reset --include-notes deletes your own data: run it in your own terminal");
+
   if (cmd === "reset" && !flags.yes) {
     if (!process.stdin.isTTY) throw new Error("not a terminal: use --yes to confirm reset");
-    const what = flags["include-notes"] ? "stats AND notes, todos, memories, rules and ideas" : "stats (notes, todos, memories, rules and ideas stay)";
+    const what = flags["include-notes"] ? "stats AND notes, todos, memories, rules, ideas and findings" : "stats (notes, todos, memories, rules, ideas and findings stay)";
     if (!(await confirm(`Clear ${what}?`))) {
       out("cancelled");
       return 1;

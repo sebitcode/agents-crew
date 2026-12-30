@@ -1,16 +1,17 @@
 {
   "name": "agents-crew",
-  "version": "0.7.0",
-  "description": "Makes the main agent a lead orchestrator that routes each subtask to the right crew role, model tier and reasoning effort.",
+  "version": "0.8.0",
+  "description": "Makes the main agent a lead orchestrator that plans, builds and verifies each task in crew phases.",
   "author": {
     "name": "Sebastian"
   },
   "license": "MIT",
   "skills": "./skills/",
+  "hooks": "./hooks/codex-hooks.json",
   "interface": {
     "displayName": "Agents Crew",
-    "shortDescription": "Orchestrate a crew of models: right role, model and effort per task.",
-    "longDescription": "Agents Crew turns your main agent into a lead orchestrator. It triages each request, plans with an architect, and dispatches subtasks to specialist roles (scout, researcher, architect, dreamer, designer, builder, legend, ui, ui-reviewer, tester, debugger, reviewer, security, pedant, docs), each on the cheapest model tier and effort that can do the job, with escalation rules when a cheaper attempt fails.",
+    "shortDescription": "A crew loop for your agent: triage, plan, build, verify.",
+    "longDescription": "Agents Crew turns your main agent into a lead orchestrator. Codex plugins cannot ship subagents, so the main agent runs the crew loop itself (scout, plan, build, verify) one phase at a time, on the session's model, with the reasoning effort that fits each phase where the host lets you set it, and escalation rules when an attempt fails.",
     "developerName": "Sebastian",
     "category": "Coding"
   }

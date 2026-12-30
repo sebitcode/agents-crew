@@ -3,7 +3,7 @@
 // code path, so the preview cannot drift. Everything here only reads files. No dependencies.
 
 import { join } from "node:path";
-import { ROOT, agentCatalog, readText, routeInfo, subagentType, toolkitLines } from "../hooks/lib.mjs";
+import { ROOT, agentCatalog, agentTools, readText, routeInfo, subagentType, toolkitLines } from "../hooks/lib.mjs";
 import { formatMemories } from "./memories.mjs"; // used only at run time: memories -> notes -> inject is a cycle
 
 // A block, or null when it has no lines.
@@ -87,6 +87,7 @@ function storeRules() {
     "  Topic triggers: synonyms; Spanish and English for Spanish users. Approved memory corrected again: raise importance; new text: add one, --why naming the old id; ask user to approve it and retire old. Repo beats global, then newest; supersede in one scope.",
     `- NOTE, decision, command or fact: ${cli("crew-notes.mjs")} add --source lead --kind decision|command|fact --keywords a,b --category <slug> --importance 1-5 "<text>"; rm <id>; edit <id>; search <q>; categories. Reuse a category below. Max 3 note changes per task.`,
     `- IDEA, dreamer rounds and opinions: ${cli("crew-ideas.mjs")} names|save|list|brief|opine|status; first read crew-orchestrator section 10.`,
+    `- FINDING: ${cli("crew-findings.mjs")} list|show|save|status; first read crew-orchestrator section 11.`,
   ];
 }
 
@@ -216,11 +217,16 @@ export function promptNoteBlocks({ memoryLines = [], notes = [], nudge = "", ite
 
 // ---- Subagent start ----
 
-export function subagentBlocks({ t, memoryLines = [], rules = [], items }) {
-  const lines = toolkitLines(t, "crew");
+// agentType: as dispatched ("agents-crew:crew-x", or bare for a user agent); it picks the tool list.
+export function subagentBlocks({ t, agentType, memoryLines = [], rules = [], items }) {
+  const lines = toolkitLines(t, "crew", agentTools(agentType));
   return [
     rulesBlock(rules, items?.rules),
     block("toolkit", "Toolkit", "tools found on PATH and in the repo", lines.length ? ["Toolkit:", ...lines] : []),
     block("memories", "Memories", "crew.db memories", memoryLines, items?.memories),
+    // Problems that fail silently show up only if the agent that hits them says so.
+    block("report", "Report", "agents-crew: subagent hook", [
+      "Report: end with `Blocked:` and, one line each, every instruction you could not follow, tool you lacked or workaround you used. Nothing: `Blocked: none`.",
+    ]),
   ].filter(Boolean);
 }

@@ -1,7 +1,7 @@
 // Read and change the Agents Crew config files safely (user config.json, repo .agents-crew.json).
 // No dependencies. Validation rules live in hooks/lib.mjs (validateConfigData); nothing is duplicated here.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CONFIG_MAX_BYTES, findUp, logDir, validateConfigData, programPath } from "../hooks/lib.mjs";
 
@@ -14,7 +14,6 @@ export class ConfigEditError extends Error {
 }
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const isFile = (p) => statSync(p).isFile();
 const FILE_NAME = ".agents-crew.json";
 
 // User file: <logDir>/config.json. Repo file: nearest existing .agents-crew.json from cwd,
@@ -25,9 +24,10 @@ export function targetFile({ repo = false, cwd = process.cwd() } = {}) {
     return { path, exists: existsSync(path) };
   }
   const start = String(cwd || process.cwd());
-  const found = findUp(start, FILE_NAME, isFile);
+  const found = findUp(start, FILE_NAME, (p) => !lstatSync(p).isDirectory());
+  if (found && !lstatSync(found).isFile()) throw new ConfigEditError("LINK", `${found} is not a regular file (links are not followed).`);
   if (found) return { path: found, exists: true };
-  const git = findUp(start, ".git", (p) => statSync(p) !== null);
+  const git = findUp(start, ".git", (p) => lstatSync(p) !== null);
   const path = git ? join(dirname(git), FILE_NAME) : join(start, FILE_NAME);
   return { path, exists: false };
 }

@@ -26,6 +26,7 @@ const BASE_ENV = {
   CLAUDE_CONFIG_DIR: tmp("cx-claude-"),
   AGENTS_CREW_UI: "off",
   AGENTS_CREW_CODEGRAPH_AUTO: "off",
+  AGENTS_CREW_BLOCKS_AUTO: "off",
   AGENTS_CREW_NO_PATH: "1",
 };
 let LOG;
@@ -64,6 +65,7 @@ const bk = await import(repoUrl("scripts/lib/backup.mjs"));
 const { previewContext, SESSION_PLACEHOLDER } = await import(repoUrl("scripts/lib/preview.mjs"));
 const { createDashboardServer } = await import(repoUrl("scripts/dashboard/server.mjs"));
 const hooksLib = await import(repoUrl("scripts/hooks/lib.mjs"));
+const inject = await import(repoUrl("scripts/lib/inject.mjs"));
 const cfgEdit = await import(repoUrl("scripts/lib/config-edit.mjs"));
 
 const SID = "0b6f2c1e-1111-4222-8333-944445555666";
@@ -248,8 +250,8 @@ test("config, crew off, notes off, missing and corrupt database", { skip }, asyn
   assert.match(cfg.config.warnings.join("\n"), /invalid JSON/);
   assert.deepEqual(cfg.config.changed.map((c) => [c.key, c.value, c.from]), [
     ["routes.crew-builder.tier", "frontier", "repo"],
-    ["backup.max_mb", 7, undefined],
   ]);
+  assert.match(cfg.config.warnings.join("\n"), /backup\.max_mb is ignored in a repo file/);
   assert.equal(cfg.text.replace(SESSION_PLACEHOLDER, SID), hookText("session-start.mjs", { cwd: ROOTREPO, session_id: SID, source: "startup" }));
 
   process.env.AGENTS_CREW_NOTES = "off";
@@ -489,7 +491,7 @@ test("golden: the text of a session, a prompt and a subagent", { skip }, async (
   writeFileSync(join(ROOTREPO, ".codegraph", "codegraph.db"), "");
   // Only a role of the test is active, so that editing an agent file does not change these texts.
   mkdirSync(join(LOG, "agents"));
-  writeFileSync(join(LOG, "agents", "crew-golden.md"), "---\nname: crew-golden\ndescription: Pins the hook text. Use when testing.\ntools: Read\n---\nx\n");
+  writeFileSync(join(LOG, "agents", "crew-golden.md"), "---\nname: crew-golden\ndescription: Pins the hook text. Use when testing.\ntools: Read, Grep, Glob, Bash\n---\nx\n");
   const plugin = readdirSync(join(REPO, "agents")).map((f) => f.replace(/\.md$/, ""));
   writeFileSync(join(LOG, "agents.json"), JSON.stringify({ disabled: plugin, base: {} }));
   const db = await openCrew();
@@ -686,6 +688,9 @@ test("every Toolkit block of the hooks is recognised as Agents Crew", () => {
     const raw = added("SubagentStart", [["Toolkit:", ...lines].join("\n")]);
     assert.equal(bk.injectedContext(raw, []).items[0].source, "agents-crew", lines[0]);
   }
+  const alone = inject.joinBlocks(inject.subagentBlocks({ t: base }));
+  assert.match(alone, /^Report: end with `Blocked:`/);
+  assert.equal(bk.injectedContext(added("SubagentStart", [alone]), []).items[0].source, "agents-crew");
   assert.equal(bk.injectedContext(added("SubagentStart", ["Toolkit:\nsomething else"]), []).items[0].source, "unknown");
 });
 

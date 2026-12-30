@@ -197,6 +197,20 @@ describe("crew init", () => {
     assert.match(shown, /edits your existing AGENTS\.md/);
   });
 
+  test("an unsafe CLAUDE.md or GEMINI.md is refused; existing ones are noted", async () => {
+    for (const name of ["CLAUDE.md", "GEMINI.md"]) {
+      const box = sandbox();
+      mkdirSync(join(box.repo, name));
+      const r = await box.init({ yes: true, only: ["blocks"] });
+      assert.equal(r.code, 1, r.text);
+      assert.match(r.text, new RegExp(`refused +${name.replace(".", "\\.")} is not a file`));
+      assert.deepEqual(box.calls(), []);
+      rmSync(join(box.repo, name), { recursive: true });
+      writeFileSync(join(box.repo, name), "mine\n");
+      assert.match((await box.init({ dryRun: true, only: ["blocks"] })).text, new RegExp(`edits your existing ${name.replace(".", "\\.")}`));
+    }
+  });
+
   test("files of a failed step are not listed under To commit", async () => {
     const box = sandbox({ modes: "caveman-blockspartial" });
     const r = await box.init({ yes: true, withConfig: true });

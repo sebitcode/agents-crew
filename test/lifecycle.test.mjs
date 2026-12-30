@@ -1,7 +1,7 @@
 // Slow: the dashboard server is spawned by the hooks and watched by a 15s watchdog.
 // Run alone with `pnpm test:lifecycle`; `pnpm test:fast` skips this file.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import net from "node:net";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -273,5 +273,27 @@ describe("dashboard lifecycle", { skip }, () => {
     assert.equal(await sb.health(), null);
     assert.ok(!existsSync(join(sb.dash, "server.json")));
     assert.deepEqual(sb.leases(), []);
+  });
+});
+
+describe("dashboard status", () => {
+  const status = (env, ...args) => spawnSync(process.execPath, [join(REPO, "scripts", "dashboard", "status.mjs"), ...args], { env, encoding: "utf8" }).stdout;
+
+  test("--help prints usage, not the status", (t) => {
+    const logDir = tempDir("crew-help-");
+    t.after(() => rmTemp(logDir));
+    const out = status(crewEnv(logDir), "--help");
+    assert.match(out, /^Usage: crew dashboard/);
+    assert.doesNotMatch(out, /^Dashboard:/m);
+  });
+
+  test("a server that crashes at start: its stderr is kept and named", { skip, timeout: 60000 }, async (t) => {
+    const sb = await sandbox(t);
+    writeFileSync(join(sb.logDir, "crew.db"), "not a database ".repeat(200));
+    sb.hook("session-start.mjs", { session_id: "crash", cwd: REPO, source: "startup" });
+    const log = join(sb.dash, "server-stderr.log");
+    const env = crewEnv(sb.logDir, { AGENTS_CREW_UI: undefined, AGENTS_CREW_UI_PORT: String(sb.port) });
+    assert.ok(await sb.waitFor(() => status(env).includes(log)), status(env));
+    assert.match(status(env), /not running; the last start wrote errors to /);
   });
 });

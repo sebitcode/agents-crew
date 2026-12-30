@@ -29,7 +29,7 @@ Material 3 and Fluent 2: see [design-systems.md](design-systems.md).
 Content first. Whitespace carries structure.
 
 - Traits: neutral palette plus one accent; system sans or Inter; radius 4–8px; no or very light shadows; hairline borders; generous spacing; 150–200ms fades.
-- Pitfalls: pale grey text under 4.5:1 (`#666` on white is the lightest safe muted, 5.7:1). Flat buttons still need an affordance: fill or border.
+- Pitfalls: pale grey text under 4.5:1 (`#666` on white is a safe muted, 5.7:1). Flat buttons still need an affordance: fill or border.
 - Examples: Stripe docs, Notion, Apple marketing pages.
 
 ```css
@@ -71,8 +71,8 @@ Frosted translucent panels over a colourful backdrop. 2026 usage is selective: g
  -webkit-backdrop-filter:blur(16px) saturate(180%);backdrop-filter:blur(16px) saturate(180%);
  border:1px solid rgba(255,255,255,.3);border-radius:20px;
  box-shadow:0 8px 32px rgba(0,0,0,.18),inset 0 1px 0 rgba(255,255,255,.4)}
-@supports not (backdrop-filter:blur(1px)){.glass{background:rgba(30,30,40,.92)}}
-@media (prefers-reduced-transparency:reduce),(prefers-contrast:more){.glass{background:#1e1e28;backdrop-filter:none}}
+@supports not (backdrop-filter:blur(1px)){.glass{background:rgba(30,30,40,.92);color:#fff}}
+@media (prefers-reduced-transparency:reduce),(prefers-contrast:more){.glass{background:#1e1e28;color:#fff;-webkit-backdrop-filter:none;backdrop-filter:none}}
 ```
 
 ## 4. Apple Liquid Glass
@@ -92,6 +92,8 @@ Apple's material since iOS 26 (WWDC 2025). Clear, refractive glass for the contr
  box-shadow:inset 0 1px 1px rgba(255,255,255,.6),inset 0 -1px 1px rgba(255,255,255,.1),0 10px 30px rgba(0,0,0,.12);
  transition:transform .35s cubic-bezier(.34,1.56,.64,1)}
 @media (prefers-reduced-motion:reduce){.lg{transition:none}}
+@supports not (backdrop-filter:blur(1px)){.lg{background:rgba(30,30,40,.92);color:#fff}}
+@media (prefers-reduced-transparency:reduce),(prefers-contrast:more){.lg{background:#1e1e28;color:#fff;-webkit-backdrop-filter:none;backdrop-filter:none}}
 ```
 
 ## 5. Neumorphism (soft UI)
@@ -106,8 +108,9 @@ Elements extruded from or pressed into a same-colour background with paired ligh
 - Use only as embellishment on a few controls. Mostly a concept style; little production use.
 
 ```css
-.neu{background:#e0e5ec;border:1px solid #8d99ab;border-radius:16px;box-shadow:8px 8px 16px #a3b1c6,-8px -8px 16px #fff}
+.neu{background:#e0e5ec;border:1px solid #738096;border-radius:16px;box-shadow:8px 8px 16px #a3b1c6,-8px -8px 16px #fff}
 .neu:active,.neu[aria-pressed=true]{box-shadow:inset 6px 6px 12px #a3b1c6,inset -6px -6px 12px #fff;border-color:var(--accent,#3b5bdb)}
+.neu:focus-visible{outline:2px solid var(--accent,#3b5bdb);outline-offset:3px}
 ```
 
 ## 6. Claymorphism
@@ -175,7 +178,7 @@ Precise, quiet, dense, dark-first software UI.
 - Examples: Linear, Vercel, Raycast, Resend.
 
 ```css
-:root{--bg:#0b0b0d;--panel:#111114;--raised:#16161a;--line:rgba(255,255,255,.08);--line-control:rgba(255,255,255,.32);--fg:#ededef;--muted:#8a8a93;--accent:#5e6ad2}
+:root{--bg:#0b0b0d;--panel:#111114;--raised:#16161a;--line:rgba(255,255,255,.08);--line-control:rgba(255,255,255,.35);--fg:#ededef;--muted:#8a8a93;--accent:#5e6ad2}
 body{background:var(--bg);color:var(--fg);font:14px/1.5 Inter,"Geist",system-ui,sans-serif;letter-spacing:-.011em;-webkit-font-smoothing:antialiased}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:8px}
 input,select,textarea{border:1px solid var(--line-control)}
@@ -256,6 +259,7 @@ Gloss, chrome, bubble shapes and optimistic tech nostalgia. Variants include pix
 .chrome-text{color:#333}
 @supports (background-clip:text) or (-webkit-background-clip:text){
  .chrome-text{background:linear-gradient(#fff,#888 50%,#222 51%,#ddd);-webkit-background-clip:text;background-clip:text;color:transparent}}
+@media (prefers-contrast:more){.chrome-text{background:none;color:#333}}
 h1.pixel{font-family:"VT323","Press Start 2P","Courier New",monospace}
 ```
 

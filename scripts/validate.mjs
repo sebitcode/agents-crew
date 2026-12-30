@@ -6,7 +6,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const errors = [];
@@ -58,6 +58,9 @@ function walk(dir, out = []) {
   return out;
 }
 
+const QUOTED = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')(\s+#.*)?$/;
+const FLOW_LIST = /^\[(?:"[^"]*"|'[^']*'|[^"'[\]{}])*\](\s+#.*)?$/;
+
 function frontmatter(path) {
   const text = readFileSync(path, "utf8");
   const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
@@ -65,7 +68,18 @@ function frontmatter(path) {
   const data = {};
   for (const line of match[1].split(/\r?\n/)) {
     const kv = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
-    if (kv) data[kv[1]] = kv[2].replace(/^["']|["']$/g, "").trim();
+    if (!kv) continue;
+    // Strict YAML parsers reject the whole file.
+    const value = kv[2].trim();
+    const quoted = value.match(QUOTED)?.[1];
+    const plain = value.replace(/\s+#.*$/, "");
+    const bad = (why) => err(`${rel(path)}: "${kv[1]}" ${why}`);
+    if (/^["']/.test(value)) {
+      if (!quoted) bad("has a quote that is not closed, or text after it: fix the quoting");
+    } else if (value.startsWith("[")) {
+      if (!FLOW_LIST.test(value)) bad("starts with [ but is not one list: quote the value");
+    } else if (/^[^{|>].*:(\s|$)/.test(plain)) bad('has ": " in it: quote the value or reword it');
+    data[kv[1]] = (quoted ?? plain).replace(/^["']|["']$/g, "").trim();
   }
   return data;
 }
@@ -195,6 +209,11 @@ if (has("agents")) {
     if (!KEBAB.test(id)) err(`agents/${file}: file name must be kebab-case`);
     if (fm.name !== id) err(`agents/${file}: name "${fm.name ?? ""}" must equal file name "${id}"`);
     if (!fm.description) err(`agents/${file}: missing description`);
+    // Every crew agent is told to use CodeGraph: through a shell or its MCP tool.
+    const tools = fm.tools?.split(",").map((t) => t.trim());
+    if (tools && !tools.some((t) => t === "Bash" || t.startsWith("mcp__codegraph__"))) {
+      err(`agents/${file}: "tools" has neither Bash nor mcp__codegraph__codegraph_explore, so the agent cannot use CodeGraph as it is told to`);
+    }
     if (targets.opencode) {
       for (const key of ["model", "color"]) if (key in fm) warn(`agents/${file}: "${key}" is dropped for OpenCode`);
     }
@@ -210,6 +229,32 @@ if (has("commands")) {
     if (!fm?.description) err(`commands/${file}: missing description`);
     const body = readFileSync(join(ROOT, "commands", file), "utf8");
     if (/!`/.test(body)) warn(`commands/${file}: shell injection (!\`...\`) is not portable`);
+  }
+}
+
+// ---------- text injected into a role ----------
+
+// The SubagentStart text of a plugin role may name only tools and commands that the role has.
+if (has("agents") && has("scripts/lib/inject.mjs")) {
+  // A namespaced type reads the plugin file, never a user agent of the same id in the data folder.
+  const { subagentBlocks } = await import(pathToFileURL(join(ROOT, "scripts", "lib", "inject.mjs")));
+  // Every companion tool present, so that every line can show.
+  const t = { codegraph: true, codegraphIndex: "/repo/.codegraph", caveman: true, blocks: true, blocksRepo: "/repo/.blocks" };
+  for (const file of readdirSync(join(ROOT, "agents")).filter((f) => f.endsWith(".md"))) {
+    const tools = frontmatter(join(ROOT, "agents", file))?.tools?.split(",").map((s) => s.trim());
+    if (!tools) continue; // all tools
+    const text = subagentBlocks({ t, agentType: `agents-crew:${file.slice(0, -3)}` }).map((b) => b.text).join("\n");
+    const listed = (name) => tools.some((tool) => tool === name || tool.endsWith(`__${name}`));
+    // Tools: built-in and MCP names, and any `some_name tool`.
+    const named = text.match(/\b(?:Read|Grep|Glob|Edit|Write|Bash|Skill|WebSearch|WebFetch|mcp__\w+|codegraph_explore)\b|\b[a-z]+(?:_[a-z]+)+(?=(?: MCP)? tool\b)/g);
+    for (const name of new Set(named)) {
+      if (!listed(name)) err(`agents/${file}: the injected text names the tool ${name}, which "tools" does not list`);
+    }
+    // Commands: backticked text that starts with a program name and has arguments. They need a shell.
+    if (listed("Bash") || listed("PowerShell")) continue;
+    for (const cmd of new Set(text.match(/`(?:~\/\S+|[a-z][\w.-]*) [^`]+`/g))) {
+      err(`agents/${file}: the injected text names the command ${cmd}, but "tools" has no shell`);
+    }
   }
 }
 
@@ -276,6 +321,15 @@ if (has("agents")) {
 let needsNode = false;
 const hooks = json("hooks/hooks.json");
 if (hooks) {
+  for (const m of hooks.modules ?? []) if (!has(join("hooks", m))) err(`hooks.json: module ${m} does not exist`);
+  // Codex refuses a whole hooks file with a key it does not know, such as "modules": it gets its own copy.
+  if (targets.codex) {
+    const path = (codexManifest?.hooks ?? "hooks/hooks.json").replace(/^\.\//, "");
+    const own = json(path);
+    const extra = Object.keys(own ?? {}).filter((k) => k !== "hooks" && k !== "description");
+    if (extra.length) err(`${path}: Codex refuses the file because of "${extra.join('", "')}"`);
+    if (JSON.stringify(own?.hooks) !== JSON.stringify(hooks.hooks)) err(`${path}: its hooks differ from hooks/hooks.json`);
+  }
   if (targets.opencode && !targets.claude && !targets.codex) warn("hooks/hooks.json: OpenCode does not load hooks.json");
   for (const [event, groups] of Object.entries(hooks.hooks ?? {})) {
     if (targets.claude && !CLAUDE_EVENTS.has(event)) warn(`hooks.json: "${event}" is not a known Claude Code event; check the docs`);

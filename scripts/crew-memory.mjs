@@ -7,7 +7,7 @@
 //   node scripts/crew-memory.mjs rm <id...>
 //   node scripts/crew-memory.mjs retire <id...>
 //   node scripts/crew-memory.mjs restore <id...>
-//   node scripts/crew-memory.mjs approve <id...>
+//   node scripts/crew-memory.mjs approve <id...> [--rev <rev>]
 //   node scripts/crew-memory.mjs show <id...>
 //   node scripts/crew-memory.mjs search <query...> [--all] [--json]
 //   node scripts/crew-memory.mjs list [--all] [--retired] [--pending] [--json]
@@ -18,7 +18,7 @@ import { resolve } from "node:path";
 import { agentCatalog, assertLogDir } from "./hooks/lib.mjs";
 import { SCOPES, SOURCES, parseId, repoRoot } from "./lib/notes.mjs";
 import {
-  ALWAYS_CAP, ALWAYS_CHARS, MEMORY_CAP, MEMORY_KINDS, addMemory, approveMemory, getMemory, listMemories, memoryLine, pruneMemories,
+  ALWAYS_CAP, ALWAYS_CHARS, MEMORY_CAP, MEMORY_KINDS, addMemory, approveMemory, getMemory, listMemories, memoryLine, memoryRev, pruneMemories,
   removeMemoryResult, restoreMemory, retireMemory, searchMemories, supersede, triggerLabel, updateMemory,
 } from "./lib/memories.mjs";
 import { openDb } from "./lib/crew-db.mjs";
@@ -59,6 +59,7 @@ Options:
   --all                 list: every repo, not only this one; search: every result, not the first 10
   --retired             list: superseded memories only
   --pending             list: memories waiting for approval only
+  --rev <rev>           approve, one id: only if the memory still is the version list --json showed
   --json                list, search: print JSON
   --cwd <dir>           act as if run in <dir> (default: current directory)
   -h, --help            this help
@@ -84,7 +85,7 @@ if ((end < 0 ? argv : argv.slice(0, end)).some((a) => a === "--help" || a === "-
   process.exit(0);
 }
 
-const VALUE_FLAGS = new Set(["--why", "--kind", "--topic", "--path", "--role", "--importance", "--scope", "--source", "--cwd", "--keywords", "--category"]);
+const VALUE_FLAGS = new Set(["--why", "--kind", "--topic", "--path", "--role", "--importance", "--scope", "--source", "--cwd", "--keywords", "--category", "--rev"]);
 const BOOL_FLAGS = new Set(["--always", "--session", "--force", "--all", "--retired", "--pending", "--json"]);
 const LIST_FLAGS = new Set(["--topic", "--path", "--role"]); // may be repeated; comma separated
 const opts = {};
@@ -140,6 +141,7 @@ if (cmd === "edit" && pos.length < 2 && !triggers() && !["why", "kind", "importa
 if (cmd === "edit" && opts.scope) fail("edit cannot change the scope");
 if (cmd === "supersede" && pos.length !== 2) fail("supersede needs <old> <new>");
 if (cmd === "search" && !text.trim()) fail("search needs a query");
+if (opts.rev && (cmd !== "approve" || pos.length !== 1)) fail("--rev goes with approve and one id");
 if (opts.scope && !SCOPES.includes(opts.scope)) fail(`scope must be one of: ${SCOPES.join(", ")}`);
 if (opts.kind && !MEMORY_KINDS.includes(opts.kind)) fail(`kind must be one of: ${MEMORY_KINDS.join(", ")}`);
 if (opts.source && !SOURCES.includes(opts.source)) fail(`source must be one of: ${SOURCES.join(", ")}`);
@@ -227,7 +229,7 @@ try {
         let wait = "";
         if (cmd === "retire") retireMemory(db, id);
         else if (cmd === "approve") {
-          const r = approveMemory(db, id);
+          const r = approveMemory(db, id, { rev: opts.rev });
           wait = `\n  rule: ${r.rule}\n  why: ${r.why}\n  when: ${r.triggers.map(triggerLabel).join(", ")}`;
         } else if (restoreMemory(db, id).pending) wait = ", waiting for your approval";
         console.log(`memory M${id} ${cmd}d${wait}`);
@@ -258,7 +260,7 @@ try {
   } else {
     const rows = listMemories(db, { repo, all: !!opts.all, retired: !!opts.retired, pending: opts.pending || undefined, scope: opts.scope, kind: opts.kind });
     const what = [opts.retired && "retired", opts.pending && "pending"].filter(Boolean).join(" ");
-    if (opts.json) console.log(JSON.stringify(rows, null, 2));
+    if (opts.json) console.log(JSON.stringify(rows.map((r) => ({ ...r, rev: memoryRev(r) })), null, 2));
     else if (!rows.length) console.log(`no ${what ? what + " " : ""}memories`);
     else {
       console.log(`Memories (${rows.length}${what ? " " + what : ""})${opts.all ? "" : ` for ${repo} + global`}`);

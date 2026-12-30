@@ -85,8 +85,8 @@ function installIntoOpenCode(dry) {
     log(`would copy skills, agents and commands into ${dest}`);
     return done(`would install into ${dest}`);
   }
-  installOpenCode({ dest });
-  return done(`installed into ${dest}. Restart OpenCode.`);
+  const { root } = installOpenCode({ dest });
+  return { ...done(`installed into ${dest}. Restart OpenCode.`), root };
 }
 
 const INSTALL = { claude: installClaude, codex: installCodex, opencode: installIntoOpenCode };
@@ -157,7 +157,7 @@ async function main(argv) {
     log(`crew command not set up: ${error.message}`);
   }
   if (opts.dry) log("Dry run: nothing changed.");
-  const setupOk = opts.setup ? await runSetup(opts.dry, opts.noPath) : (log(setupHint()), true);
+  const setupOk = opts.setup ? await runSetup(opts.dry, opts.noPath) : (log(setupHint(results)), true);
   return setupOk && results.every(([, r]) => r.ok) ? 0 : 1;
 }
 
@@ -190,10 +190,17 @@ function runSetup(dry, noPath) {
 // The launcher is written by the plugin's SessionStart hook, so it exists only after a new chat.
 // This script may run from a temporary folder, so its own path is of no use later.
 // (For Claude Code, setupCrewCommand also writes it, from the installed plugin.)
-function setupHint() {
+// OpenCode has no hooks, so it alone never gets one: then crew.mjs runs from where its commands do.
+function setupHint(results) {
+  const again = "\nOptional tools (caveman, CodeGraph): run this installer again with --setup";
+  const ok = results.filter(([, r]) => r.ok);
+  if (!ok.some(([target]) => target !== "opencode")) {
+    const root = ok[0]?.[1].root;
+    return root ? `${again},\nor run: node "${root}/scripts/crew.mjs" setup` : `${again}.`;
+  }
   const launcher = join(crewBinDir(), process.platform === "win32" ? "crew.cmd" : "crew");
   const quoted = /\s/.test(launcher) ? `${process.platform === "win32" ? "& " : ""}"${launcher}"` : launcher;
-  return `\nOptional tools (caveman, CodeGraph): run this installer again with --setup,\nor start a new Claude Code or Codex chat and then run: ${quoted} setup`;
+  return `${again},\nor start a new Claude Code or Codex chat and then run: ${quoted} setup`;
 }
 
 process.exitCode = await main(process.argv.slice(2));

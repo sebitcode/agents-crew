@@ -2,7 +2,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addAgent, editAgent, getAgent, listAgents, removeAgent, resetAgent, setDisabled } from "../lib/agents.mjs";
+import { addAgent, editAgent, getAgent, listAgents, removeAgent, resetAgent, setDisabled, stateProblem } from "../lib/agents.mjs";
 import { assertLogDir } from "../hooks/lib.mjs";
 import { openEditor, out, parseArgs, printJson, runCli, UsageError } from "./common.mjs";
 
@@ -28,7 +28,10 @@ const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 3)}...` : s);
 function report(result) {
   const s = result.sync;
   if (s && s.error) out(`warning: sync failed: ${s.error}`);
-  else if (s) for (const c of s.conflicts ?? []) out(`conflict: ${typeof c === "string" ? c : JSON.stringify(c)}`);
+  else if (s) {
+    for (const c of s.conflicts ?? []) out(`conflict: ${typeof c === "string" ? c : JSON.stringify(c)}`);
+    for (const id of s.invalid ?? []) out(`warning: ${id} has a mistake and was not copied to Claude Code; see crew agents list`);
+  }
   out(NEXT);
 }
 
@@ -80,10 +83,14 @@ async function handle(argv) {
 
   if (cmd === "list") {
     const rows = listAgents();
+    // stderr, so that --json stays clean.
+    const problem = stateProblem();
+    if (problem) console.error(`warning: ${problem} Until then, disabled agents show as enabled here and nothing is synced.`);
     if (flags.json) return void printJson(rows);
     for (const a of rows) {
       out([a.id, a.source, a.disabled ? "disabled" : "-", a.baseChanged ? "base-changed" : "-", cut(a.description, 60)].join("\t"));
     }
+    for (const a of rows) if (a.invalid) out(`warning: ${a.id} has a mistake and is not used: ${a.invalid}`);
   } else if (cmd === "show") {
     const a = getAgent(id);
     if (flags.json) return void printJson(a);

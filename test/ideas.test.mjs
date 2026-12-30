@@ -249,7 +249,7 @@ test("a linked worktree is the same project", { skip: noGit }, async () => {
   for (const cwd of [main, wt]) assert.equal(ideas.listIdeas(db, { repo: notes.repoRoot(cwd) }).ideas.length, 1, cwd);
 });
 
-test("v8 -> v9 adds the tables, keeps the rows, and opening again changes nothing", { skip }, async () => {
+test("v8 -> the latest schema adds the tables, keeps the rows, and opening again changes nothing", { skip }, async () => {
   const path = join(tmp("id-v8-"), "crew.db");
   const old = await openAt(path);
   const repo = mkRepo();
@@ -259,14 +259,14 @@ test("v8 -> v9 adds the tables, keeps the rows, and opening again changes nothin
   const db = await openAt(path);
   const version = (d) => Number(d.prepare("PRAGMA user_version").get().user_version);
   const schema = (d) => d.prepare("SELECT name, sql FROM sqlite_master ORDER BY name").all().map((r) => ({ ...r }));
-  assert.equal(version(db), 9);
+  assert.equal(version(db), 10);
   assert.equal(db.prepare("SELECT text FROM note").get().text, "An old note");
   assert.deepEqual(counts(db), [0, 0, 0]);
   ideas.saveIdeas(db, round([idea(1)]), { repo });
   const before = schema(db);
   db.close();
   const again = await openAt(path);
-  assert.equal(version(again), 9);
+  assert.equal(version(again), 10);
   assert.deepEqual(schema(again), before);
   assert.deepEqual(counts(again), [1, 1, 0]);
 });

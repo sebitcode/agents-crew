@@ -10,13 +10,13 @@
 // Backups hold the full conversation, secrets included: they stay on this machine, files are 0600 on POSIX.
 
 import {
-  closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync,
+  closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync,
   statSync, unlinkSync, utimesSync, writeFileSync, writeSync,
 } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { brotliCompressSync, brotliDecompressSync, constants } from "node:zlib";
-import { logDir } from "../hooks/lib.mjs";
+import { logDir, rebuildPending, saveBackupIssue } from "../hooks/lib.mjs";
 
 export const DEFAULT_KEEP_DAYS = 90;
 export const DEFAULT_MAX_MB = 500;
@@ -50,6 +50,8 @@ export function backupSettings(config) {
     enabled: backupEnvOn() && b.enabled !== false,
     keepDays: b.keep_days ?? DEFAULT_KEEP_DAYS,
     maxMb: b.max_mb ?? DEFAULT_MAX_MB,
+    // Why nothing may be pruned (the user's config cannot be used), else absent.
+    ...(config?.noPrune ? { noPrune: config.noPrune } : {}),
   };
 }
 
@@ -95,15 +97,76 @@ export function backupFilePath(id, entry) {
 
 // ---- Index and lock ----
 
-export function readIndex(dir = backupsDir()) {
-  const map = new Map();
+// The index; empty when the file is absent; null when it is damaged. Any other read error throws.
+function loadIndex(dir) {
+  let text;
   try {
-    const data = JSON.parse(readFileSync(indexPath(dir), "utf8"));
-    if (isObj(data)) for (const [k, v] of Object.entries(data)) if (ID_RE.test(k) && isObj(v)) map.set(k, v);
-  } catch {
-    // Missing or damaged index: start empty.
+    text = readFileSync(indexPath(dir), "utf8");
+  } catch (e) {
+    if (e.code === "ENOENT") return new Map();
+    throw e;
   }
-  return map;
+  try {
+    const data = JSON.parse(text);
+    if (isObj(data)) return new Map(Object.entries(data).filter(([k, v]) => ID_RE.test(k) && isObj(v)));
+  } catch {}
+  return null;
+}
+
+// For readers: a missing or unusable index reads as empty. Never write back what this returned.
+export function readIndex(dir = backupsDir()) {
+  try {
+    return loadIndex(dir) ?? new Map();
+  } catch {
+    return new Map();
+  }
+}
+
+// Entries for the .br files on disk. bytes_raw is a guess and the rest is empty: the retitle pass of
+// runBackup() reads them from the file (rebuilt: true).
+function storedBackups(dir) {
+  const index = new Map();
+  // What cannot be read is skipped: one odd entry must not stop the rebuild.
+  const read = (fn) => {
+    try {
+      return fn();
+    } catch {
+      return null;
+    }
+  };
+  for (const month of readdirSync(dir)) {
+    if (!/^\d{4}-\d{2}$/.test(month)) continue;
+    for (const name of read(() => readdirSync(join(dir, month))) ?? []) {
+      const file = `${month}/${name}`;
+      const id = FILE_RE.exec(file)?.[2];
+      if (!id) continue;
+      const st = read(() => statSync(join(dir, month, name)));
+      if (!st?.isFile()) continue;
+      const mtime = Math.floor(st.mtimeMs);
+      if (index.get(id)?.source_mtime > mtime) continue;
+      index.set(id, { file, source_mtime: mtime, bytes_raw: st.size * 10, bytes_br: st.size, title: "", title_v: 0, messages: 0, images: 0, rebuilt: true });
+    }
+  }
+  return index;
+}
+
+// For writers, under the lock: { index, rebuilt }. rebuilt says why the index was made again from the
+// stored files, else null. A damaged index is copied aside before the new one replaces it.
+function writableIndex(dir) {
+  const loaded = loadIndex(dir);
+  const missing = loaded !== null && !existsSync(indexPath(dir));
+  if (loaded && !missing) return { index: loaded, rebuilt: null };
+  const index = storedBackups(dir);
+  if (missing && !index.size) return { index, rebuilt: null }; // a new store
+  let rebuilt = "index.json was missing";
+  if (!missing) {
+    const aside = `index.damaged-${Date.now()}.json`;
+    copyFileSync(indexPath(dir), join(dir, aside));
+    rebuilt = `index.json was damaged; kept as ${aside}`;
+  }
+  writeIndex(index, dir);
+  saveBackupIssue({ errors: 0, large: [], rebuilt });
+  return { index, rebuilt };
 }
 
 function renameRetry(from, to) {
@@ -399,10 +462,11 @@ function listJsonl(dir) {
 //   useIndex: also catch up on the sources recorded in the index
 //   siblings: also scan the folders of the recorded sources (CLI `run`)
 //   limit, budgetMs: at most `limit` extra files, stop starting new ones after budgetMs (hooks); Infinity for none
-// Returns { disabled?, busy?, backed, unchanged, skipped, errors, pruned, retitled, ms }.
+// Returns { disabled?, busy?, backed, unchanged, skipped, tooLarge, errors, pruned, retitled, ms }.
+// tooLarge: paths over maxBytes. They are also counted in skipped; the rest of it is out of time budget.
 export function runBackup(opts = {}) {
   const t0 = Date.now();
-  const res = { backed: [], unchanged: 0, skipped: 0, errors: 0, pruned: 0, retitled: 0, ms: 0 };
+  const res = { backed: [], unchanged: 0, skipped: 0, tooLarge: [], errors: 0, pruned: 0, retitled: 0, ms: 0 };
   const settings = opts.settings ?? backupSettings(null);
   if (!settings.enabled) return { ...res, disabled: true };
   const quality = opts.quality ?? 5;
@@ -415,14 +479,18 @@ export function runBackup(opts = {}) {
     mkdirSync(dir, { recursive: true, ...(process.platform === "win32" ? {} : { mode: 0o700 }) });
     lock = acquireLock(dir, opts.waitMs ?? 0);
     if (!lock) return { ...res, busy: true, ms: Date.now() - t0 };
-    const index = readIndex(dir);
+    const { index, rebuilt } = writableIndex(dir);
     const ctx = { quality, maxBytes };
+    const tooLarge = (item) => {
+      res.skipped++;
+      res.tooLarge.push(item.path);
+    };
     const attempt = (item) => {
       try {
         const r = backupOne(index, dir, item, ctx);
         if (r === "backed") res.backed.push(item.id);
         else if (r === "unchanged") res.unchanged++;
-        else res.skipped++;
+        else tooLarge(item);
       } catch {
         res.errors++;
       }
@@ -473,7 +541,10 @@ export function runBackup(opts = {}) {
         const prev = index.get(c.id);
         // Same mtime is not enough: a rewrite inside the same millisecond keeps it, so size must match too (as backupOne checks).
         if (prev && prev.source_mtime === c.mtimeMs && prev.bytes_raw === c.size) return false;
-        return t0 - c.mtimeMs <= keepMs; // older than the retention window would be pruned at once
+        if (t0 - c.mtimeMs > keepMs) return false; // older than the retention window would be pruned at once
+        if (c.size <= maxBytes) return true;
+        tooLarge(c); // never fits: it takes no place under the limit and is not mistaken for out of time
+        return false;
       })
       .sort((a, b) => b.mtimeMs - a.mtimeMs)
       .slice(0, limit === Infinity ? undefined : limit);
@@ -501,16 +572,25 @@ export function runBackup(opts = {}) {
         if (!file) continue;
         const raw = brotliDecompressSync(readFileSync(file), { maxOutputLength: MAX_RAW_VIEW_BYTES });
         const sc = scanTranscript(raw.toString("utf8"));
-        index.set(id, { ...e, title: sc.title, images: sc.images, title_v: TITLE_VERSION });
+        const { rebuilt, ...old } = e;
+        const stored = new Date(e.source_mtime).toISOString();
+        const found = rebuilt ? { first_ts: sc.first_ts ?? stored, last_ts: sc.last_ts ?? stored, cwd: sc.cwd, messages: sc.messages, bytes_raw: raw.length } : {};
+        index.set(id, { ...old, ...found, title: sc.title, images: sc.images, title_v: TITLE_VERSION });
         retitled++;
       } catch {
         res.errors++;
+        // A rebuilt entry whose file cannot be read stays as it is, and is not tried again.
+        if (e.rebuilt) {
+          index.set(id, { ...e, rebuilt: undefined, title_v: TITLE_VERSION });
+          retitled++;
+        }
       }
       touchLock(lock);
     }
     res.retitled = retitled;
 
-    res.pruned = pruneIndex(index, dir, settings).length;
+    // Not after a rebuild the user has not heard of, nor without their limits.
+    res.pruned = settings.noPrune || rebuilt || rebuildPending() ? 0 : pruneIndex(index, dir, settings).length;
     if (res.backed.length || res.pruned || retitled) writeIndex(index, dir); // nothing changed: leave the index alone
   } catch {
     res.errors++;
@@ -529,10 +609,10 @@ export function pruneBackups(settings, { waitMs = 0 } = {}) {
     mkdirSync(dir, { recursive: true });
     lock = acquireLock(dir, waitMs);
     if (!lock) return { removed: [], busy: true };
-    const index = readIndex(dir);
-    const removed = pruneIndex(index, dir, { keepDays: settings.keepDays, maxMb: settings.maxMb });
+    const { index, rebuilt } = writableIndex(dir);
+    const removed = settings.noPrune || rebuilt ? [] : pruneIndex(index, dir, { keepDays: settings.keepDays, maxMb: settings.maxMb });
     if (removed.length) writeIndex(index, dir);
-    return { removed };
+    return { removed, rebuilt };
   } catch {
     return { removed: [], error: true };
   } finally {
@@ -748,7 +828,7 @@ const PLAIN_STDOUT_EVENTS = new Set(["SessionStart", "UserPromptSubmit", "Subage
 const TOOL_EVENTS = new Set(["PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest"]);
 
 // The first lines that only the Agents Crew hooks write.
-const CREW_TEXT = /^(?:Agents Crew(?: active\.|: triage\.)|User rules (?:\(mandatory; the user set them\)\.|could not be loaded from crew\.db\.)|Toolkit:\n(?:CodeGraph (?:index at |is indexing |may be indexing |installed, repo not indexed|auto-index skipped: )|Caveman (?:on PATH\. Noisy command|Blocks (?:in |installed, repo not initialised))|crew CLI not on PATH: run it as )|Memory check: unfinished work -> todo|Context large \(~\d+k tokens\), compaction may come soon|Relevant notes:\n- N\d+ \[|Memories[^\n]*:\n- M\d+ \[(?:preference|complaint|convention|gotcha) ★)/;
+const CREW_TEXT = /^(?:Agents Crew(?: active\.|: triage\.)|User rules (?:\(mandatory; the user set them\)\.|could not be loaded from crew\.db\.)|Toolkit:\n(?:CodeGraph (?:index at |is indexing |may be indexing |installed, repo not indexed|auto-index skipped: )|Caveman (?:on PATH\. Noisy command|Blocks (?:in |installed, repo not initialised))|crew CLI not on PATH: run it as )|Memory check: unfinished work -> todo|Report: end with `Blocked:`|Context large \(~\d+k tokens\), compaction may come soon|Relevant notes:\n- N\d+ \[|Memories[^\n]*:\n- M\d+ \[(?:preference|complaint|convention|gotcha) ★)/;
 
 const COMMAND_SCAN = 4096; // chars of a hook command that are looked at
 const SCRIPT_END = /\.(?:mjs|cjs|js|sh|ps1|py)$/;
