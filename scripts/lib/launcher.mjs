@@ -12,7 +12,7 @@ function parseVersion(v) {
 }
 
 // >0 when a is higher than b. A non-parsable version counts as lower.
-function cmpVersion(a, b) {
+export function cmpVersion(a, b) {
   const pa = parseVersion(a);
   const pb = parseVersion(b);
   if (!pa && !pb) return 0;

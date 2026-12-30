@@ -4,7 +4,51 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-29
+
+### Changed
+- Memories with the trigger `session` or `always` share one limit (12 memories, 2400 characters).
+- When the session start text is over 9,500 characters, notes and role descriptions are cut first, then
+  the todos become one line and the last memories are left out.
+- The database is now schema version 8 (a new table, `rule`). Existing data does not change.
+- **Breaking:** the `crew-idiotic` role is replaced by `crew-pedant`, a nitpicking know-it-all who backs
+  each correction with evidence. Settings that name `crew-idiotic` (disabled agents, route overrides)
+  must be changed to `crew-pedant`. A disabled `crew-idiotic` does not disable `crew-pedant`, and a
+  customised `crew-idiotic` in `~/.agents-crew/agents` stays as your own agent until you remove it.
+
+### Added
+- Rules: mandatory instructions you set (`crew rules`, `/agents-crew:crew-rules`), loaded first for the
+  lead, for all crew agents or for one role. The lead can only propose a rule; you approve it. A repo rule
+  also loads in the linked git worktrees of the repo.
+- Memory trigger `session`: loads at session start for the lead only.
+- `crew-dreamer` role (deep / high): bold, original ideas on three levels, from possible today to beyond
+  logic, each impossible one with a small seed you can build.
+- `crew-legend` role (deep / high): the simplest, most efficient code for hard or performance-critical
+  work and for simplifying medium or large changes. Reviews by default; edits only the files its brief
+  lists. `crew-builder` now loads the `simple-code` skill when it is available.
+- `crew setup` and `crew update` install or repair Python 3.10+, which caveman-blocks needs (new
+  `python` target). On Windows this can move `%LOCALAPPDATA%\Python\bin` to the front of your user
+  `Path`. On Linux crew only says what to do.
+
+Going back to 0.5.1 keeps your data, but memories with the trigger `session` do not load there until you
+set them to `always` again.
+
+### Security
+- A crew data folder is no longer used when it is inside the current repo (without git: inside the
+  current folder), is not a plain absolute path, or is on a network or device path: `~/.agents-crew` is
+  used instead, and the chat and the CLI say so.
+- Rules, memories, todos and notes with control or invisible characters are refused, and such characters
+  are removed from stored text before it is shown.
+- A broken or oversized git file and an unexpected port in the dashboard's server file are ignored.
+
+### Fixed
+- A rule that belongs to a project on an unreachable network share or drive no longer delays chats.
+- `crew server restart` starts the dashboard at the first try after a crash.
+- After a plugin update, an older auto-started dashboard is replaced by the new version on the next chat
+  start or prompt, so the new UI shows. A dashboard tab open during the replacement needs
+  `crew server open` before it can save changes.
+- `crew server restart` keeps the mode: an auto-started server stays auto while a chat is open, so it
+  still closes with the last chat and is replaced after updates.
 
 ## [0.5.1] - 2026-12-29
 

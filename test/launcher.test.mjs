@@ -1,3 +1,4 @@
+import "./account-home.mjs"; // first: a temp home folder for this run and its children
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

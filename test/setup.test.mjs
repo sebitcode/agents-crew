@@ -10,6 +10,7 @@ import { after, describe, test } from "node:test";
 import { REPO, crewEnv, repoUrl, rmTemp, tempDir } from "./helpers.mjs";
 
 const { runSetup, CODEGRAPH_SHA256 } = await import(repoUrl("scripts/lib/toolchain.mjs"));
+const { checkPython, planPython, fixPython, unsafeFolder } = await import(repoUrl("scripts/lib/python.mjs"));
 
 const win = process.platform === "win32";
 const temps = [];
@@ -25,7 +26,7 @@ const win = process.platform === "win32";
 const [name, ...args] = process.argv.slice(2);
 const modes = String(process.env.FAKE ?? "").split(",");
 const has = (m) => modes.includes(m);
-appendFileSync(join(root, "calls.log"), JSON.stringify({ name, args, cwd: process.cwd(), version: process.env.CODEGRAPH_VERSION, ps: process.env.PSModulePath ?? process.env.PSMODULEPATH, git: process.env.GIT_DIR ?? process.env.GIT_WORK_TREE }) + "\\n");
+appendFileSync(join(root, "calls.log"), JSON.stringify({ name, args, cwd: process.cwd(), version: process.env.CODEGRAPH_VERSION, ps: process.env.PSModulePath ?? process.env.PSMODULEPATH, git: process.env.GIT_DIR ?? process.env.GIT_WORK_TREE, venv: process.env.VIRTUAL_ENV, auto: process.env.PYTHON_MANAGER_AUTOMATIC_INSTALL }) + "\\n");
 const make = (dir, tool) => {
   mkdirSync(dir, { recursive: true });
   const file = join(dir, win ? tool + ".cmd" : tool);
@@ -35,7 +36,14 @@ const make = (dir, tool) => {
 };
 const fail = (text) => { console.error(text); process.exit(1); };
 const [cmd] = args;
-if (name === "git") {
+if (name === "python3") console.log("Python 3.14.0");
+else if (name === "py-old") console.log("Python 3.9.1");
+else if (name === "py-broken") fail("Python was not found");
+else if (name === "winget") make(join(root, "bin"), "pymanager");
+else if (name === "pymanager" || name === "brew") {
+  if (has("instfail")) fail("no network");
+  if (!has("noinstall")) make(has("managed") ? join(process.env.LOCALAPPDATA, "Python", "bin") : join(root, "bin"), "python3");
+} else if (name === "git") {
   if (!has("nogitdir")) mkdirSync(".git", { recursive: true });
 } else if (name === "pnpm") {
   if (cmd === "bin") console.log(join(root, "pnpm-bin"));
@@ -104,6 +112,7 @@ function sandbox(tools = [], modes = "") {
   }
   writeFileSync(join(root, "fake.mjs"), FAKE);
   for (const tool of ["git", ...tools]) make(box, tool);
+  if (!modes.includes("nopy3")) make(box, "python3");
   const powershell = make(box, "shell", box.bin, win ? "powershell" : "sh");
   box.env = crewEnv(join(root, "log"), {
     HOME: box.home,
@@ -179,6 +188,15 @@ describe("crew setup: states", () => {
     const r = await sandbox(ALL, "nopython").setup({ check: true });
     assert.equal(r.code, 0);
     assert.match(row(r.text, "caveman-blocks"), /limited .*needs Python 3\.10\+/);
+  });
+
+  test("the caveman-blocks smoke test never sees a venv and never installs a Python", async () => {
+    const box = sandbox(ALL);
+    box.env.VIRTUAL_ENV = join(box.root, "repo", ".venv");
+    await box.setup({ check: true });
+    const smoke = box.calls().filter((c) => c.name === "caveman-blocks" && c.args[0] !== "--version");
+    assert.equal(smoke.length, 2);
+    for (const c of smoke) assert.deepEqual([c.venv, c.auto], [undefined, "false"]);
   });
 
   test("broken tools are reported with their error and never reinstalled", async () => {
@@ -486,5 +504,336 @@ describe("crew setup: command line", () => {
     assert.equal(bad.status, 1);
     assert.match(bad.stdout, /codex: ok/);
     assert.match(bad.stdout, /crew setup: FAILED/);
+  });
+});
+
+// The installer of this host: the Python Install Manager on Windows, Homebrew as on a Mac elsewhere.
+const INSTALLER = win ? "pymanager" : "brew";
+const INSTALL = win ? "pymanager install --yes 3" : "brew install python";
+const PLATFORM = win ? "win32" : "darwin";
+
+// A sandbox whose python3 is `python` ("py-old", "py-broken" or null for none).
+function pySandbox(python, { modes = "", tools = ALL, installer = true } = {}) {
+  const box = sandbox(tools, ["nopy3", modes].filter(Boolean).join(","));
+  if (python) make(box, python, box.bin, "python3");
+  if (installer) make(box, INSTALLER);
+  const run = box.setup;
+  delete box.env.AGENTS_CREW_NO_PATH;
+  box.env.LOCALAPPDATA = join(box.home, "AppData", "Local");
+  box.good = join(box.env.LOCALAPPDATA, "Python", "bin");
+  box.setup = (opts) => run({ platform: PLATFORM, machinePath: async () => "", persistedPath: async () => "", addUserPath: () => assert.fail("PATH change"), ...opts });
+  box.installed = () => box.lines().filter((l) => /^(winget|pymanager|brew) /.test(l));
+  return box;
+}
+
+describe("crew setup: Python for caveman-blocks", () => {
+  test("too old: plan, own question, install, check again", async () => {
+    const box = pySandbox("py-old");
+    const asked = [];
+    const r = await box.setup({ isTTY: true, confirm: async (q) => (asked.push(q), true) });
+    assert.equal(r.code, 0, r.text);
+    assert.equal(asked.length, 1);
+    assert.ok(asked[0].startsWith("Install Python 3.10+ for caveman-blocks?"), asked[0]);
+    assert.equal(/goes first on your user Path: other programs then get that python and python3/.test(asked[0]), win);
+    assert.ok(r.text.includes(INSTALL), r.text);
+    assert.deepEqual(box.installed(), [INSTALL]);
+    assert.match(row(r.text, "Python"), /ok +3\.14\.0/);
+    assert.match(row(r.text, "caveman-blocks"), /ok /);
+  });
+
+  test("declined, --check, --dry-run and no terminal change nothing", async () => {
+    for (const opts of [{ isTTY: true, confirm: async () => false }, { check: true }, { dryRun: true, yes: true }, {}]) {
+      const box = pySandbox("py-old");
+      const r = await box.setup(opts);
+      assert.deepEqual(box.installed(), [], r.text);
+      assert.match(row(r.text, "Python"), /too old/);
+    }
+  });
+
+  test("failed install and a re-check that still fails are failures", async () => {
+    for (const [modes, note] of [["instfail", /failed: no network/], ["noinstall", /older than 3\.10/]]) {
+      const box = pySandbox("py-old", { modes });
+      const r = await box.setup({ yes: true });
+      assert.equal(r.code, 1, r.text);
+      assert.match(row(r.text, "Python"), note);
+      assert.deepEqual(box.installed(), [INSTALL]);
+    }
+  });
+
+  test("left out without caveman-blocks, kept with --only python", async () => {
+    const box = pySandbox("py-old", { tools: ["codegraph"] });
+    const r = await box.setup({ check: true });
+    assert.equal(row(r.text, "Python"), "");
+    const named = await box.setup({ yes: true, only: ["python"] });
+    assert.equal(named.code, 0, named.text);
+    assert.deepEqual(box.installed(), [INSTALL]);
+  });
+
+  test("planned when caveman-blocks is installed in the same run", async () => {
+    const box = pySandbox("py-old", { tools: ["pnpm", "codegraph"] });
+    const r = await box.setup({ dryRun: true });
+    assert.ok(r.text.includes(INSTALL), r.text);
+  });
+
+  test("no installer: needs action, nothing runs", async () => {
+    const box = pySandbox(null, { installer: false });
+    const r = await box.setup({ yes: true, only: ["python"] });
+    assert.equal(r.code, 1, r.text);
+    assert.match(row(r.text, "Python"), /needs action .*python\.org/);
+    assert.deepEqual(box.installed(), []);
+  });
+
+  test("missing without pymanager: winget first, then pymanager", { skip: !win && "needs Windows" }, async () => {
+    const box = pySandbox(null, { installer: false });
+    make(box, "winget");
+    const r = await box.setup({ yes: true, only: ["python"] });
+    assert.equal(r.code, 0, r.text);
+    assert.deepEqual(box.installed(), [
+      "winget install --id Python.PythonInstallManager -e --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity",
+      "pymanager install --yes 3",
+    ]);
+  });
+
+  test("shadowed: only the PATH change, after its question", { skip: !win && "needs Windows" }, async () => {
+    const box = pySandbox("py-broken");
+    const good = box.good;
+    make(box, "python3", good);
+    const moved = [];
+    const addUserPath = (dir, opts) => (moved.push([dir, opts.front]), { status: "added" });
+    const dry = await box.setup({ dryRun: true, addUserPath });
+    assert.match(row(dry.text, "Python"), /shadowed .*does not run/);
+    assert.deepEqual(moved, []);
+    const r = await box.setup({ yes: true, addUserPath });
+    assert.equal(r.code, 0, r.text);
+    assert.deepEqual(moved, [[good, true]]);
+    assert.deepEqual(box.installed(), []);
+    assert.match(row(r.text, "Python"), /ok +3\.14\.0 +open a new terminal and restart your agents/);
+  });
+
+  test("old terminal, already fixed: exit 0, nothing planned", { skip: !win && "needs Windows" }, async () => {
+    const box = pySandbox("py-broken");
+    make(box, "python3", box.good);
+    const r = await box.setup({ yes: true, persistedPath: async () => `${box.good};${box.bin}` });
+    assert.equal(r.code, 0, r.text);
+    assert.match(row(r.text, "Python"), /ok +3\.14\.0 +already fixed in your user Path: open a new terminal/);
+    assert.deepEqual(box.installed(), []);
+  });
+
+  test("old terminal: caveman-blocks says to open a new one", { skip: !win && "needs Windows" }, async () => {
+    const box = pySandbox("py-broken", { modes: "nopython" });
+    make(box, "python3", box.good);
+    const r = await box.setup({ yes: true, persistedPath: async () => `${box.good};${box.bin}` });
+    assert.equal(r.code, 0, r.text);
+    assert.match(row(r.text, "caveman-blocks"), /limited .*already fixed in your user Path: open a new terminal/);
+    assert.doesNotMatch(row(r.text, "caveman-blocks"), /needs Python/);
+  });
+
+  test("good install, PATH left alone on request: needs action, not failed", { skip: !win && "needs Windows" }, async () => {
+    const box = pySandbox("py-old", { modes: "managed" });
+    box.env.AGENTS_CREW_NO_PATH = "1";
+    const r = await box.setup({ yes: true });
+    assert.equal(r.code, 1, r.text);
+    assert.match(r.text, /if python3 then still is not found first: AGENTS_CREW_NO_PATH is set: put .* first in your user Path yourself/);
+    assert.match(row(r.text, "Python"), /needs action .*AGENTS_CREW_NO_PATH is set: put /);
+    assert.deepEqual(box.installed(), [INSTALL]);
+  });
+});
+
+// The rules of python.mjs on any host: the "programs" are files that hold what `--version` says.
+// `machine` and `user` are the stored Paths, with {bin} and {good} filled in.
+function pyContext(platform, { python3 = null, python = null, managed = null, brewPython = null, apps = [], env = {}, machine = "", user = "" } = {}) {
+  let root = tempDir("crew-python-test-");
+  temps.push(root);
+  // A POSIX PATH list on Windows: no drive letter, the path is then on the current drive.
+  if (platform !== "win32") root = root.replace(/^[A-Za-z]:/, "");
+  const bin = join(root, "bin");
+  const brew = join(root, "brew");
+  const local = join(root, "AppData", "Local");
+  const good = join(local, "Python", "bin");
+  const ext = platform === "win32" ? ".exe" : "";
+  const put = (dir, name, text) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, name + ext), text);
+  };
+  mkdirSync(bin);
+  if (python3) put(bin, "python3", python3);
+  if (python) put(bin, "python", python);
+  if (managed) put(good, "python3", managed);
+  if (brewPython) {
+    put(brew, "python3", brewPython);
+    put(brew, "brew", "");
+  }
+  for (const name of apps) put(bin, name, "");
+  const moved = [];
+  const ran = [];
+  const envs = [];
+  const stored = (value) => value?.replace("{bin}", bin).replace("{good}", good) ?? value;
+  const ctx = {
+    platform, win: platform === "win32", home: root, cwd: REPO, guard: null, timeouts: { install: 1 }, log: () => {},
+    env: { PATH: brewPython ? `${bin}:${brew}` : bin, PATHEXT: ".EXE", LOCALAPPDATA: local, ...env },
+    machinePath: async () => stored(machine),
+    persistedPath: async () => stored(user),
+    addUserPath: (dir, opts) => (moved.push([dir, opts.front]), { status: "added" }),
+  };
+  const run = async (_, file, args, opts) => {
+    envs.push({ args: args.join(" "), env: opts.env });
+    let text = readFileSync(file, "utf8");
+    if (args[0] !== "--version") {
+      ran.push(args.join(" "));
+      text = "";
+    }
+    return { code: text === "broken" ? 1 : 0, text, stdout: Buffer.from(text) };
+  };
+  return { ctx, run, bin, brew, good, put, moved, ran, envs };
+}
+
+describe("python.mjs", () => {
+  const plan = async (box) => planPython(box.ctx, box.run, await checkPython(box.ctx, box.run));
+
+  test("shadowed: PATH only, then the managed python3 is first", { skip: !win && "needs Windows" }, async () => {
+    for (const first of ["broken", "Python 3.9.0"]) {
+      const box = pyContext("win32", { python3: first, managed: "Python 3.14.3" });
+      assert.equal((await checkPython(box.ctx, box.run)).state, "shadowed");
+      const p = await plan(box);
+      assert.deepEqual([p.steps, p.dir], [[], box.good]);
+      assert.equal((await fixPython(box.ctx, box.run, p)).why, null);
+      assert.deepEqual(box.moved, [[box.good, true]]);
+      assert.equal((await checkPython(box.ctx, box.run)).state, "ok");
+    }
+  });
+
+  test("missing and too old: steps with and without pymanager, or no winget", async () => {
+    const steps = async (apps, python3) => (await plan(pyContext("win32", { apps, python3 }))).steps.map((s) => s.tool);
+    assert.deepEqual(await steps(["winget"]), ["winget", "pymanager"]);
+    assert.deepEqual(await steps(["pymanager"]), ["pymanager"]);
+    assert.deepEqual(await steps(["pymanager"], "Python 3.9.0"), ["pymanager"]);
+    assert.match((await plan(pyContext("win32"))).needs, /winget not found/);
+  });
+
+  test("probes and installers never see a venv, and probes never install a runtime", async () => {
+    const box = pyContext("win32", { python3: "Python 3.9.0", apps: ["pymanager"], env: { Virtual_Env: "C:\\repo\\.venv", VIRTUAL_ENV: "x" } });
+    await fixPython(box.ctx, box.run, await plan(box));
+    // Tag 3 is the latest 3.x release: an older 3.x that is installed does not satisfy it.
+    assert.deepEqual(box.ran, ["install --yes 3"]);
+    assert.ok(box.envs.length >= 3);
+    for (const { args, env } of box.envs) {
+      assert.ok(!Object.keys(env).some((k) => k.toUpperCase() === "VIRTUAL_ENV"), args);
+      assert.equal(env.PYTHON_MANAGER_AUTOMATIC_INSTALL, args === "--version" ? "false" : undefined, args);
+    }
+    assert.equal(box.ctx.env.VIRTUAL_ENV, "x");
+  });
+
+  test("a python.exe in the machine Path is no block, a python3.exe there is", { skip: !win && "needs Windows" }, async () => {
+    const none = pyContext("win32", { python: "Python 3.9.1", apps: ["pymanager"], machine: "{bin}" });
+    assert.deepEqual((await plan(none)).steps.map((s) => s.tool), ["pymanager"]);
+    const have = pyContext("win32", { python: "Python 3.9.1", managed: "Python 3.14.3", machine: "{bin}" });
+    const p = await plan(have);
+    assert.deepEqual([p.needs, p.dir], ["", have.good]);
+    const real = pyContext("win32", { python3: "Python 3.9.1", apps: ["pymanager"], machine: "{bin}" });
+    assert.match((await plan(real)).needs, /machine Path/);
+  });
+
+  test("the folder put first: local drive, the usual LOCALAPPDATA, not in the current folder", () => {
+    const home = "C:\\Users\\me";
+    const local = `${home}\\AppData\\Local`;
+    const dir = `${local}\\Python\\bin`;
+    const why = (more) => unsafeFolder(dir, { local, home, cwd: "C:\\code\\repo", ...more });
+    assert.equal(why(), "");
+    assert.equal(why({ local: "c:/users/ME/appdata/local/" }), "");
+    for (const cwd of [home, "C:\\Users", "C:\\"]) assert.equal(why({ cwd }), "");
+    assert.match(why({ cwd: local }), /inside the current folder/);
+    assert.match(why({ local: "C:\\other" }), /LOCALAPPDATA is not/);
+    for (const bad of ["\\x\\Python\\bin", "\\\\server\\share\\bin", "Python\\bin"]) {
+      assert.match(unsafeFolder(bad, { local, home }), /not a folder on a local drive/);
+    }
+  });
+
+  test("an unusual LOCALAPPDATA: needs action, never moved", { skip: !win && "needs Windows" }, async () => {
+    const box = pyContext("win32", { python3: "broken", managed: "Python 3.14.3" });
+    box.ctx.home = join(box.ctx.home, "someone");
+    assert.match((await plan(box)).needs, /LOCALAPPDATA is not .* put .* first in your user Path yourself/);
+  });
+
+  test("the questions name the user Path and the winget agreements", { skip: !win && "needs Windows" }, async () => {
+    const move = await plan(pyContext("win32", { python3: "broken", managed: "Python 3.14.3" }));
+    assert.match(move.question, /front of your user Path.*Other programs then get that python and python3/);
+    const winget = await plan(pyContext("win32", { apps: ["winget"] }));
+    assert.match(winget.question, /goes first on your user Path.*winget agreements/);
+    assert.doesNotMatch((await plan(pyContext("win32", { apps: ["pymanager"] }))).question, /winget/);
+  });
+
+  test("an old terminal is not fixed again; an unreadable Path changes nothing", { skip: !win && "needs Windows" }, async () => {
+    const check = (user, machine = "") => {
+      const box = pyContext("win32", { python3: "broken", managed: "Python 3.14.3", user, machine });
+      return checkPython(box.ctx, box.run);
+    };
+    const done = await check("{good};{bin}");
+    assert.equal(done.state, "ok");
+    assert.match(done.note, /already fixed .*new terminal/);
+    for (const [user, machine] of [["{bin};{good}"], [""], [null], ["{good}", "{bin}"], ["{good};{bin}", null]]) {
+      assert.equal((await check(user, machine)).state, "shadowed", `${user} | ${machine}`);
+    }
+  });
+
+  test("AGENTS_CREW_NO_PATH: the plan says to do it, and a good install is needs action", async () => {
+    const box = pyContext("win32", { apps: ["pymanager"], env: { AGENTS_CREW_NO_PATH: "1" } });
+    const p = await plan(box);
+    assert.match(p.lines.at(-1), /AGENTS_CREW_NO_PATH is set: put .* first in your user Path yourself/);
+    assert.doesNotMatch(`${p.lines.at(-1)} ${p.question}`, /move|goes first/);
+    const run = async (...args) => {
+      const res = await box.run(...args);
+      if (args[2][0] === "install") box.put(box.good, "python3", "Python 3.14.3");
+      return res;
+    };
+    const done = await fixPython(box.ctx, run, p);
+    assert.equal(done.why, null);
+    assert.match(done.needs, /put .* first in your user Path yourself/);
+    assert.deepEqual(box.moved, []);
+  });
+
+  test("Mac: after brew install, a python3 that is still first is needs action at once", async () => {
+    const box = pyContext("darwin", { python3: "Python 3.9.0", brewPython: "Python 3.9.0" });
+    const p = await plan(box);
+    assert.deepEqual(p.lines, ["brew install python"]);
+    const run = async (...args) => {
+      const res = await box.run(...args);
+      if (args[2][0] === "install") box.put(box.brew, "python3", "Python 3.13.1");
+      return res;
+    };
+    const done = await fixPython(box.ctx, run, p);
+    assert.deepEqual([done.why, done.needs], [null, `put ${box.brew} first on PATH: its python3 is 3.13.1`]);
+  });
+
+  test("Mac: a good brew python3 that is not first is not installed again", async () => {
+    const box = pyContext("darwin", { python3: "Python 3.9.0", brewPython: "Python 3.13.1" });
+    const p = await plan(box);
+    assert.deepEqual(p.steps, []);
+    assert.equal(p.needs, `put ${box.brew} first on PATH: its python3 is 3.13.1`);
+  });
+
+  test("never sudo, and nothing installed where crew cannot", async () => {
+    for (const platform of ["linux", "darwin"]) {
+      const p = await plan(pyContext(platform));
+      assert.deepEqual(p.steps, []);
+      assert.match(p.needs, /install Python 3\.10\+/);
+    }
+  });
+
+  test("Mac with Homebrew: brew install python", async () => {
+    const p = await plan(pyContext("darwin", { apps: ["brew"] }));
+    assert.deepEqual(p.lines, ["brew install python"]);
+  });
+
+  test("machine Path or AGENTS_CREW_NO_PATH: the user has to do it", async () => {
+    const machine = pyContext("win32", { python3: "broken", managed: "Python 3.14.3", machine: "C:\\x;{bin}" });
+    assert.match((await plan(machine)).needs, /machine Path/);
+    const off = pyContext("win32", { python3: "broken", managed: "Python 3.14.3", env: { AGENTS_CREW_NO_PATH: "1" } });
+    assert.match((await plan(off)).needs, /AGENTS_CREW_NO_PATH/);
+  });
+
+  test("a PATH that cannot be written is a failure", { skip: !win && "needs Windows" }, async () => {
+    const box = pyContext("win32", { python3: "broken", managed: "Python 3.14.3" });
+    box.ctx.addUserPath = () => ({ status: "failed", reason: "denied" });
+    assert.match((await fixPython(box.ctx, box.run, await plan(box))).why, /user Path not changed: denied/);
   });
 });

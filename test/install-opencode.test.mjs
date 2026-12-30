@@ -1,3 +1,4 @@
+import "./account-home.mjs"; // first: a temp home folder for this run and its children
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
@@ -17,14 +18,14 @@ function setup() {
     writeFileSync(join(log, "agents", `${id}.md`), `---\nname: ${id}\ndescription: test ${id}\ntools: Read, Grep\n---\n${body}\n`);
   agent("crew-foo", "FOO BODY");
   agent("crew-scout", "SCOUT OVERRIDE");
-  writeFileSync(join(log, "agents.json"), JSON.stringify({ disabled: ["crew-idiotic"] }));
+  writeFileSync(join(log, "agents.json"), JSON.stringify({ disabled: ["crew-pedant"] }));
   const run = (...args) =>
     spawnSync(process.execPath, [SCRIPT, ...args], {
       env: { ...process.env, AGENTS_CREW_LOG_DIR: log },
       encoding: "utf8",
     });
   const agentsDir = join(dest, "agents", "agents-crew");
-  return { base, log, dest, run, agentsDir, agent };
+  return { base, log, dest, run, agentsDir, agent, env: { ...process.env, AGENTS_CREW_LOG_DIR: log } };
 }
 
 test("installs user agents, override, skips disabled, records target", () => {
@@ -33,7 +34,7 @@ test("installs user agents, override, skips disabled, records target", () => {
     const r = t.run("--dest", t.dest);
     assert.equal(r.status, 0, r.stderr);
     assert.ok(existsSync(join(t.agentsDir, "crew-foo.md")));
-    assert.ok(!existsSync(join(t.agentsDir, "crew-idiotic.md")));
+    assert.ok(!existsSync(join(t.agentsDir, "crew-pedant.md")));
     const scout = readFileSync(join(t.agentsDir, "crew-scout.md"), "utf8");
     assert.match(scout, /SCOUT OVERRIDE/);
     assert.match(scout, /mode: subagent/);
@@ -56,7 +57,7 @@ test("re-run after disabling a role deletes its file", () => {
   try {
     t.run("--dest", t.dest);
     assert.ok(existsSync(join(t.agentsDir, "crew-foo.md")));
-    writeFileSync(join(t.log, "agents.json"), JSON.stringify({ disabled: ["crew-idiotic", "crew-foo"] }));
+    writeFileSync(join(t.log, "agents.json"), JSON.stringify({ disabled: ["crew-pedant", "crew-foo"] }));
     writeFileSync(join(t.agentsDir, "notes.md"), "keep");
     t.run("--dest", t.dest);
     assert.ok(!existsSync(join(t.agentsDir, "crew-foo.md")));
@@ -103,8 +104,12 @@ test("bad --only value exits 1", () => {
 });
 
 test("main guard matches when the script folder differs only in case (win32)", { skip: process.platform !== "win32" }, () => {
-  const { dest } = setup();
-  const r = spawnSync(process.execPath, [join(dirname(SCRIPT).toUpperCase(), "install-opencode.mjs"), "--dest", dest, "--only", "skills"], { encoding: "utf8" });
-  assert.equal(r.status, 0, r.stderr);
-  assert.ok(existsSync(join(dest, "skills", "agents-crew")), "installer did not run");
+  const { base, dest, env } = setup();
+  try {
+    const r = spawnSync(process.execPath, [join(dirname(SCRIPT).toUpperCase(), "install-opencode.mjs"), "--dest", dest, "--only", "skills"], { env, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(existsSync(join(dest, "skills", "agents-crew")), "installer did not run");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
 });

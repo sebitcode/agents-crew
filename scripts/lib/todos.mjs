@@ -5,6 +5,7 @@
 import {
   MAX_KEYWORDS, SCOPES, SOURCES, canonRepo, check, extractKeywords, kwList, normalizeCategory,
   normalizeKeywords, normalizeText, nowIso, parseExpires, resolveCategory, splitWords, stem, topicWords, tx,
+  cleanText,
 } from "./notes.mjs";
 
 export const TODO_STATUSES = ["open", "doing", "blocked", "done"];
@@ -43,6 +44,7 @@ const rowOut = (r) => ({
   ...r,
   id: Number(r.id),
   priority: Number(r.priority ?? DEFAULT_PRIORITY),
+  text: cleanText(r.text),
   keywords: kwList(r.keywords),
 });
 
@@ -77,7 +79,7 @@ export function todoLine(r, now = Date.now()) {
   if (r.due) bits.push(`due ${String(r.due).slice(0, 10)}`);
   if (isOverdue(r, now)) bits.push("overdue");
   if (r.scope === "global") bits.push("global");
-  return `- T${r.id} [${bits.join(" ")}] ${r.text}`;
+  return cleanText(`- T${r.id} [${bits.join(" ")}] ${r.text}`);
 }
 
 export function getTodo(db, id) {

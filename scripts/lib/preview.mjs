@@ -5,10 +5,11 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { agentCatalog, crewMode, findOnPath, loadConfig, logDir, routeInfo, toolkit } from "../hooks/lib.mjs";
+import { agentCatalog, crewMode, findOnPath, LOG_DIR_NOTE, loadConfig, logDir, logDirFor, routeInfo, toolkit } from "../hooks/lib.mjs";
 import { configuredPort, dashboardEnabled, serverRunning } from "../dashboard/lifecycle.mjs";
 import { DEFAULT_KEEP_DAYS, DEFAULT_MAX_MB } from "./backup.mjs";
 import { childRunning, codegraphPlan, spawnPlan } from "./codegraph-auto.mjs";
+import { RULES_FAILED, rulesFrom } from "./rules.mjs";
 import { formatMemories, listMemories, matchMemories, triggerLabel, triggerTest } from "./memories.mjs";
 import { CAP, COMPACT_STEP, COMPACT_THRESHOLD, SHORT_PROMPT, emptySessionNotes, overCapNotes, readPrompt, readSessionNotes, repoRoot } from "./notes.mjs";
 import { SESSION_TODOS } from "./todos.mjs";
@@ -113,6 +114,12 @@ function excludedMemories(db, repo, { shown = [], cutIds = [], seen = [], cutRea
     }));
 }
 
+// What loadRules() gives a hook, from the read-only DB.
+function rulesPart(db, cwd, role, dbError) {
+  const r = dbError ? { lines: [RULES_FAILED], shown: [] } : db ? rulesFrom(db, cwd, role) : { lines: [], shown: [] };
+  return { rules: r.lines, items: r.shown.map((x) => ({ kind: "rule", id: x.id, trigger: x.audience, text: x.text })) };
+}
+
 // The session start moment. { blocks, excluded, injected: { memories, notes } (ids a later prompt skips) }.
 async function sessionPart(db, cwd, differs, dbError) {
   const repo = repoRoot(cwd);
@@ -130,6 +137,7 @@ async function sessionPart(db, cwd, differs, dbError) {
     ui = { state: "running", url: `http://127.0.0.1:${info?.port ?? configuredPort()}/` };
     if (!info) differs.push("Dashboard URL: no server is registered right now; the configured port is shown.");
   }
+  const { rules, items: ruleItems } = rulesPart(db, cwd, null, dbError);
   let notes = null;
   let items;
   let over = new Set(); // notes over the cap
@@ -154,20 +162,21 @@ async function sessionPart(db, cwd, differs, dbError) {
     }
   } else differs.push("AGENTS_CREW_NOTES=off here: no memories, todos or notes.");
 
-  const built = sessionBlocks({ crew, t, ui, notes, reportSession: SESSION_PLACEHOLDER, source: "startup", items });
+  const built = sessionBlocks({ crew, t, ui, notes, reportSession: SESSION_PLACEHOLDER, source: "startup", rules, logNote: logDirFor(cwd).refused ? LOG_DIR_NOTE : "", items: { ...items, rules: ruleItems } });
   const blocks = statusShown("startup") ? [...built.blocks, statusNoteBlock()] : built.blocks;
   const injected = { memories: [], notes: [] };
   if (items) {
-    injected.memories = notes.memories.shown.map((m) => m.id);
+    injected.memories = notes.memories.shown.map((m) => m.id).slice(0, built.memories);
     injected.notes = notes.ids.slice(0, built.shown).map(Number);
     excluded.push(
       ...excludedMemories(db, repo, {
         shown: injected.memories,
-        cutIds: notes.memories.cutIds,
-        cutReason: "over the limit of always memories",
+        cutIds: [...notes.memories.shown.map((m) => m.id).slice(built.memories), ...notes.memories.cutIds],
+        cutReason: "over the limit of always and session memories, or left out to stay within the context limit",
         missReason: (m) => `loads only on a trigger: ${m.triggers.map(triggerLabel).join(", ")}`,
       }),
     );
+    if (built.todosLeftOut) for (const r of notes.todos.shown) excluded.push({ kind: "todo", id: r.id, reason: "left out to stay within the context limit" });
     for (const r of notes.todos.cut) excluded.push({ kind: "todo", id: r.id, reason: `over the limit of ${SESSION_TODOS} todos` });
     for (const id of notes.ids.slice(built.shown)) excluded.push({ kind: "note", id: Number(id), reason: "left out to stay within the context limit" });
     const counted = new Set([...notes.ids.map(Number), ...excluded.filter((e) => e.kind === "note").map((e) => e.id)]);
@@ -226,6 +235,7 @@ function subagentPart(db, cwd, role, differs, dbError) {
   let memoryLines = [];
   let items;
   let excluded = [];
+  const { rules, items: ruleItems } = rulesPart(db, cwd, role, dbError);
   if (notesOn() && (db || dbError)) {
     try {
       if (dbError) throw dbError;
@@ -243,7 +253,7 @@ function subagentPart(db, cwd, role, differs, dbError) {
       differs.push("crew.db could not be read as it is, so memories are left out. A chat may still load them.");
     }
   }
-  return { blocks: subagentBlocks({ t: toolkit(cwd), memoryLines, items }), excluded };
+  return { blocks: subagentBlocks({ t: toolkit(cwd), memoryLines, rules, items: { ...items, rules: ruleItems } }), excluded };
 }
 
 // repo: one the dashboard lists (the caller checks). role: a known role id, for "subagent".
@@ -282,7 +292,7 @@ export async function previewContext({ repo, moment, prompt = "", role = null })
   let db = null;
   let dbError = null;
   try {
-    db = await openReadOnly(join(logDir(), "crew.db"));
+    db = await openReadOnly(join(logDirFor(cwd).dir, "crew.db"));
   } catch (e) {
     dbError = e;
   }

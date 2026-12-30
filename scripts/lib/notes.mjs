@@ -8,6 +8,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { logDir, logPath } from "../hooks/lib.mjs";
+import { repoTop } from "./safety.mjs";
 import { joinBlocks, promptNoteBlocks } from "./inject.mjs";
 
 // Kinds are a fixed set (they do not change between repos). Categories are free-form slugs per repo.
@@ -37,19 +38,7 @@ export const nowIso = () => new Date().toISOString();
 // Canonical repo key: nearest dir with .git found upward from cwd, else cwd. On win32 lower-case
 // with forward slashes, so C:\Repo and c:/repo are the same repo.
 export function repoRoot(cwd = process.cwd()) {
-  const start = resolve(String(cwd || process.cwd()));
-  let dir = start;
-  let found = start;
-  for (let i = 0; i < 64; i++) {
-    if (existsSync(join(dir, ".git"))) {
-      found = dir;
-      break;
-    }
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return canonRepo(found);
+  return canonRepo(repoTop(String(cwd || process.cwd())));
 }
 
 export function canonRepo(p) {
@@ -78,11 +67,33 @@ export function looksSecret(text) {
   return false;
 }
 
-// Trim and collapse whitespace; validate length and secrets. Throws RangeError.
+// Characters that make text read differently from what the user saw: controls, bidi, zero-width, tags
+// and other invisible ones. Kept, by the first pattern: ZWJ inside an emoji sequence, ZWNJ/ZWJ after a
+// letter of a script that joins with them, one variation selector after a visible character, the flags of
+// England, Scotland and Wales, and the visible Arabic and Syriac format signs.
+const JOINING = ["Arabic", "Syriac", "Nko", "Mongolian", "Devanagari", "Bengali", "Gurmukhi", "Gujarati", "Oriya", "Tamil", "Telugu", "Kannada", "Malayalam", "Sinhala", "Myanmar", "Khmer"];
+const SEEN = [
+  /\u{1F3F4}\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F}/u.source,
+  /(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F])\u200D(?=\p{Extended_Pictographic})/u.source,
+  `(?<=[${JOINING.map((s) => `\\p{Script=${s}}`).join("")}])[\\u200C\\u200D]`,
+  /(?<=[^\s\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}])\p{Variation_Selector}/u.source,
+  /[\u0600-\u0605\u06DD\u070F\u0890\u0891\u08E2]/u.source,
+];
+const UNSEEN = new RegExp(`(${SEEN.join("|")})|[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Default_Ignorable_Code_Point}]`, "gu");
+
+// One line as the user can see it: for all stored text that is injected or shown.
+export const cleanText = (value) => String(value ?? "").replace(/\s+/g, " ").trim().replace(UNSEEN, (_, seen) => seen ?? "");
+
+const refuseUnseen = (text, label) => {
+  if (cleanText(text) !== text) throw new RangeError(`${label} has control or invisible characters (ESC, bidi, zero-width, tags); remove them`);
+};
+
+// Trim and collapse whitespace; validate length, invisible characters and secrets. Throws RangeError.
 export function normalizeText(value, { label = "note", max = MAX_TEXT } = {}) {
   const text = String(value ?? "").replace(/\s+/g, " ").trim();
   if (!text) throw new RangeError(`${label} text is empty`);
   if (text.length > max) throw new RangeError(`${label} text is ${text.length} chars; max ${max}`);
+  refuseUnseen(text, label);
   if (looksSecret(text)) throw new RangeError(`${label} looks like a secret; not stored`);
   return text;
 }
@@ -206,6 +217,7 @@ export function normalizeKeywords(value) {
   const raw = (Array.isArray(value) ? value : String(value).split(",")).map((k) => String(k).trim());
   // Before lowercasing (some patterns need the case) and before any message that echoes a keyword.
   if (raw.some(looksSecret)) throw new RangeError("keyword looks like a secret; not stored");
+  for (const k of raw) refuseUnseen(k.replace(/\s+/g, " "), "keyword");
   const items = raw.map((k) => k.toLowerCase()).filter(Boolean);
   if (!items.length) return null;
   const out = [];
@@ -271,7 +283,7 @@ export function listCategories(db, repo, { skip } = {}) {
         ) GROUP BY category ORDER BY n DESC, category`,
     )
     .all(repo ? canonRepo(repo) : null, nowIso())
-    .map((r) => ({ category: r.category, count: Number(r.n) }));
+    .map((r) => ({ category: cleanText(r.category), count: Number(r.n) }));
 }
 
 // Validates `value` and maps it to an existing near-duplicate. Returns { category, from } (from: the
@@ -408,6 +420,7 @@ const rowOut = (r, now) => ({
   importance: Number(r.importance ?? DEFAULT_IMPORTANCE),
   effective_importance: effectiveImportance(r, now),
   keywords: kwList(r.keywords),
+  text: cleanText(r.text),
 });
 
 // Context order: effective importance desc, kind priority, newest first.
@@ -503,7 +516,7 @@ export function touchNotes(db, ids, now = nowIso()) {
   tx(db, () => db.prepare(`UPDATE note SET last_used=?, hits=COALESCE(hits,0)+1 WHERE id IN (${ids.map(() => "?").join(",")})`).run(now, ...ids));
 }
 
-const lineOf = (r) => `- N${r.id} [${r.kind}/${r.category} ★${r.effective_importance}${r.scope === "global" ? " global" : ""}] ${r.text}`;
+const lineOf = (r) => cleanText(`- N${r.id} [${r.kind}/${r.category} ★${r.effective_importance}${r.scope === "global" ? " global" : ""}] ${r.text}`);
 
 // Notes to inject for this repo: repo + global, not expired, effective importance then kind priority
 // then newest first, filled until maxNotes or maxChars (a note that does not fit ends the list). Bumps
@@ -761,8 +774,8 @@ export async function promptBlocks({ cwd, session, prompt } = {}) {
     const st = readNoteState(session);
     if (!short) st.prompts++;
     let changed = !short;
-    const { openDb } = await import("./crew-db.mjs");
-    const db = await openDb(file);
+    const { openDb, HOOK_BUSY_MS } = await import("./crew-db.mjs");
+    const db = await openDb(file, { busyTimeout: HOOK_BUSY_MS });
     let memoryLines = [];
     let notes = [];
     let nudge = "";
@@ -852,7 +865,7 @@ export async function readSessionNotes(db, repo, maxChars = DEFAULT_CONTEXT_CHAR
   const header = `TODO (${first.length} of ${pending.length} pending${long ? "; full text: crew todo list" : ""}):`;
   const todos = { count: pending.length, lines: first.length ? [header, ...first.map((r) => td.todoLine(short(r)))] : [], shown: first, cut: pending.slice(first.length) };
   const c = contextNotes(db, repo, maxChars, { touch: false, skip });
-  const categories = listCategories(db, repo, { skip }).slice(0, 10).map((x) => `${x.category}(${x.count})`);
+  const categories = listCategories(db, repo, { skip }).slice(0, 10).map((x) => cleanText(`${x.category}(${x.count})`));
   return { state: "on", count: c.count, shown: c.shown, lines: c.lines, ids: c.ids, categories, todos, memories };
 }
 
@@ -870,8 +883,8 @@ export async function sessionNotes(cwd, maxChars = DEFAULT_CONTEXT_CHARS, sessio
     } catch {
       return emptySessionNotes();
     }
-    const { openDb } = await import("./crew-db.mjs");
-    const db = await openDb(file);
+    const { openDb, HOOK_BUSY_MS } = await import("./crew-db.mjs");
+    const db = await openDb(file, { busyTimeout: HOOK_BUSY_MS });
     try {
       db.exec("PRAGMA busy_timeout=300");
       const repo = repoRoot(cwd);

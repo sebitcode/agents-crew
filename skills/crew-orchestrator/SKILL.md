@@ -1,6 +1,6 @@
 ---
 name: crew-orchestrator
-description: Make main agent a lead orchestrator. Split work into subtasks, dispatch each to cheapest model and effort that does it well, using crew roles (scout, researcher, architect, designer, builder, ui, ui-reviewer, tester, debugger, reviewer, security, idiotic, docs). Use for multi-step coding task, feature, refactor, UI work, new screen or UI design ideas, bug hunt, review, research, broad critique. Skip only for one-shot questions or trivial edits.
+description: Make main agent a lead orchestrator. Split work into subtasks, dispatch each to cheapest model and effort that does it well, using crew roles (scout, researcher, architect, dreamer, designer, builder, legend, ui, ui-reviewer, tester, debugger, reviewer, security, pedant, docs). Use for multi-step coding task, feature, refactor, UI work, new screen or UI design ideas, bug hunt, review, research, broad critique. Skip only for one-shot questions or trivial edits.
 ---
 
 # Crew orchestrator
@@ -35,7 +35,7 @@ Dispatch when brief costs less than doing work in own context, or work would flo
 4. **Dispatch**: run independent steps in parallel. Never give two writers same file at same time.
 5. **Integrate**: read each result. Do not trust report; check diff or output it names.
 6. **Verify**: send `crew-tester` (run tests) and `crew-reviewer` (review diff). Add `crew-security` when change touches auth, input parsing, secrets, shell, SQL, file paths or network.
-   UI built: add `crew-ui-reviewer`. Work done, user wants more: `crew-idiotic` (see 5b).
+   UI built: add `crew-ui-reviewer`. Work done, user wants more: `crew-pedant` (see 5b).
 7. **Escalate or finish**: on failure, apply escalation rules in `routing.md`. Then report to user.
 
 Lead made a non-trivial change itself: still send `crew-reviewer` before the final report, or say there why not.
@@ -73,7 +73,7 @@ Specialist starts cold. Every brief has:
 - **Scope**: files it may touch, and must not touch.
 - **Done when**: checkable condition (test passes, file:line table, diff).
 - **Return**: output format wanted. Keep short.
-- **Memories**: copy the topic/path memories that apply to this subtask; subagents receive only `always` and role ones.
+- **Memories**: copy the topic/path memories that apply to this subtask, and `session` ones that do; subagents receive only `always` and role ones. User rules reach them by audience (`all` or their role): copy a `lead` rule only when it binds the subtask.
 
 ## 5. Choosing model and effort
 
@@ -90,10 +90,12 @@ Core rules:
 
 - UI direction still open (new screen, redesign, ideas): `crew-designer` first, see 5c. Clear UI spec or a small fix: straight to `crew-ui`.
 - Build UI: `crew-ui`. Non-UI code: `crew-builder`.
+- Hard or performance-critical code, or simplifying a medium or large change: `crew-legend` over `crew-builder`. No files to edit in brief: review only. Not trivial work. System design stays with architect, bug hunting with reviewer, unknown cause with debugger.
 - Audit UI (UX, a11y, consistency): `crew-ui-reviewer`. Edits nothing.
 - Diff correctness, bugs, style: `crew-reviewer`.
 - Exploitable risk (auth, input, secrets, shell, SQL, paths, network): `crew-security`.
-- Broad critique, "what else to improve", after work done: `crew-idiotic`. Not a gate: output is wishlist, triage it, do not blindly apply.
+- Creative ideas, "what if", what something could become: `crew-dreamer`, only when user asks for ideas. Show them to the user, who picks; then architect. UI mockups: `crew-designer`.
+- Broad critique, "what else to improve", after work done: `crew-pedant`. Not a gate: output is wishlist, triage it, do not blindly apply.
 - Find code in repo: `crew-scout`, fast/low, own routing. Host Explore agent: outside crew routing, no tier/effort control. Prefer scout.
 - External docs or facts: `crew-researcher`, not scout.
 
@@ -130,14 +132,15 @@ Still pick effort level per phase where host lets you set one.
 
 End with: what changed, dispatch table with `Result` column (role, model, effort, tokens, time, why, result; see section 3), what verified, what not verified. No dispatches: no table; give the reason in one line.
 
-## 9. Notes, todos and memories
+## 9. Rules, notes, todos and memories
 
-Three crew DB stores; the session start block gives each CLI line.
+Four crew DB stores; the session start block gives each CLI line.
+- **rule** (`crew-rules.mjs`): a standing must or never the user stated; mandatory, loaded first for its audience (`lead`, `all` or a role). Propose with `add`: it waits for the user's approval; never approve, edit or remove one. Team rules go in AGENTS.md. A rule that contradicts AGENTS.md or the task: tell the user.
 - **todo** (`crew-todo.mjs`): pending or half-finished work. `add`, `start`, `block`, `done <id>`, `list`. Mark it done when finished.
-- **memory** (`crew-memory.mjs`): a rule against a mistake, or how the user works. Kinds: `preference`, `complaint`, `convention`, `gotcha`; needs `--why`, `--kind` and a trigger. Save only if ALL hold: changes a future action; useful for this project or how the user works everywhere; needed again; not in AGENTS.md, code or a memory. Source: user correction or instruction, or verified costly mistake. In doubt, do not save. Max 2 new per task, usually 0. `--scope global` only if asked or clearly their habit. Save with `--source lead` (user approves it); never run `approve`. `--source user` only if asked to remember that thing.
+- **memory** (`crew-memory.mjs`): a lesson or habit (a mistake to avoid, how the user works), not a mandatory rule. Kinds: `preference`, `complaint`, `convention`, `gotcha`; needs `--why`, `--kind` and a trigger. Save only if ALL hold: changes a future action; useful for this project or how the user works everywhere; needed again; not in AGENTS.md, code or a memory. Source: user correction or instruction, or verified costly mistake. In doubt, do not save. Max 2 new per task, usually 0. `--scope global` only if asked or clearly their habit. Save with `--source lead` (user approves it); never run `approve`. `--source user` only if asked to remember that thing.
 - **note** (`crew-notes.mjs`): decision, command or fact. Always set `--keywords`, `--category` (reuse a listed one) and `--importance` (5 critical, 3 useful, 1 minor). Max 3 note changes per task.
-- Memory triggers decide when a memory is shown: `--always` (session start, subagents; max 12 and 2400 chars), `--topic a,b` (prompt words; synonyms, both languages), `--path glob` (files named), `--role crew-ui` (that subagent starts). No matching trigger, not shown, even at importance 5.
-- A repo memory beats a global one, then newest. Approved rule corrected again: raise its importance; new text: add one, `--why` naming the old id, and ask the user to approve it and retire the old. Your own pending one: retire it, add anew.
+- Memory triggers decide when a memory is shown: `--session` (session start, lead only; the default), `--always` (session start and every crew subagent; only if an agent that writes or reviews code would repeat the mistake without it; with `--session` shares a max of 12 and 2400 chars), `--topic a,b` (prompt words; synonyms, both languages), `--path glob` (files named), `--role crew-ui` (that subagent starts). No matching trigger, not shown, even at importance 5.
+- A repo memory beats a global one, then newest. Approved memory corrected again: raise its importance; new text: add one, `--why` naming the old id, and ask the user to approve it and retire the old. Your own pending one: retire it, add anew.
 - `rm` what is fixed, stale or contradicted. Edit a changed todo or note, never keep both. Never store secrets, chatter, personal or off-project data, or what code or git shows.
-- Manage all three silently: mention them only if asked or to get that approval.
+- Manage all of them silently: mention them only if asked or to get that approval.
 

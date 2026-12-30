@@ -12,7 +12,8 @@ const HAS_SQLITE = await sqliteAvailable();
 const skip = HAS_SQLITE ? false : "node:sqlite unavailable (needs Node 22.13+)";
 
 // One isolated sandbox per test: temp log dir, own port, tracked pids.
-function sandbox(t, { port = randomPort() } = {}) {
+async function sandbox(t, { port } = {}) {
+  port ??= await randomPort();
   const logDir = tempDir("crew-life-");
   const dash = join(logDir, "dashboard");
   const pids = new Set();
@@ -84,7 +85,7 @@ function sandbox(t, { port = randomPort() } = {}) {
 
 describe("dashboard lifecycle", { skip }, () => {
   test("one server for two sessions; exits only after the last session ends", { timeout: 120000 }, async (t) => {
-    const sb = sandbox(t);
+    const sb = await sandbox(t);
     const a = sb.hook("session-start.mjs", { session_id: "sess-A", cwd: REPO, source: "startup" });
     assert.equal(a.status, 0);
     assert.ok(a.ms < 5000, `hook took ${a.ms}ms`); // never waits for the server
@@ -117,7 +118,7 @@ describe("dashboard lifecycle", { skip }, () => {
   });
 
   test("stale server.json with a live unrelated pid causes a respawn; watchdog refreshes it", { timeout: 120000 }, async (t) => {
-    const sb = sandbox(t);
+    const sb = await sandbox(t);
     mkdirSync(sb.dash, { recursive: true });
     const sj = join(sb.dash, "server.json");
     writeFileSync(sj, JSON.stringify({ pid: process.pid, port: sb.port, startedAt: new Date().toISOString() }));
@@ -154,7 +155,7 @@ describe("dashboard lifecycle", { skip }, () => {
   });
 
   test("{} stdin means no lease and no spawn on a clean dir", async (t) => {
-    const sb = sandbox(t);
+    const sb = await sandbox(t);
     for (const h of ["session-start.mjs", "user-prompt.mjs", "subagent-start.mjs", "session-end.mjs"]) {
       assert.equal(sb.hook(h, {}).status, 0, h);
     }
@@ -165,7 +166,7 @@ describe("dashboard lifecycle", { skip }, () => {
   });
 
   test("lease expiry, pruning and id sanitising", async (t) => {
-    const sb = sandbox(t);
+    const sb = await sandbox(t);
     const lc = await import(repoUrl("scripts/dashboard/lifecycle.mjs"));
     const saved = process.env.AGENTS_CREW_LOG_DIR;
     process.env.AGENTS_CREW_LOG_DIR = sb.logDir; // no awaits below: nothing else sees this
@@ -190,7 +191,7 @@ describe("dashboard lifecycle", { skip }, () => {
   });
 
   test("busy port: reported, no respawn; recovers after the port frees", { timeout: 60000 }, async (t) => {
-    const sb = sandbox(t);
+    const sb = await sandbox(t);
     const holder = net.createServer((s) => s.destroy());
     await new Promise((r) => holder.listen(sb.port, "127.0.0.1", r));
     t.after(() => holder.close());
@@ -220,7 +221,7 @@ describe("dashboard lifecycle", { skip }, () => {
   });
 
   test("manual-mode dashboard on the port counts as ours", { timeout: 60000 }, async (t) => {
-    const sb = sandbox(t);
+    const sb = await sandbox(t);
     const man = spawn(process.execPath, [join(REPO, "scripts", "dashboard", "server.mjs"), "--port", String(sb.port)], {
       env: sb.env,
       stdio: "ignore",
@@ -245,7 +246,7 @@ describe("dashboard lifecycle", { skip }, () => {
   });
 
   test("fresh server-manual.json with a live pid: ensureServer does not spawn", async (t) => {
-    const sb = sandbox(t);
+    const sb = await sandbox(t);
     mkdirSync(sb.dash, { recursive: true });
     writeFileSync(join(sb.dash, "server-manual.json"), JSON.stringify({ pid: process.pid, port: sb.port, startedAt: new Date().toISOString(), auto: false, token: "x" }));
     const o = sb.hook("session-start.mjs", { session_id: "mf1", cwd: REPO, source: "startup" });
@@ -257,10 +258,11 @@ describe("dashboard lifecycle", { skip }, () => {
     utimesSync(join(sb.dash, "server-manual.json"), old, old);
     sb.hook("session-start.mjs", { session_id: "mf1", cwd: REPO, source: "startup" });
     assert.ok(await sb.waitFor(() => existsSync(join(sb.dash, "spawn.json")), 10000), "stale manual file should not block a spawn");
+    assert.ok(await sb.waitHealth(), "the spawned server never answered"); // learns its pid, so cleanup stops it
   });
 
   test("AGENTS_CREW_UI=off: nothing spawned, no lease, no dashboard dir", async (t) => {
-    const sb = sandbox(t);
+    const sb = await sandbox(t);
     const off = { AGENTS_CREW_UI: "off" };
     const s = sb.hook("session-start.mjs", { session_id: "sess-C", cwd: REPO }, off);
     assert.ok(s.json.systemMessage.includes("[off] dashboard (AGENTS_CREW_UI=off)"));

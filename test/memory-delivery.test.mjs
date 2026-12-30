@@ -293,7 +293,7 @@ test("v6 -> v7: rows stay approved, no backup, and the sweep stores lead rows as
   ins.run(repo, "gotcha", "the user wrote this one", "user");
   raw.close();
   const next = await openAt(file);
-  assert.equal(Number(next.prepare("PRAGMA user_version").get().user_version), 7);
+  assert.equal(Number(next.prepare("PRAGMA user_version").get().user_version), 8);
   assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith(".bak")), []);
   assert.equal(mem.getMemory(next, kept).pending, 0);
   const by = Object.fromEntries(mem.listMemories(next, { repo }).map((m) => [m.rule, m.pending]));
@@ -452,7 +452,7 @@ test("session start tells the lead how to save and the user what waits", { skip 
   const ctx = ctxOf(r);
   assert.match(ctx, /--source lead saves await user approval: never run approve\. --source user only if asked to remember that thing\./);
   assert.match(ctx, /edit <id> --source lead;/);
-  assert.match(ctx, /Approved rule corrected again: raise importance; new text: add one, --why naming the old id; ask user to approve it and retire old\./);
+  assert.match(ctx, /Approved memory corrected again: raise importance; new text: add one, --why naming the old id; ask user to approve it and retire old\./);
   assert.doesNotMatch(ctx, /edit the existing memory/);
   assert.match(ctx, /mention only if asked or for approval/);
   assert.doesNotMatch(ctx, /^Memories/m);
@@ -461,7 +461,7 @@ test("session start tells the lead how to save and the user what waits", { skip 
   assert.doesNotMatch(none.json.systemMessage, /to approve/);
   const skill = readFileSync(join(REPO, "skills", "crew-orchestrator", "SKILL.md"), "utf8");
   assert.match(skill, /never run `approve`/);
-  assert.match(skill, /Approved rule corrected again: raise its importance; new text: add one, `--why` naming the old id/);
+  assert.match(skill, /Approved memory corrected again: raise its importance; new text: add one, `--why` naming the old id/);
   assert.doesNotMatch(skill, /Never keep two that contradict|Edit a changed fact/);
   assert.match(skill, /copy the topic\/path memories that apply/);
 });
@@ -550,23 +550,45 @@ test("default roster and full stores: under 9500 chars and a note still shows", 
   assert.match(ctx, /^- N\d/m);
 });
 
-test("a roster too big to fit: names stay, notes are left out and remain available to prompts", { skip }, async () => {
+test("a roster too big to fit: names stay, and everything that can be cut is cut", { skip }, async () => {
   const { db, dir } = await mkDb();
   const repo = mkRepo();
   mkdirSync(join(dir, "agents"), { recursive: true });
   const users = Array.from({ length: 300 }, (_, i) => `crew-custom-specialist-${word(i)}`);
   for (const id of users) writeFileSync(join(dir, "agents", `${id}.md`), `---\nname: ${id}\ndescription: x\n---\nx\n`);
   const rule = add(db, repo, { rule: "always this rule" });
+  for (let i = 0; i < 3; i++) todos.addTodo(db, { repo, text: `finish part ${i}` });
   notes.addNote(db, { repo, text: "zebra note", keywords: "zebra" });
   db.close();
   const ctx = ctxOf(hook(dir, "session-start.mjs", { session_id: "big", cwd: repo, source: "compact" }));
   for (const id of users) assert.ok(ctx.includes(id), id);
-  assert.match(ctx, new RegExp(`^- M${rule} `, "m"));
+  assert.doesNotMatch(ctx, new RegExp(`^- M${rule} `, "m"), "the memory is cut, not put back");
+  assert.match(ctx, new RegExp(`^\\+1 more: M${rule}\\. Show: `, "m"));
+  assert.match(ctx, /^TODO: 3 pending, left out for size/m);
   assert.match(ctx, /^Stores \(/m);
   assert.match(ctx, /^1 context notes left out for size/m);
   assert.doesNotMatch(ctx, /zebra note/);
   const out = ctxOf(hook(dir, "user-prompt.mjs", { session_id: "big", cwd: repo, prompt: "tell me about the zebra" }));
   assert.match(out, /zebra note/);
+});
+
+test("140 custom agents: the cuts keep the text under the host's 10000 characters", { skip }, async () => {
+  const { db, dir } = await mkDb();
+  const repo = mkRepo();
+  mkdirSync(join(dir, "agents"), { recursive: true });
+  for (let i = 0; i < 140; i++) {
+    const id = `crew-custom-specialist-${word(i)}`;
+    writeFileSync(join(dir, "agents", `${id}.md`), `---\nname: ${id}\ndescription: x\n---\nx\n`);
+  }
+  for (let i = 0; i < 8; i++) add(db, repo, { rule: sized(i, 300) });
+  for (let i = 0; i < 5; i++) todos.addTodo(db, { repo, text: `todo ${"lorem ipsum ".repeat(20)}${i}` });
+  db.close();
+  for (const source of ["compact", "startup"]) {
+    const ctx = ctxOf(hook(dir, "session-start.mjs", { session_id: `m-${source}`, cwd: repo, source }));
+    console.log(`140 agents ${source}: ${ctx.length} chars`);
+    assert.ok(ctx.length <= 10_000, `${source}: ${ctx.length}`);
+    assert.match(ctx, /^Stores \(/m);
+  }
 });
 
 test("worst case stays under 9500 chars: notes go first, then role descriptions", { skip }, async () => {
@@ -594,7 +616,7 @@ test("worst case stays under 9500 chars: notes go first, then role descriptions"
     for (const id of rules) assert.match(ctx, new RegExp(`^- M${id} `, "m"));
     assert.equal(ctx.match(/^- T\d/gm).length, 5);
     for (const id of [...users, ...roster]) assert.ok(ctx.includes(id), id);
-    for (const re of [/^Stores \(/m, /^- TODO, pending/m, /^- MEMORY, rules/m, /^- NOTE, decision/m, /Approved rule corrected again/]) assert.match(ctx, re);
+    for (const re of [/^Stores \(/m, /^- TODO, pending/m, /^- MEMORY, a lesson or habit/m, /^- NOTE, decision/m, /Approved memory corrected again/]) assert.match(ctx, re);
     for (const note of ctx.match(/^- N\d.*$/gm) ?? []) assert.ok(note.length > 100, "a note is whole or left out");
   }
   console.log("worst case additionalContext:", JSON.stringify(sizes));
@@ -692,4 +714,49 @@ test(".net matches .NET and asp.net, not a domain", { skip }, async () => {
   const net = add(db, repo, { triggers: [topic(".net")] });
   for (const p of ["use .net here", "upgrade to .NET 8", "an asp.net app", "ASP.NET, please", "(.NET)", ".net"]) assert.deepEqual(ids(match(db, repo, p)), [net], p);
   for (const p of ["see example.net now", "http://www.example.net/a", "mail me@my-site.net", "open sub.example.net.", "myasp.net is a site"]) assert.deepEqual(ids(match(db, repo, p)), [], p);
+});
+
+// ---- the session trigger ----
+
+test("session: lead only, dropped next to always, and [session, role] still reaches the role", { skip }, async () => {
+  const { db, dir } = await mkDb();
+  const repo = mkRepo();
+  const session = add(db, repo, { triggers: [{ type: "session" }] });
+  const both = add(db, repo, { triggers: [{ type: "session" }, roleT("crew-ui")] });
+  const always = add(db, repo, { triggers: [{ type: "session" }, { type: "always" }] });
+  assert.deepEqual(mem.getMemory(db, always).triggers, ALWAYS);
+  assert.deepEqual(mem.getMemory(db, session).triggers, [{ type: "session" }]);
+  assert.equal(mem.triggerLabel({ type: "session" }), "session");
+  const get = (role) => ids(mem.matchMemories(db, { repo, event: "subagent", role })).sort();
+  assert.deepEqual(ids(mem.matchMemories(db, { repo, event: "session" })).sort(), [session, both, always].sort());
+  assert.deepEqual(get("crew-ui"), [both, always].sort());
+  assert.deepEqual(get("crew-scout"), [always]);
+  assert.deepEqual(ids(match(db, repo, "anything at all")), []);
+  db.close();
+  const lead = ctxOf(hook(dir, "session-start.mjs", { session_id: "se", cwd: repo }));
+  assert.match(lead, new RegExp(`^- M${session} `, "m"));
+  const sub = ctxOf(hook(dir, "subagent-start.mjs", { session_id: "se", agent_type: "agents-crew:crew-scout", cwd: repo }));
+  assert.doesNotMatch(sub, new RegExp(`- M${session} `));
+  const added = cli(dir, ["add", "Ask before a big refactor", "--why", "w", "--kind", "preference", "--session", "--cwd", repo]);
+  assert.equal(added.status, 0, added.stderr);
+  assert.match(cli(dir, ["list", "--cwd", repo]).stdout, /Ask before a big refactor {2}\(when: session\)/);
+});
+
+test("session and always share the cap: add, approve, restore and edit", { skip }, async () => {
+  const { db } = await mkDb();
+  const repo = mkRepo();
+  const SESSION = [{ type: "session" }];
+  const retired = add(db, repo, { triggers: SESSION });
+  mem.retireMemory(db, retired);
+  const waiting = add(db, repo, { triggers: SESSION, source: "lead" });
+  const plain = add(db, repo, { triggers: [topic("deploy")] });
+  for (let i = 0; i < 6; i++) add(db, repo, { triggers: SESSION });
+  for (let i = 0; i < 6; i++) add(db, repo);
+  for (const triggers of [SESSION, ALWAYS]) assert.throws(() => add(db, repo, { triggers }), full);
+  assert.throws(() => mem.approveMemory(db, waiting), full);
+  assert.throws(() => mem.restoreMemory(db, retired), full);
+  assert.throws(() => mem.updateMemory(db, plain, { triggers: SESSION }), full);
+  // Already counted: changing session to always adds nothing.
+  const one = mem.listMemories(db, { repo, pending: false }).find((m) => m.triggers[0].type === "session");
+  assert.equal(mem.updateMemory(db, one.id, { triggers: ALWAYS }).ok, true);
 });

@@ -33,6 +33,12 @@ const set = (v, tool = name) => writeFileSync(join(root, "ver-" + tool), v);
 const fail = (text) => { console.error(text); process.exit(1); };
 const [cmd] = args;
 if (name === "git") mkdirSync(".git", { recursive: true });
+else if (name === "python3") version() === "broken" ? fail("Python was not found") : console.log("Python " + version());
+else if ((name === "pymanager" || name === "brew") && has("managed")) {
+  const dir = join(process.env.LOCALAPPDATA, "Python", "bin");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "python3.cmd"), "@echo Python 3.14.3\\r\\n");
+} else if (name === "pymanager" || name === "brew") has("instfail") ? fail("no network") : has("noinstall") || set("3.14.0", "python3");
 else if (name === "pnpm") {
   if (cmd === "bin") console.log(join(root, "pnpm-bin"));
   else set(args[2].split("@").at(-1), args[2].includes("codegraph") ? "codegraph" : "caveman");
@@ -78,7 +84,7 @@ function sandbox(tools = {}, { modes = "", owned = true, git = false, cg = "bund
   if (git) mkdirSync(join(plugin, ".git"));
   writeFileSync(join(plugin, "package.json"), JSON.stringify({ version: "0.4.0" }));
   writeFileSync(join(root, "fake.mjs"), FAKE);
-  for (const [tool, version] of Object.entries({ git: "1", ...tools })) {
+  for (const [tool, version] of Object.entries({ git: "1", python3: "3.14.0", ...tools })) {
     let dir = tool === "caveman" && owned ? pnpmBin : bin;
     if (tool === "codegraph") dir = { bundle: join(bundle, "bin"), pnpm: pnpmBin, npm: bin }[cg];
     const mark = tool === "codegraph" && cg !== "bundle" ? `${win ? "rem" : "#"} node_modules/@colbymchenry/codegraph` : "";
@@ -425,5 +431,110 @@ describe("crew update: updating", () => {
     assert.deepEqual(r.urls, []);
     assert.deepEqual(changes(box), ["codex plugin marketplace upgrade agents-crew-marketplace", "codex plugin add agents-crew@agents-crew-marketplace"]);
     assert.match(r.text, /agents-crew 0\.4\.0 -> 0\.4\.0/);
+  });
+});
+
+describe("crew update: Python for caveman-blocks", () => {
+  const INSTALLER = win ? "pymanager" : "brew";
+  const INSTALL = win ? "pymanager install --yes 3" : "brew install python";
+  const CURRENT = { claude: "2.0.0", codex: "2.0.0", pnpm: "1", caveman: "5.2.0", "caveman-blocks": "0.1.0", codegraph: "1.7.0" };
+  const OLD = { ...CURRENT, python3: "3.9.1", [INSTALLER]: "1" };
+  const host = { platform: win ? "win32" : "darwin", machinePath: async () => "", persistedPath: async () => "", addUserPath: () => assert.fail("PATH change") };
+  const installed = (box) => box.calls().filter((l) => /^(winget|pymanager|brew) /.test(l));
+
+  test("too old with nothing else to update: its own question, fixed, blocks row after it", async () => {
+    const box = sandbox(OLD);
+    const asked = [];
+    const r = await box.update({ ...host, isTTY: true, confirm: async (q) => (asked.push(q), true) });
+    assert.equal(r.code, 0, r.text);
+    assert.deepEqual(asked, ["Install Python 3.10+ for caveman-blocks?"]);
+    assert.deepEqual(installed(box), [INSTALL]);
+    assert.match(row(r.text, "Python"), /fixed +3\.9\.1 -> 3\.14\.0/);
+    assert.match(row(r.text, "caveman-blocks"), /checked +0\.1\.0/);
+  });
+
+  test("a usable Python is ok and never upgraded", async () => {
+    const box = sandbox({ ...CURRENT, python3: "3.10.0", [INSTALLER]: "1" });
+    const r = await box.update({ ...host, yes: true });
+    assert.equal(r.code, 0, r.text);
+    assert.match(row(r.text, "Python"), /3\.10\.0 +- +ok/);
+    assert.deepEqual(installed(box), []);
+  });
+
+  test("declined, --check and --dry-run change nothing", async () => {
+    for (const opts of [{ isTTY: true, confirm: async () => false }, { check: true }, { dryRun: true }]) {
+      const box = sandbox(OLD);
+      const r = await box.update({ ...host, ...opts });
+      assert.match(row(r.text, "Python"), /too old/);
+      assert.deepEqual(installed(box), [], r.text);
+    }
+  });
+
+  test("Python declined: the other updates still run", async () => {
+    const box = sandbox({ ...OLD, codex: "1.0.0" });
+    const r = await box.update({ ...host, isTTY: true, confirm: async (q) => q.startsWith("Update") });
+    assert.match(row(r.text, "Codex"), /updated/);
+    assert.match(row(r.text, "Python"), /skipped .*you said no/);
+    assert.deepEqual(installed(box), []);
+  });
+
+  test("failed install or a re-check that still fails is failed", async () => {
+    for (const [modes, note] of [["instfail", /failed .*no network/], ["noinstall", /failed .*older than 3\.10/]]) {
+      const r = await sandbox(OLD, { modes }).update({ ...host, yes: true });
+      assert.equal(r.code, 1, r.text);
+      assert.match(row(r.text, "Python"), note);
+    }
+  });
+
+  test("without caveman-blocks it is skipped with a note", async () => {
+    const box = sandbox({ claude: "2.0.0", python3: "3.9.1" });
+    const r = await box.update({ ...host, yes: true });
+    assert.match(row(r.text, "Python"), /skipped .*only caveman-blocks needs it/);
+  });
+
+  test("shadowed: the PATH plan, then the move", { skip: !win && "needs Windows" }, async () => {
+    const box = sandbox({ ...CURRENT, python3: "broken" });
+    box.env.USERPROFILE = box.root;
+    box.env.LOCALAPPDATA = join(box.root, "AppData", "Local");
+    const good = join(box.env.LOCALAPPDATA, "Python", "bin");
+    mkdirSync(good, { recursive: true });
+    writeFileSync(join(good, "python3.cmd"), "@echo Python 3.14.3\r\n");
+    delete box.env.AGENTS_CREW_NO_PATH;
+    const moved = [];
+    const addUserPath = (dir, opts) => (moved.push([dir, opts.front]), { status: "added" });
+    const dry = await box.update({ ...host, dryRun: true, addUserPath });
+    assert.ok(dry.text.includes(`move ${good} to the front of your user Path`), dry.text);
+    assert.deepEqual(moved, []);
+    const r = await box.update({ ...host, yes: true, addUserPath });
+    assert.equal(r.code, 0, r.text);
+    assert.deepEqual(moved, [[good, true]]);
+    assert.match(row(r.text, "Python"), /fixed .*new terminal/);
+    const old = await box.update({ ...host, yes: true, persistedPath: async () => good });
+    assert.equal(old.code, 0, old.text);
+    assert.match(row(old.text, "Python"), /ok +already fixed in your user Path/);
+  });
+
+  test("old terminal: the caveman-blocks row says to open a new one", { skip: !win && "needs Windows" }, async () => {
+    const box = sandbox({ ...CURRENT, codex: "1.0.0", python3: "broken" }, { modes: "nopython" });
+    Object.assign(box.env, { USERPROFILE: box.root, LOCALAPPDATA: join(box.root, "AppData", "Local") });
+    const good = join(box.env.LOCALAPPDATA, "Python", "bin");
+    mkdirSync(good, { recursive: true });
+    writeFileSync(join(good, "python3.cmd"), "@echo Python 3.14.3\r\n");
+    const old = { ...host, persistedPath: async () => good };
+    const checked = await box.update({ ...old, check: true });
+    assert.equal(checked.code, 0, checked.text);
+    assert.match(checked.text, /caveman-blocks: 0\.1\.0 \(limited: .*open a new terminal/);
+    const r = await box.update({ ...old, yes: true });
+    assert.equal(r.code, 0, r.text);
+    assert.match(row(r.text, "caveman-blocks"), /checked +0\.1\.0 +.*open a new terminal/);
+  });
+
+  test("good install, PATH left alone on request: needs action", { skip: !win && "needs Windows" }, async () => {
+    const box = sandbox(OLD, { modes: "managed" });
+    Object.assign(box.env, { USERPROFILE: box.root, LOCALAPPDATA: join(box.root, "AppData", "Local"), AGENTS_CREW_NO_PATH: "1" });
+    const r = await box.update({ ...host, yes: true });
+    assert.equal(r.code, 1, r.text);
+    assert.match(row(r.text, "Python"), /needs action .*AGENTS_CREW_NO_PATH is set: put /);
+    assert.deepEqual(installed(box), [INSTALL]);
   });
 });

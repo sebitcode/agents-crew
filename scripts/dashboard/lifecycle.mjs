@@ -3,7 +3,7 @@
 //
 // Lease: <logDir>/dashboard/leases/s-<session_id> (empty file). Its mtime is the
 // heartbeat. A lease is live when its mtime is less than 2h old.
-// Server info: <logDir>/dashboard/server.json {pid, port, startedAt, auto, token} (auto server),
+// Server info: <logDir>/dashboard/server.json {pid, port, startedAt, auto, token, version} (auto server),
 // <logDir>/dashboard/server-manual.json (same shape, manual server). Mode 0600: token guards writes.
 
 import { spawn } from "node:child_process";
@@ -11,7 +11,8 @@ import { get as httpGet, request as httpRequest } from "node:http";
 import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { logDir } from "../hooks/lib.mjs";
+import { ROOT, logDir } from "../hooks/lib.mjs";
+import { cmpVersion } from "../lib/launcher.mjs";
 
 export const LEASE_TTL_MS = 2 * 60 * 60 * 1000;
 export const DEFAULT_PORT = 4319;
@@ -19,12 +20,22 @@ export const DEFAULT_PORT = 4319;
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SERVER_PATH = join(HERE, "server.mjs");
 
+// This plugin's version; undefined when unreadable, and then it never replaces a server.
+export const VERSION = (() => {
+  try {
+    return JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version;
+  } catch {
+    return undefined;
+  }
+})();
+
 export const dashboardDir = () => join(logDir(), "dashboard");
 export const leasesDir = () => join(dashboardDir(), "leases");
 export const serverInfoPath = () => join(dashboardDir(), "server.json");
 export const manualServerInfoPath = () => join(dashboardDir(), "server-manual.json");
 export const portBusyPath = () => join(dashboardDir(), "port-busy.json");
 export const spawnPath = () => join(dashboardDir(), "spawn.json");
+export const takeoverFailedPath = () => join(dashboardDir(), "takeover-failed.json");
 
 export const BUSY_TTL_MS = 10 * 60 * 1000;
 export const SPAWN_THROTTLE_MS = 20 * 1000;
@@ -100,13 +111,19 @@ export function serverRunning() {
   return freshInfo(serverInfoPath()) ?? freshInfo(manualServerInfoPath());
 }
 
+// The port goes into URLs, also in the chat's context: a number in range, or none.
+function checkPort(info) {
+  if (!Number.isInteger(info.port) || info.port < 1 || info.port > 65535) delete info.port;
+  return info;
+}
+
 function freshInfo(path) {
   try {
     const info = JSON.parse(readFileSync(path, "utf8"));
     if (!Number.isInteger(info?.pid) || info.pid <= 0) return null;
     if (Date.now() - statSync(path).mtimeMs >= SERVER_FRESH_MS) return null;
     process.kill(info.pid, 0);
-    return info;
+    return checkPort(info);
   } catch {
     return null;
   }
@@ -122,6 +139,47 @@ function nodeSupportsSqlite() {
   return major > 22 || (major === 22 && minor >= 13);
 }
 
+// An auto server that is strictly older than this plugin. No version (0.5.1 and before) counts as older.
+export const isOutdated = (info) => info?.auto === true && cmpVersion(VERSION, info.version) > 0;
+
+function takeoverFailedRecently(pid) {
+  try {
+    const failed = JSON.parse(readFileSync(takeoverFailedPath(), "utf8"));
+    return failed?.pid === pid && Date.now() - Date.parse(failed.at) < BUSY_TTL_MS;
+  } catch {
+    return false;
+  }
+}
+
+function markTakeoverFailed(pid) {
+  try {
+    writeFileSync(takeoverFailedPath(), JSON.stringify({ pid, at: new Date().toISOString() }));
+  } catch {
+    // Without the marker the next hook retries, at the spawn throttle.
+  }
+}
+
+// Run by a starting auto server before it listens: stops the older auto server on its port.
+// prepare runs first, only when there is one to replace: if it throws, the old server stays and this throws.
+// On failure the old server stays, and ensureServer() leaves it alone for BUSY_TTL_MS.
+export async function replaceOutdated(port, prepare) {
+  const match = (info) => isOutdated(info) && info.port === port;
+  const old = readServerInfo();
+  if (!old || !match(old)) return;
+  try {
+    await prepare();
+  } catch (e) {
+    markTakeoverFailed(old.pid);
+    throw e;
+  }
+  try {
+    const res = await stopServer({ match });
+    if (!res.stopped && res.pid && pidAlive(res.pid)) markTakeoverFailed(res.pid);
+  } catch {
+    // The listen that follows finds the port taken and exits quietly.
+  }
+}
+
 // { state: "running" | "starting" | "busy" | "off" | "unsupported", url }
 export function ensureServer() {
   const port = configuredPort();
@@ -130,10 +188,14 @@ export function ensureServer() {
     const en = dashboardEnabled();
     if (!en.ok) return { state: en.state, url };
     const info = serverRunning();
-    if (info) return { state: "running", url: `http://127.0.0.1:${info.port ?? port}/` };
+    const running = info && { state: "running", url: `http://127.0.0.1:${info.port ?? port}/` };
+    // An older auto server still counts as running: the new one spawned below takes over its port.
+    const old = freshInfo(serverInfoPath());
+    const replace = isOutdated(old) && Number.isInteger(old.port) && !takeoverFailedRecently(old.pid);
+    if (running && !replace) return running;
     try {
       const busy = JSON.parse(readFileSync(portBusyPath(), "utf8"));
-      if (busy?.port === port && Date.now() - Date.parse(busy.at) < BUSY_TTL_MS) {
+      if (!replace && busy?.port === port && Date.now() - Date.parse(busy.at) < BUSY_TTL_MS) {
         // ours: a manual `pnpm crew:ui` holds the port. Nothing to spawn.
         return { state: busy.ours === true ? "running" : "busy", url, port };
       }
@@ -142,7 +204,7 @@ export function ensureServer() {
     }
     try {
       const last = JSON.parse(readFileSync(spawnPath(), "utf8"));
-      if (Date.now() - Number(last?.lastSpawnAt) < SPAWN_THROTTLE_MS) return { state: "starting", url };
+      if (Date.now() - Number(last?.lastSpawnAt) < SPAWN_THROTTLE_MS) return running || { state: "starting", url };
     } catch {
       // Never spawned.
     }
@@ -152,8 +214,8 @@ export function ensureServer() {
     } catch {
       // Best effort.
     }
-    spawnServer(["--auto", "--port", String(port)]);
-    return { state: "starting", url };
+    spawnServer(["--auto", "--port", String(replace ? old.port : port)]);
+    return running || { state: "starting", url };
   } catch {
     return { state: "starting", url };
   }
@@ -192,7 +254,7 @@ function readInfoFile(path) {
   try {
     const info = JSON.parse(readFileSync(path, "utf8"));
     if (!info || typeof info !== "object" || Array.isArray(info)) return null;
-    return info;
+    return checkPort(info);
   } catch {
     return null;
   }
@@ -281,10 +343,11 @@ async function waitGone(pid, ms) {
 
 // Stops the dashboard named in server.json / server-manual.json.
 // Kills only a pid that our dashboard's /api/health confirms on the recorded port.
+// match: stop only when the info read here passes it.
 // { stopped, pid, reason? }
-export async function stopServer({ timeoutMs = 5000 } = {}) {
+export async function stopServer({ timeoutMs = 5000, match } = {}) {
   const found = findServerInfo();
-  if (!found) return { stopped: false, pid: null, reason: "not running" };
+  if (!found || (match && !match(found.info))) return { stopped: false, pid: null, reason: "not running" };
   const { info, path } = found;
   const pid = info.pid;
   const port = info.port;
@@ -312,15 +375,16 @@ export async function stopServer({ timeoutMs = 5000 } = {}) {
   return gone ? { stopped: true, pid } : { stopped: false, pid, reason: "process did not exit" };
 }
 
-// Starts a manual-mode dashboard (no --auto: it does not exit with the last chat).
+// Starts a manual-mode dashboard (no --auto: it does not exit with the last chat), or with auto: true
+// an auto one.
 // { state: "running" | "failed" | "unsupported", url, pid, reason? }
-export async function startServer({ port = configuredPort(), timeoutMs = 20000 } = {}) {
+export async function startServer({ port = configuredPort(), timeoutMs = 20000, auto = false } = {}) {
   const url = `http://127.0.0.1:${port}/`;
   if (!nodeSupportsSqlite()) return { state: "unsupported", url, pid: null, reason: "needs Node 22.13+" };
   const before = await probeHealth(port);
   if (before) return { state: "running", url, pid: before.pid };
   let exited = false;
-  const child = spawnServer(["--port", String(port)]);
+  const child = spawnServer([...(auto ? ["--auto"] : []), "--port", String(port)]);
   child.on("exit", () => {
     exited = true;
   });

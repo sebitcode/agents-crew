@@ -76,7 +76,7 @@ test("crew server start -> status -> stop", async (t) => {
   if (!(await sqliteAvailable())) return t.skip("node:sqlite missing");
   const dir = tempDir();
   const env = crewEnv(dir, { AGENTS_CREW_UI: undefined });
-  const port = String(randomPort());
+  const port = String(await randomPort());
   try {
     const start = await crew(["server", "start", "--port", port], env);
     assert.equal(start.code, 0, start.stderr);

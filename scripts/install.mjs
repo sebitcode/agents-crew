@@ -20,7 +20,7 @@ const USAGE = `Usage: node scripts/install.mjs [--only claude,codex,opencode] [-
 
 Installs the agents-crew plugin for every supported tool found on this machine.
   --only LIST   install only these targets (repeatable, or comma separated)
-  --setup       then run crew setup --yes (installs caveman and CodeGraph). The flag is your
+  --setup       then run crew setup --yes (installs caveman, CodeGraph and Python). The flag is your
                 consent: it does not ask again. They change agent settings (hooks, MCP, permissions)
   --no-path     do not add the crew command folder to your PATH (same as AGENTS_CREW_NO_PATH=1).
                 By default, after a Claude Code or Codex install, it is added to the user PATH
@@ -157,15 +157,17 @@ async function main(argv) {
     log(`crew command not set up: ${error.message}`);
   }
   if (opts.dry) log("Dry run: nothing changed.");
-  const setupOk = opts.setup ? await runSetup(opts.dry) : (log(setupHint()), true);
+  const setupOk = opts.setup ? await runSetup(opts.dry, opts.noPath) : (log(setupHint()), true);
   return setupOk && results.every(([, r]) => r.ok) ? 0 : 1;
 }
 
-function runSetup(dry) {
+function runSetup(dry, noPath) {
   log("\n== crew setup ==");
   const crew = join(fileURLToPath(new URL(".", import.meta.url)), "crew.mjs");
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [crew, "setup", dry ? "--dry-run" : "--yes"], { stdio: ["ignore", "inherit", "inherit"], ...groupOptions });
+    // --no-path covers the Python folder that setup would move to the front of the user Path, too.
+    const env = noPath ? { ...process.env, AGENTS_CREW_NO_PATH: "1" } : process.env;
+    const child = spawn(process.execPath, [crew, "setup", dry ? "--dry-run" : "--yes"], { env, stdio: ["ignore", "inherit", "inherit"], ...groupOptions });
     const untrack = forwardSignals(child);
     let hard;
     // SIGTERM first: the setup process passes it on to its own children.

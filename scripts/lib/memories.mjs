@@ -16,13 +16,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isAgentId, logDir } from "../hooks/lib.mjs";
 import {
-  DEFAULT_IMPORTANCE, MEMORY_KINDS, SCOPES, SOURCES, canonRepo, check, extractKeywords, kwList,
+  DEFAULT_IMPORTANCE, MEMORY_KINDS, SCOPES, SOURCES, canonRepo, check, cleanText, extractKeywords, kwList,
   looksSecret, normalizeCategory, normalizeKeywords, normalizeText, nowIso, parseExpires, parseImportance,
   repoRoot, resolveCategory, sqliteVersionOk, stem, textWords, tokenize, triggerWords, tx,
 } from "./notes.mjs";
 
 export { MEMORY_KINDS };
-export const TRIGGER_TYPES = ["always", "topic", "path", "role"];
+export const TRIGGER_TYPES = ["always", "session", "topic", "path", "role"];
 export const MAX_WHY = 200;
 export const MAX_TRIGGERS = 12;
 export const MAX_TRIGGER_VALUE = 80;
@@ -30,16 +30,16 @@ export const MEMORY_CAP = 40; // active memories per scope group (global, and ea
 export const SIMILARITY = 0.5;
 export const BUSY_TRIGGER = 8; // more active memories than this on one trigger: warn
 export const HARD_LIMIT = 8; // importance 5 memories may exceed an event's limit, up to this
-export const ALWAYS_CAP = 12; // approved `always` memories visible in one repo (global + that repo)
+export const ALWAYS_CAP = 12; // approved `always` or `session` memories visible in one repo (global + that repo)
 export const ALWAYS_CHARS = 2400; // total rule text of those, so that all of them fit in the context
 // subagent: the limit is for role memories; every `always` one is added on top (up to the two caps).
 export const EVENTS = {
-  session: { types: ["always"], limit: ALWAYS_CAP },
+  session: { types: ["always", "session"], limit: ALWAYS_CAP }, // `session`: the lead only, never a subagent
   prompt: { types: ["topic", "path"], limit: 6 },
   subagent: { types: ["role", "always"], limit: 5 },
 };
 const CLI = fileURLToPath(new URL("../crew-memory.mjs", import.meta.url)).replace(/\\/g, "/");
-const WEIGHT = { always: 1, path: 1, role: 0.8, topic: 0.6 };
+const WEIGHT = { always: 1, session: 1, path: 1, role: 0.8, topic: 0.6 };
 const COLS = "id, scope, repo, kind, rule, why, triggers, importance, keywords, category, source, created, updated, last_used, hits, expires, superseded_by, pending";
 const VISIBLE = "(scope='global' OR (scope='repo' AND repo IS ?))";
 
@@ -51,14 +51,18 @@ const validId = (id) => {
 
 // ---- triggers ----
 
-const triggerKey = (t) => (t.type === "always" ? "always" : t.type === "topic" ? `topic:${[...new Set(triggerWords(t.value))].sort().join(" ")}` : `${t.type}:${String(t.value).toLowerCase()}`);
-export const triggerLabel = (t) => (t.type === "always" ? "always" : `${t.type}:${t.value}`);
+// `always` and `session` carry no value.
+const valueless = (t) => t.type === "always" || t.type === "session";
+
+const triggerKey = (t) => (valueless(t) ? t.type : t.type === "topic" ? `topic:${[...new Set(triggerWords(t.value))].sort().join(" ")}` : `${t.type}:${String(t.value).toLowerCase()}`);
+export const triggerLabel = (t) => (valueless(t) ? t.type : `${t.type}:${t.value}`);
 
 function normalizeTrigger(t) {
   const type = check("trigger type", String(t?.type ?? ""), TRIGGER_TYPES);
-  if (type === "always") return { type };
+  if (valueless({ type })) return { type };
   let value = String(t.value ?? "").replace(/\s+/g, " ").trim();
   if (looksSecret(value)) throw new RangeError("trigger looks like a secret; not stored"); // before any case change
+  if (cleanText(value) !== value) throw new RangeError("trigger has control or invisible characters; remove them");
   if (type === "role") {
     value = value.toLowerCase().replace(/^agents-crew[:/]/, "");
     if (!isAgentId(value)) throw new RangeError(`invalid role "${value}" (use a crew role id such as crew-ui)`);
@@ -75,14 +79,15 @@ function normalizeTrigger(t) {
   return { type, value };
 }
 
-// Validates and dedupes [{type, value}]. 1 to 12 triggers.
+// Validates and dedupes [{type, value}]. 1 to 12 triggers. `always` includes `session`, which is then dropped.
 export function normalizeTriggers(list) {
   const out = new Map();
   for (const t of Array.isArray(list) ? list : []) {
     const n = normalizeTrigger(t);
     out.set(triggerKey(n), n);
   }
-  if (!out.size) throw new RangeError("a memory needs at least one trigger (always, topic, path or role)");
+  if (out.has("always")) out.delete("session");
+  if (!out.size) throw new RangeError("a memory needs at least one trigger (always, session, topic, path or role)");
   if (out.size > MAX_TRIGGERS) throw new RangeError(`too many triggers (${out.size}); max ${MAX_TRIGGERS}`);
   return [...out.values()];
 }
@@ -107,6 +112,8 @@ const rowOut = (r) => ({
   pending: Number(r.pending ?? 0),
   keywords: kwList(r.keywords),
   triggers: parseTriggers(r.triggers),
+  rule: cleanText(r.rule),
+  why: r.why == null ? r.why : cleanText(r.why),
 });
 
 const isExpired = (r, now = Date.now()) => {
@@ -128,7 +135,7 @@ export function getMemory(db, id) {
 }
 
 // "- M7 [complaint ★5 repo] <rule>", with "[pending]" before the rule of one waiting for approval.
-export const memoryLine = (r) => `- M${r.id} [${r.kind} ★${r.importance} ${r.scope}]${r.pending ? " [pending]" : ""} ${r.rule}`;
+export const memoryLine = (r) => cleanText(`- M${r.id} [${r.kind} ★${r.importance} ${r.scope}]${r.pending ? " [pending]" : ""} ${r.rule}`);
 
 // ---- similarity ----
 
@@ -185,8 +192,10 @@ const capNote = (db, scope, repo) => {
 };
 
 const hasAlways = (triggers) => triggers.some((t) => t.type === "always");
+// Loads at session start (`always` or `session`): those share one cap.
+const capped = (triggers) => triggers.some(valueless);
 
-// Throws when an approved `always` memory would not fit what is visible in a repo (global + that repo;
+// Throws when an approved `always` or `session` memory would not fit what is visible in a repo (global + that repo;
 // for a global one, global + the repo with the most): ALWAYS_CAP memories and ALWAYS_CHARS of rule text.
 // m = { id, scope, repo, rule } as it would be stored; count false: it already counts and only its text
 // grows. Call inside the transaction, before the row changes.
@@ -194,7 +203,7 @@ function checkAlwaysCap(db, m, { count = true } = {}) {
   const global = { n: 0, chars: 0 };
   const repos = new Map();
   for (const r of db.prepare("SELECT id, scope, repo, rule, triggers, expires FROM memory WHERE superseded_by IS NULL AND pending=0").all()) {
-    if (Number(r.id) === m.id || isExpired(r) || !hasAlways(parseTriggers(r.triggers))) continue;
+    if (Number(r.id) === m.id || isExpired(r) || !capped(parseTriggers(r.triggers))) continue;
     let group = global;
     if (r.scope === "repo") {
       if (!repos.has(r.repo)) repos.set(r.repo, { n: 0, chars: 0 });
@@ -225,7 +234,7 @@ export function adoptPending(db, id) {
   const cur = db.prepare("SELECT id, scope, repo, rule, triggers FROM memory WHERE id=?").get(id);
   let pending = 0;
   try {
-    if (hasAlways(parseTriggers(cur.triggers))) checkAlwaysCap(db, { ...cur, id: Number(cur.id) });
+    if (capped(parseTriggers(cur.triggers))) checkAlwaysCap(db, { ...cur, id: Number(cur.id) });
   } catch (e) {
     if (e?.code !== "CONFLICT") throw e;
     pending = 1;
@@ -234,7 +243,8 @@ export function adoptPending(db, id) {
 }
 
 // Names the text the user reads before approving: approval must be for this exact rule, why and triggers.
-export const memoryRev = (r) => createHash("sha256").update(JSON.stringify([r.rule, r.why, r.triggers])).digest("hex").slice(0, 16);
+// Of the text as it is shown, so that a row with invisible characters has the same rev read either way.
+export const memoryRev = (r) => createHash("sha256").update(JSON.stringify([cleanText(r.rule), r.why === null ? null : cleanText(r.why), r.triggers])).digest("hex").slice(0, 16);
 
 const refuse = (code, message) => {
   const err = new RangeError(message);
@@ -244,7 +254,7 @@ const refuse = (code, message) => {
 
 // Adds a memory. Scope defaults to repo for every kind. Refuses: an exact duplicate in the same scope,
 // a similar active memory visible here (unless o.force), a scope group already at MEMORY_CAP and an
-// approved `always` one over ALWAYS_CAP or ALWAYS_CHARS. source "lead" stores it pending, "user" approved.
+// approved `always` or `session` one over ALWAYS_CAP or ALWAYS_CHARS. source "lead" stores it pending, "user" approved.
 // Returns { id, pending, category, categoryFrom, warnings }.
 export function addMemory(db, o = {}) {
   const scope = check("scope", o.scope ?? "repo", SCOPES);
@@ -285,7 +295,7 @@ export function addMemory(db, o = {}) {
     if (capReached(db, scope, repo)) {
       throw new RangeError(`${MEMORY_CAP} active memories already for this ${scope}${capNote(db, scope, repo)}; merge (edit, supersede) or remove some first; nothing was dropped`);
     }
-    if (!pending && hasAlways(triggers)) checkAlwaysCap(db, { scope, repo, rule });
+    if (!pending && capped(triggers)) checkAlwaysCap(db, { scope, repo, rule });
     const cat = wantCat ? resolveCategory(db, o.repo ?? null, wantCat) : null;
     const category = cat?.category ?? "general";
     const res = db
@@ -325,8 +335,8 @@ export function updateMemory(db, id, o = {}) {
       );
     }
     const after = triggers ?? old;
-    if (!cur.pending && hasAlways(after) && isActive(cur)) {
-      const fresh = !hasAlways(old);
+    if (!cur.pending && capped(after) && isActive(cur)) {
+      const fresh = !capped(old);
       const text = rule ?? cur.rule;
       // Shortening is always allowed, also in a database already over the caps.
       if (fresh || text.length > cur.rule.length) checkAlwaysCap(db, { id: nid, scope: cur.scope, repo: cur.repo, rule: text }, { count: fresh });
@@ -393,7 +403,7 @@ export function restoreMemory(db, id) {
     const same = sameActive(db, cur.scope, cur.repo, cur.rule);
     if (same) throw refuse("CONFLICT", `same rule already in memory M${same.id}${waitNote(same)}`);
     if (capReached(db, cur.scope, cur.repo)) throw refuse("CONFLICT", `${MEMORY_CAP} active memories already for this ${cur.scope}${capNote(db, cur.scope, cur.repo)}; retire or remove one first`);
-    if (!cur.pending && hasAlways(parseTriggers(cur.triggers))) checkAlwaysCap(db, { ...cur, id: nid });
+    if (!cur.pending && capped(parseTriggers(cur.triggers))) checkAlwaysCap(db, { ...cur, id: nid });
     db.prepare("UPDATE memory SET superseded_by=NULL, updated=? WHERE id=?").run(nowIso(), nid);
     return getMemory(db, nid);
   });
@@ -411,7 +421,7 @@ export function approveMemory(db, id, { rev } = {}) {
     if (isExpired(cur)) throw refuse("CONFLICT", `memory M${nid} has expired`);
     const triggers = parseTriggers(cur.triggers);
     if (rev !== undefined && rev !== memoryRev({ ...cur, triggers })) throw refuse("CONFLICT", "this memory changed; read it again");
-    if (hasAlways(triggers)) checkAlwaysCap(db, { ...cur, id: nid });
+    if (capped(triggers)) checkAlwaysCap(db, { ...cur, id: nid });
     db.prepare("UPDATE memory SET pending=0, updated=? WHERE id=?").run(nowIso(), nid);
     return getMemory(db, nid);
   });
@@ -562,7 +572,7 @@ export function promptPaths(prompt, repo) {
   return [...out];
 }
 
-// The `always` memories that load: in the given order, while they fit both caps.
+// The `always` and `session` memories that load: in the given order, while they fit both caps.
 function fitAlways(list) {
   let chars = 0;
   const end = list.findIndex((m, i) => i >= ALWAYS_CAP || (chars += m.rule.length) > ALWAYS_CHARS);
@@ -576,7 +586,7 @@ export function triggerTest(event, { prompt, role, repo } = {}) {
   const paths = event === "prompt" ? promptPaths(prompt, repo) : [];
   return (t) => {
     if (!ev.types.includes(t.type)) return false;
-    if (t.type === "always") return true;
+    if (valueless(t)) return true;
     if (t.type === "role") return t.value === role;
     if (t.type === "path") return paths.some((p) => globMatch(t.value, p));
     const need = triggerWords(t.value);
@@ -584,7 +594,7 @@ export function triggerTest(event, { prompt, role, repo } = {}) {
   };
 }
 
-// Memories to inject for an event: "session" (always), "prompt" (topic, path) or "subagent" (role,
+// Memories to inject for an event: "session" (always, session), "prompt" (topic, path) or "subagent" (role,
 // always). Only approved memories with a matching trigger. Session and subagent order: score (best match
 // weight * importance), more triggers matched, repo over global, path over topic, newest. Prompt order:
 // distinct prompt words matched by topic triggers (a path match counts as 2), score, repo over global,
@@ -645,7 +655,7 @@ export function matchMemories(db, { repo, event, prompt, role, exclude = [] } = 
 }
 
 export function formatMemories({ shown, total, cut, cutIds }) {
-  if (!shown.length) return [];
+  if (!shown.length && !cut) return [];
   return [
     cut ? `Memories (${shown.length} of ${total}):` : "Memories:",
     ...shown.map(memoryLine),
@@ -659,8 +669,8 @@ export async function subagentMemories(cwd, role) {
     if (!sqliteVersionOk()) return [];
     const file = join(logDir(), "crew.db");
     if (!existsSync(file)) return [];
-    const { openDb } = await import("./crew-db.mjs");
-    const db = await openDb(file);
+    const { openDb, HOOK_BUSY_MS } = await import("./crew-db.mjs");
+    const db = await openDb(file, { busyTimeout: HOOK_BUSY_MS });
     try {
       db.exec("PRAGMA busy_timeout=300");
       const r = matchMemories(db, { repo: repoRoot(cwd), event: "subagent", role });

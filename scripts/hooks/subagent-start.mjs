@@ -6,11 +6,13 @@
 // Also adds the memories with a trigger for that role and the `always` ones (scripts/lib/memories.mjs;
 // AGENTS_CREW_NOTES=off).
 // Optional: the crew works without it.
+// Puts the user's rules for that role first (scripts/lib/rules.mjs), also with AGENTS_CREW_NOTES=off.
 // Set AGENTS_CREW_MODE=off to disable.
 
 import { crewMode, emit, logEvent, readStdin, roleOf, toolkit } from "./lib.mjs";
 import { touchLease } from "../dashboard/lifecycle.mjs";
 import { joinBlocks, subagentBlocks } from "../lib/inject.mjs";
+import { loadRules } from "../lib/rules.mjs";
 
 try {
   const input = await readStdin();
@@ -24,8 +26,9 @@ try {
   }
   if (role && crewMode() !== "off") {
     const t = toolkit(input.cwd ?? process.cwd());
+    const { lines: rules, unopened } = await loadRules(input.cwd ?? process.cwd(), role);
     let memoryLines = [];
-    if (String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {
+    if (!unopened && String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {
       try {
         const { subagentMemories } = await import("../lib/memories.mjs");
         memoryLines = await subagentMemories(input.cwd ?? process.cwd(), role);
@@ -33,7 +36,7 @@ try {
         // Optional.
       }
     }
-    const blocks = subagentBlocks({ t, memoryLines });
+    const blocks = subagentBlocks({ t, memoryLines, rules });
     if (blocks.length) emit("SubagentStart", joinBlocks(blocks));
   }
 } catch {

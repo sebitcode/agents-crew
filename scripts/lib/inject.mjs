@@ -4,12 +4,16 @@
 
 import { join } from "node:path";
 import { ROOT, agentCatalog, readText, routeInfo, subagentType, toolkitLines } from "../hooks/lib.mjs";
+import { formatMemories } from "./memories.mjs"; // used only at run time: memories -> notes -> inject is a cycle
 
 // A block, or null when it has no lines.
 export const block = (id, title, source, lines, items) =>
   lines.length ? { id, title, source, text: lines.join("\n"), ...(items?.length ? { items } : {}) } : null;
 
 export const joinBlocks = (blocks) => blocks.map((b) => b.text).join("\n");
+
+// The user's rules (lines of lib/rules.mjs): the first block of a session and of a subagent, never trimmed.
+const rulesBlock = (lines, items) => block("rules", "User rules", "crew.db rules", lines, items);
 
 // ---- Session start ----
 
@@ -75,29 +79,40 @@ function storeRules() {
   const cli = (name) => `node "${join(ROOT, "scripts", name).replace(/\\/g, "/")}"`;
   return [
     "Stores (manage silently; mention only if asked or for approval; no secrets or chatter):",
+    `- RULE, a standing must/never the user stated (mandatory): ${cli("crew-rules.mjs")} add "<text>" [--why "<reason>"] [--audience lead|all|<role>] [--scope global]; it waits for approval; team rules go in AGENTS.md.`,
     `- TODO, pending or half-finished work: ${cli("crew-todo.mjs")} add --source lead "<text>" [--priority 1-5] [--due 7d]; start|block|done <id>; list. Mark it done when finished.`,
-    `- MEMORY, rules and preferences: ${cli("crew-memory.mjs")} add --source lead "<when X, do/avoid Y>" --why "<reason>" --kind preference|complaint|convention|gotcha (--always | --topic a,b | --path glob | --role crew-ui) [--importance 1-5] [--scope global]; edit <id> --source lead; supersede <old> <new>; rm <id>; search <q>.`,
+    `- MEMORY, a lesson or habit (a mistake to avoid, how the user works): ${cli("crew-memory.mjs")} add --source lead "<when X, do/avoid Y>" --why "<reason>" --kind preference|complaint|convention|gotcha (--session | --always | --topic a,b | --path glob | --role crew-ui) [--importance 1-5] [--scope global]; edit <id> --source lead; supersede <old> <new>; rm <id>; search <q>.`,
+    "  Trigger: default --session (you, at start); --always only if an agent that writes or reviews code would repeat the mistake without it.",
     "  Save only if ALL hold: changes a future action; useful for this project, or how the user works everywhere; needed again; not in AGENTS.md, code or a memory. From a user correction or instruction, or a verified costly mistake; never a guess. In doubt, do not save; no trivia, personal or off-topic data. Max 2 new per task, usually 0. --scope global only if asked or clearly their habit. --source lead saves await user approval: never run approve. --source user only if asked to remember that thing.",
-    "  Topic triggers: synonyms; Spanish and English for Spanish users. Approved rule corrected again: raise importance; new text: add one, --why naming the old id; ask user to approve it and retire old. Repo beats global, then newest; supersede in one scope.",
+    "  Topic triggers: synonyms; Spanish and English for Spanish users. Approved memory corrected again: raise importance; new text: add one, --why naming the old id; ask user to approve it and retire old. Repo beats global, then newest; supersede in one scope.",
     `- NOTE, decision, command or fact: ${cli("crew-notes.mjs")} add --source lead --kind decision|command|fact --keywords a,b --category <slug> --importance 1-5 "<text>"; rm <id>; edit <id>; search <q>; categories. Reuse a category below. Max 3 note changes per task.`,
   ];
 }
 
 // crew: sessionRoster(). t: toolkit(). ui: ensureServer() result or undefined. notes: sessionNotes() or
 // null. reportSession: the session id for the report-data line, or null. items: preview only,
-// { memories, todos, notes } in the order of their lines.
-// Returns { blocks, shown }; shown: how many context notes fitted. Without the status note.
-export function sessionBlocks({ crew, t, ui, notes, reportSession, compactLine = "", source, items }) {
+// { rules, memories, todos, notes } in the order of their lines. rules: the lines of lib/rules.mjs.
+// Returns { blocks, shown, memories, todosLeftOut }; shown: how many context notes fitted, memories: how
+// many of notes.memories.shown did. Without the status note.
+export function sessionBlocks({ crew, t, ui, notes, reportSession, compactLine = "", source, rules = [], logNote = "", items }) {
   const { models, config: cfg } = crew;
   const tk = toolkitLines(t, "lead");
-  // Over CONTEXT_LIMIT, notes go first (last ones first), then role descriptions get shorter. Memories,
-  // todos, store rules and role names stay.
+  // Over CONTEXT_LIMIT, notes go first (last ones first), then role descriptions get shorter. Only then
+  // todos become one count line and memories are dropped from the tail. User rules, store rules and role
+  // names stay.
+  const stored = notes?.state === "on";
+  let memoryLines = stored ? notes.memories.lines : [];
+  let todoLines = stored ? notes.todos.lines : [];
+  let kept = stored ? (notes.memories.shown?.length ?? 0) : 0;
+  let todosLeftOut = false;
   const build = (width, shown) => {
     const part = (id, title, from, lines, its) => block(id, title, from, lines.filter((l) => l !== ""), its);
-    const stores = notes?.state === "on";
+    const stores = stored;
     return [
+      rulesBlock(rules, items?.rules),
       part("protocol", "Crew protocol", "agents-crew: session start hook", [
         "Agents Crew active. You are LEAD orchestrator.",
+        ...(logNote ? [logNote] : []),
         "Multi-step task: load `crew-orchestrator` skill, follow it:",
         "triage -> scout -> plan -> route -> dispatch -> integrate -> verify.",
         "Use cheapest tier+effort that works. Trivial request: answer directly.",
@@ -117,8 +132,8 @@ export function sessionBlocks({ crew, t, ui, notes, reportSession, compactLine =
       part("dashboard", "Dashboard", "dashboard server", ui && (ui.state === "running" || ui.state === "starting")
         ? [`Dashboard: ${ui.url} (auto, closes when last chat ends).`]
         : []),
-      part("memories", "Memories", "crew.db memories", stores ? notes.memories.lines : [], items?.memories),
-      part("todos", "Todos", "crew.db todos", stores ? notes.todos.lines : [], items?.todos),
+      part("memories", "Memories", "crew.db memories", memoryLines, items?.memories?.slice(0, kept)),
+      part("todos", "Todos", "crew.db todos", todoLines, todosLeftOut ? [] : items?.todos),
       part("notes", "Context notes", "crew.db notes", stores
         ? [
             ...(shown ? [`Context notes (${shown} of ${notes.count}):`, ...notes.lines.slice(0, shown)] : []),
@@ -154,7 +169,18 @@ export function sessionBlocks({ crew, t, ui, notes, reportSession, compactLine =
   }
   // Shorter roles may have freed room for some notes again.
   while (shown < (notes?.shown ?? 0) && fits(build(width, shown + 1))) blocks = build(width, ++shown);
-  return { blocks, shown };
+  if (!fits(blocks) && todoLines.length > 1) {
+    todosLeftOut = true;
+    todoLines = [`TODO: ${notes.todos.count} pending, left out for size: see the TODO command below.`];
+    blocks = build(width, shown);
+  }
+  while (!fits(blocks) && kept > 0) {
+    const { shown: list, cutIds } = notes.memories;
+    const dropped = [...list.slice(--kept).map((m) => m.id), ...cutIds];
+    memoryLines = formatMemories({ shown: list.slice(0, kept), total: kept + dropped.length, cut: dropped.length, cutIds: dropped });
+    blocks = build(width, shown);
+  }
+  return { blocks, shown, memories: kept, todosLeftOut };
 }
 
 // ---- Every prompt ----
@@ -189,9 +215,10 @@ export function promptNoteBlocks({ memoryLines = [], notes = [], nudge = "", ite
 
 // ---- Subagent start ----
 
-export function subagentBlocks({ t, memoryLines = [], items }) {
+export function subagentBlocks({ t, memoryLines = [], rules = [], items }) {
   const lines = toolkitLines(t, "crew");
   return [
+    rulesBlock(rules, items?.rules),
     block("toolkit", "Toolkit", "tools found on PATH and in the repo", lines.length ? ["Toolkit:", ...lines] : []),
     block("memories", "Memories", "crew.db memories", memoryLines, items?.memories),
   ].filter(Boolean);

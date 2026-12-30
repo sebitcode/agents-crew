@@ -364,3 +364,47 @@ describe("installer crew step", () => {
     assert.match(b.text(), /PATH not changed: denied\..*export PATH=/);
   });
 });
+
+describe("user PATH: front of the Windows user Path", () => {
+  const addFront = (reg, dir = BIN) => addToUserPath(dir, { platform: "win32", env: ENV, runner: reg.runner, front: true });
+
+  test("prepends, keeps the other entries and the kind", () => {
+    const reg = registry("%USERPROFILE%\\go\\bin;C:\\Tools;");
+    assert.equal(addFront(reg).status, "added");
+    assert.equal(reg.value, `${BIN};%USERPROFILE%\\go\\bin;C:\\Tools;`);
+    assert.equal(reg.kind, "ExpandString");
+  });
+
+  test("moves a later entry, without a duplicate; already first writes nothing", () => {
+    const reg = registry(`C:\\a;%userprofile%\\.agents-crew\\bin;C:\\b;"${BIN}"`, "String");
+    assert.equal(addFront(reg).status, "added");
+    assert.deepEqual([reg.value, reg.kind], [`${BIN};C:\\a;C:\\b`, "String"]);
+    assert.equal(addFront(reg).status, "already");
+    assert.equal(reg.writes, 1);
+  });
+
+  test("empty Path, unsafe name, too long, changed under us, other systems", () => {
+    const empty = registry("", "None");
+    addFront(empty);
+    assert.equal(empty.value, BIN);
+    assert.equal(addFront(registry("x"), "C:\\a;b").status, "failed");
+    assert.match(addFront(registry("x".repeat(32_000))).reason, /too long/);
+    const busy = registry("C:\\a");
+    let n = 0;
+    busy.beforeWrite = () => (busy.value = `C:\\v${++n}`);
+    assert.equal(addFront(busy).status, "failed");
+    assert.equal(busy.writes, 0);
+    assert.equal(addToUserPath("/opt/py", { platform: "linux", env: {}, home: temp(), front: true }).status, "skipped");
+  });
+});
+
+describe("user PATH: where PowerShell starts", () => {
+  test("every call runs from the home folder, not the current one", () => {
+    const reg = registry("C:\\a");
+    const seen = [];
+    const runner = (cmd, args, opts) => (seen.push(opts.cwd), reg.runner(cmd, args, opts));
+    assert.equal(addToUserPath(BIN, { platform: "win32", env: ENV, runner, front: true }).status, "added");
+    assert.ok(seen.length >= 3, String(seen.length));
+    assert.deepEqual([...new Set(seen)], [ENV.USERPROFILE]);
+  });
+});

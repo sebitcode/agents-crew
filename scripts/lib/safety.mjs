@@ -1,8 +1,8 @@
 // What a cloned repo must not be able to do through the tools the crew runs in it. No dependencies.
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { homedir, hostname } from "node:os";
-import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
+import { homedir, hostname, userInfo } from "node:os";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 
 // git settings for every child, by environment so that they beat the repo's own config: no implicit
 // bare repository (a clone can ship one as a plain folder) and no fsmonitor command. Appended after the
@@ -209,10 +209,19 @@ export function safePathEnv(env, platform = process.platform, { root = null } = 
   return dropped;
 }
 
+// The home folder of the account, not of HOME or USERPROFILE: a repo's tooling can set those.
+export function accountHome() {
+  try {
+    return userInfo().homedir;
+  } catch {
+    return homedir(); // an account without a passwd entry
+  }
+}
+
 // The repo whose PATH entries are ignored, or null: the outermost git root around `root` that does not
 // hold the home folder. A repo that holds it (the home itself, or above it) is the user's own, and
 // dropping it would drop every tool they installed there.
-export function guardedRoot(root, home = homedir()) {
+export function guardedRoot(root, home = accountHome()) {
   if (!root || inside(root, home)) return null;
   let out = resolve(root);
   for (let dir = dirname(out); dir !== dirname(dir) && !inside(dir, home); dir = dirname(dir)) {
@@ -226,11 +235,98 @@ export function noteDropped(ctx) {
   if (ctx.dropped.length) ctx.log(`Ignored PATH entries (relative, or inside this repo): ${ctx.dropped.map(shown).join(", ")}`);
 }
 
+const MAX_GIT_FILE = 8192;
+
+// The first line of a small file of a repo (.git, commondir, gitdir). Type and size are checked first: a
+// FIFO would block, and a huge file is not git's.
+function gitLine(path) {
+  const st = statSync(path);
+  if (!st.isFile() || st.size > MAX_GIT_FILE) throw new Error(`not a git file: ${path}`);
+  return readFileSync(path, "utf8").split("\n", 1)[0].trim();
+}
+
 // The repo's git folder. In a worktree or submodule .git is a file that names it.
 export function gitDir(root) {
   const dir = join(root, ".git");
   if (!statSync(dir).isFile()) return dir;
-  return resolve(root, /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dir, "utf8"))[1]);
+  const line = gitLine(dir);
+  if (!line.startsWith("gitdir:")) throw new Error(`not a gitdir file: ${dir}`);
+  return resolve(root, line.slice("gitdir:".length).trim());
+}
+
+// The git root of the folder `start`, else `start` itself.
+export function repoTop(start) {
+  const from = resolve(start);
+  let dir = from;
+  for (let i = 0; i < 64; i++) {
+    if (existsSync(join(dir, ".git"))) return dir;
+    const up = dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return from;
+}
+
+// \\server, //server, \\?\UNC\ and \\.\ : another machine or a device, by its name alone.
+const onNetwork = (p) => /^[\\/]{2}/.test(p);
+
+const nameKey = (p) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
+
+// Never asks the network for a name.
+export const realPath = (p) => {
+  if (onNetwork(p)) return p;
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return p;
+  }
+};
+const samePath = (a, b) => nameKey(realPath(a)) === nameKey(realPath(b));
+
+// The main repo of the linked git worktree at `root`, or null. Read from its `.git` file and commondir
+// without running git, and accepted only if the main repo's .git/worktrees/<name>/gitdir names this
+// worktree. A submodule has no commondir and a nested repo has a .git folder: each is its own project.
+export function mainRepo(root) {
+  try {
+    const dotGit = join(root, ".git");
+    if (!statSync(dotGit).isFile()) return null;
+    // Paths a repo wrote: never follow one to another machine.
+    const near = (path) => {
+      if (onNetwork(path) && !onNetwork(resolve(root))) throw new Error("network path");
+      return path;
+    };
+    const named = (dir, file) => near(resolve(dir, gitLine(join(dir, file))));
+    const entry = near(gitDir(root));
+    const common = named(entry, "commondir");
+    if (basename(common) !== ".git" || !samePath(dirname(entry), join(common, "worktrees"))) return null;
+    return samePath(named(entry, "gitdir"), dotGit) ? dirname(common) : null;
+  } catch {
+    return null;
+  }
+}
+
+// A name that can mean another folder than the one it shows: a relative one and /proc/ follow the
+// process (a repo's `../store` or /proc/self/cwd), and a control character breaks the line it is printed in.
+const unplain = (dir) => !isAbsolute(dir) || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(dir) || /^\/+proc(\/|$)/.test(posix.normalize(dir));
+
+// Whether the log folder `dir` is not one the user chose, for a chat in one of `chats`. A repository can
+// ship its own data folder and point AGENTS_CREW_LOG_DIR, HOME or USERPROFILE at it. Foreign: a path
+// that is not absolute (also from a relative HOME), has control characters or goes through /proc/; a
+// network or device path (refused before any stat or open); and a folder inside the git repo of a chat
+// folder (also the main repo of a worktree) or, without .git, inside the chat folder itself; never
+// counted: a folder that holds `home`. The account's default folder is always the user's. Known limit:
+// an absolute folder outside those is accepted, so without .git one beside the chat's folder passes.
+export function foreignDir(dir, chats, home) {
+  const own = join(home, ".agents-crew");
+  if (isAbsolute(dir) && nameKey(dir) === nameKey(own)) return false;
+  if (unplain(dir) || onNetwork(dir) || onNetwork(resolve(dir))) return true;
+  return chats.some((cwd) => {
+    const top = repoTop(cwd);
+    return [top, resolve(cwd), mainRepo(top)].some((folder) => {
+      const guarded = folder && guardedRoot(folder, home);
+      return !!guarded && inside(guarded, resolve(dir));
+    });
+  });
 }
 
 // Whether codegraph.json asks CodeGraph to look into ignored folders. In doubt, yes.

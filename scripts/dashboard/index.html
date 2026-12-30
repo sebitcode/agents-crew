@@ -479,7 +479,7 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
   .cx button,.cx select,.cx input[type=text],.cx-fold>summary,.sx-inj summary,#sx-injall summary{min-height:44px}
   .cx button.sx-plain{min-height:44px;min-width:44px}
 }
-/* Project tab: todos and rules. Same tokens; every class starts with p- to leave the other tabs alone. */
+/* Project tab: rules, todos and memories. Same tokens; every class starts with p- to leave the other tabs alone. */
 .p-root{container-type:inline-size}
 .p-root .sub{font-size:12px}
 .p-root button,.p-root select,.p-root summary{scroll-margin-bottom:96px}
@@ -503,6 +503,46 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
 .p-list{list-style:none;margin:0;padding:0}
 .p-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 10px;padding:10px 0;border-bottom:1px solid var(--line);align-items:start}
 .p-item.p-rule{grid-template-columns:minmax(0,1fr) auto}
+/* User rules (r-), the first section of the tab. Status, audience and warnings are always spelled out. */
+#p-urules-panel{margin-bottom:var(--gap)}
+.r-intro,.r-count{margin:4px 0 0;overflow-wrap:anywhere}
+.r-count{font-weight:600}
+.r-add{margin-top:10px}
+.r-add summary{cursor:pointer;min-height:36px;padding:6px 0;color:var(--accent);font-weight:500}
+.r-form{max-width:720px;padding-top:6px}
+.a-field.r-field textarea{font-family:inherit;font-size:inherit;min-height:56px}
+.a-field.r-field select{display:block;max-width:100%}
+.r-num{display:block;text-align:right;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.r-err{color:var(--blocked);margin:0 0 8px;overflow-wrap:anywhere}
+.r-err:empty{margin:0}
+/* Actions share the metadata line; the DOM keeps them after the text, which is what they act on. */
+.p-item.r-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:6px 0;align-items:center}
+.r-item>*{grid-column:1/-1;min-width:0}
+.r-item>.r-top{grid-column:1;grid-row:1}
+.r-top{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center}
+.r-item>.r-acts{grid-column:2;grid-row:1;justify-content:flex-end;gap:2px}
+.p-root .r-acts button.p-sm{min-height:28px;padding:2px 8px}
+.p-root .r-acts button.p-sm:not(.primary){background:none;border-color:transparent;color:var(--accent)}
+.p-root .r-acts button.p-sm:not(.primary):hover{border-color:var(--accent)}
+.r-text{margin:0;overflow-wrap:anywhere;white-space:pre-wrap}
+.r-item .p-why{margin:0}
+.r-full{margin:4px 0;font-size:12px;color:var(--running)}
+.r-fold{margin-top:8px}
+.r-fold summary{cursor:pointer;min-height:32px;padding:6px 0;font-size:13px;font-weight:600;color:var(--muted)}
+.r-text:focus{outline:none}
+.r-text:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.r-warn{margin:6px 0;border:1px solid var(--running);border-radius:var(--r-sm);padding:6px 10px;overflow-wrap:anywhere}
+.r-acts{flex-wrap:wrap}
+@media (max-width:640px){
+  .r-item>.r-top{grid-column:1/-1}
+  .r-item>.r-acts{grid-column:1/-1;grid-row:auto;justify-content:flex-start;margin-left:-8px}
+  .p-root .r-acts button.p-sm{min-height:32px}
+  .p-root .r-acts button.primary{margin-left:8px}
+}
+@media (pointer:coarse){.p-root .r-acts button.p-sm,.r-fold summary{min-height:44px}}
+.r-edit{margin-top:8px;background:var(--raised);border-radius:var(--r-sm);padding:10px 12px}
+.r-edit .a-field textarea,.r-edit .a-field select{background:var(--panel)}
+@media (pointer:coarse){.r-add summary,.a-field.r-field select{min-height:44px}}
 .p-item.p-wait{display:flex;flex-wrap:wrap}
 .p-wait-text{flex:1 1 260px;min-width:0}
 .p-wait .p-more{flex:1 1 100%}
@@ -661,10 +701,10 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
       <label for="p-repo">Repo
         <select id="p-repo"><option value="">All repos</option></select>
       </label>
-      <label class="sr" for="p-q">Search todos and rules</label>
+      <label class="sr" for="p-q">Search rules, todos and memories</label>
       <input type="search" id="p-q" placeholder="Search everything" maxlength="200" autocomplete="off">
     </div>
-    <p class="muted p-note" id="p-notoken" hidden>To mark todos done or remove rules, open the dashboard with <code>crew server open</code>.</p>
+    <p class="muted p-note" id="p-notoken" hidden>To mark todos done or change rules and memories, open the dashboard with <code>crew server open</code>.</p>
     <div class="banner" id="p-banner" hidden>
       <p style="margin:0 0 10px"><strong id="p-err-title"></strong> <span id="p-err-text"></span></p>
       <button type="button" class="primary" id="p-retry">Retry</button>
@@ -678,9 +718,44 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
       <div class="p-sk" style="width:76%" aria-hidden="true"></div>
     </div>
     <div id="p-content" hidden>
+      <section class="panel" id="p-urules-panel" aria-labelledby="p-h-userrules">
+        <h2 class="p-h" id="p-h-userrules" tabindex="-1">Rules</h2>
+        <p class="muted r-intro">A rule is an instruction to agents, not enforcement: an agent can still get it wrong.</p>
+        <p class="r-count" id="r-count"></p>
+        <details class="r-add" id="r-add">
+          <summary>Add a rule</summary>
+          <form class="r-form" id="r-form" aria-label="Add a rule" novalidate>
+            <div class="a-field r-field">
+              <label for="r-text">Rule</label>
+              <textarea id="r-text" rows="2" maxlength="160" required aria-describedby="r-text-num r-text-err"></textarea>
+              <span class="r-num" id="r-text-num">0 / 160</span>
+              <span class="err" id="r-text-err"></span>
+            </div>
+            <div class="a-field r-field">
+              <label for="r-why">Why (optional)</label>
+              <textarea id="r-why" rows="2" maxlength="200" aria-describedby="r-why-hint r-why-num"></textarea>
+              <span class="hint" id="r-why-hint">For you. Agents are not given this text.</span>
+              <span class="r-num" id="r-why-num">0 / 200</span>
+            </div>
+            <div class="a-field r-field">
+              <label for="r-aud">Audience</label>
+              <select id="r-aud" aria-describedby="r-aud-hint"></select>
+              <span class="hint" id="r-aud-hint"></span>
+            </div>
+            <div class="a-field r-field">
+              <label for="r-scope">Scope</label>
+              <select id="r-scope" aria-describedby="r-scope-hint"></select>
+              <span class="hint" id="r-scope-hint"></span>
+            </div>
+            <p class="r-err" id="r-form-err"></p>
+            <button type="submit" class="primary" id="r-submit">Add rule</button>
+          </form>
+        </details>
+        <div id="r-list"></div>
+      </section>
       <div class="p-seg p-tog" role="group" aria-label="Visible list">
         <button type="button" id="p-seg-todos" aria-pressed="true">Todos</button>
-        <button type="button" id="p-seg-rules" aria-pressed="false">Rules</button>
+        <button type="button" id="p-seg-rules" aria-pressed="false">Memories</button>
       </div>
       <div class="p-two" id="p-two" data-side="todos">
         <section class="panel p-todos" aria-labelledby="p-h-todos">
@@ -689,7 +764,7 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
         </section>
         <section class="panel p-rules" aria-labelledby="p-h-rules">
           <div class="p-head">
-            <h2 class="p-h" id="p-h-rules" tabindex="-1">Rules agents follow</h2>
+            <h2 class="p-h" id="p-h-rules" tabindex="-1">Memories agents follow</h2>
             <span class="p-tog"><button type="button" class="p-sm" id="p-unused" aria-pressed="false">Not used recently (0)</button></span>
           </div>
           <div id="p-rules"></div>

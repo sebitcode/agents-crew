@@ -8,12 +8,12 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureLogDir, findOnPath, gitRoot, logDir, unsafeRoot } from "../hooks/lib.mjs";
 import { systemCmd } from "./claude-plugin.mjs";
-import { codegraphDir, codegraphProblem, gitDir, gitSafeEnv, guardedRoot, inside, safePathEnv } from "./safety.mjs";
+import { accountHome, codegraphDir, codegraphProblem, gitDir, gitSafeEnv, guardedRoot, inside, safePathEnv } from "./safety.mjs";
 
 export const THROTTLE_MS = 10 * 60 * 1000;
 // The longest one `codegraph` call of `crew init` may take.
@@ -26,7 +26,7 @@ export const codegraphAutoOn = (env = process.env) =>
 
 // What to do for this session. Pure apart from reading the file system.
 // t: toolkit() result. Returns { action: "off" | "none" | "init" | "sync", root? }.
-export function codegraphPlan({ t, cwd, source, env = process.env, home = homedir() }) {
+export function codegraphPlan({ t, cwd, source, env = process.env, home = accountHome() }) {
   if (!codegraphAutoOn(env)) return { action: "off" };
   if (!t?.codegraph) return { action: "none" };
   if (source === "compact") return { action: "none" }; // same chat continues; it was handled at its start
@@ -225,7 +225,7 @@ const CMD_UNSAFE = /["%!^&|<>\r\n]/;
 // How to start `codegraph <args> <root>`. Returns { cmd, argv, opts } or null when it cannot be done safely.
 // The child never runs in the repo: cmd.exe looks in the current folder before PATH, so a cloned repo
 // with a node.bat could otherwise run code. The repo goes in as a path argument instead.
-export function spawnPlan(bin, args, root, { platform = process.platform, env = process.env, home = homedir() } = {}) {
+export function spawnPlan(bin, args, root, { platform = process.platform, env = process.env, home = accountHome() } = {}) {
   const cwd = home && existsSync(home) ? home : tmpdir();
   // git settings and, on Windows, no program lookup in the current folder, for CodeGraph's own children.
   const childEnv = gitSafeEnv(env, platform, { root: guardedRoot(root, home) });

@@ -1,11 +1,14 @@
-// `crew update`: update Claude Code, Codex, caveman, CodeGraph and the crew plugin. Logic in scripts/lib/updater.mjs.
+// `crew update`: update Claude Code, Codex, caveman, CodeGraph and the crew plugin, and repair the Python
+// that caveman-blocks needs. Logic in scripts/lib/updater.mjs.
 import { TARGETS, runUpdate } from "../lib/updater.mjs";
 import { confirm, parseArgs, runCli, UsageError } from "./common.mjs";
 
-const USAGE = `Usage: crew update [--check] [--yes] [--dry-run] [--only claude,codex,caveman,codegraph,crew]
+const USAGE = `Usage: crew update [--check] [--yes] [--dry-run] [--only claude,codex,caveman,python,codegraph,crew]
 
 Updates what is installed: Claude Code, Codex, caveman, CodeGraph and the agents-crew plugin
-(Claude Code, Codex, OpenCode and the crew launcher). It installs nothing new: use crew setup.
+(Claude Code, Codex, OpenCode and the crew launcher). It installs no new tools: use crew setup.
+The one exception is Python 3.10+, which caveman-blocks needs: it is installed or repaired after
+its own question, and a Python that works is never upgraded.
   --check       installed and latest versions; changes nothing
   --dry-run     the plan; changes nothing
   --yes         update without asking

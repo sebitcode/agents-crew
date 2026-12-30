@@ -1,5 +1,5 @@
-// `crew update` core: update Claude Code, Codex, caveman, CodeGraph and the crew plugin.
-// Only what is installed is updated, never to an older version. Every import is static: the last
+// `crew update` core: update Claude Code, Codex, caveman, CodeGraph and the crew plugin, and repair the
+// Python that caveman-blocks needs. Only what is installed is updated, never to an older version. Every import is static: the last
 // step replaces the plugin's own folder. No dependencies.
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
@@ -9,13 +9,14 @@ import { SLUG, installedEntry, showCommand, updateSteps } from "./claude-plugin.
 import { noteDropped } from "./safety.mjs";
 import { codexHasPlugin, codexUpdateSteps } from "./codex-plugin.mjs";
 import { ensureLauncher } from "./launcher.mjs";
+import { checkPython, fixPython, planPython } from "./python.mjs";
 import {
   CAVEMAN_VERSION, CODEGRAPH_VERSION, addToPath, checkBlocks, checkCaveman, checkCodegraph,
   clean, context, find, lines, locate, nodeTooOld, ownedByPnpm, printRows, run, tail,
 } from "./toolchain.mjs";
 
-export const TARGETS = ["claude", "codex", "caveman", "codegraph", "crew"];
-const NAMES = { claude: "Claude Code", codex: "Codex", caveman: "caveman", blocks: "caveman-blocks", codegraph: "codegraph", crew: "agents-crew" };
+export const TARGETS = ["claude", "codex", "caveman", "python", "codegraph", "crew"];
+const NAMES = { claude: "Claude Code", codex: "Codex", caveman: "caveman", blocks: "caveman-blocks", python: "Python", codegraph: "codegraph", crew: "agents-crew" };
 const PACKAGES = { claude: "@anthropic-ai/claude-code", codex: "@openai/codex", caveman: "@caveman-ai/cli" };
 const PLUGIN_URL = "https://raw.githubusercontent.com/sebitcode/agents-crew/main/.claude-plugin/plugin.json";
 const LATEST_TIMEOUT = 10_000;
@@ -333,7 +334,30 @@ async function blocksVersion(ctx) {
   return at ? (await versionOfBin(ctx, at.bin)).version : "-";
 }
 
-const TOOL = { claude: agentTool("claude"), codex: agentTool("codex"), caveman, codegraph };
+// Not an updater: a Python that works is left as it is, another one is installed or repaired.
+const python = {
+  async inspect(ctx, { named }) {
+    // Python matters only to caveman-blocks, unless the user named it.
+    if (!named && !(await locate(ctx, "blocks"))) return skipped("only caveman-blocks needs it, and that is not installed");
+    const check = await checkPython(ctx, run);
+    const info = { before: check.version, latest: "-", status: check.state, commands: [], note: check.note };
+    if (check.state === "ok") return info;
+    const plan = await planPython(ctx, run, check);
+    if (plan.needs) return { ...info, needs: plan.needs, note: [check.note, plan.needs].join("; ") };
+    return { ...info, commands: plan.lines, plan };
+  },
+  async update(ctx, info) {
+    if (info.needs) return row("needs action", info.before, info.needs);
+    if (!info.plan) return row("ok", info.before, info.note);
+    const done = await fixPython(ctx, run, info.plan);
+    const check = await checkPython(ctx, run);
+    if (done.needs && check.state !== "ok") return row("needs action", check.version, done.needs);
+    if (done.why || check.state !== "ok") return row("failed", check.version, done.why ?? `still ${check.state}: ${check.note}`);
+    return row("fixed", check.version, done.note || check.note);
+  },
+};
+
+const TOOL = { claude: agentTool("claude"), codex: agentTool("codex"), caveman, python, codegraph };
 
 async function inspectCrew(ctx, root) {
   const entry = installedEntry(ctx.env);
@@ -359,12 +383,14 @@ async function inspectCrew(ctx, root) {
 
 const status = (info) => {
   if (info.skip) return "skipped";
+  if (info.status) return info.status;
   if (newer(info.before, info.latest)) return "newer than latest";
   if (newer(info.latest, info.before)) return "update available";
   return info.latest === "unknown" ? "unknown" : "up to date";
 };
 
 // opts: only, check, yes, dryRun, isTTY, confirm, root, plus the test hooks of toolchain's context.
+// Python has its own question.
 // Returns the exit code.
 export async function runUpdate(opts = {}) {
   const ctx = context(opts);
@@ -383,7 +409,7 @@ export async function runUpdate(opts = {}) {
   noteDropped(ctx);
   ctx.log("Checking versions...");
   const inspected = new Map(
-    await Promise.all(selected.map(async (t) => [t, await (t === "crew" ? inspectCrew(ctx, root) : TOOL[t].inspect(ctx))])),
+    await Promise.all(selected.map(async (t) => [t, await (t === "crew" ? inspectCrew(ctx, root) : TOOL[t].inspect(ctx, { named: Boolean(only) && only.includes(t) }))])),
   );
   // Something named in --only that is not there is a failure.
   const namedMissing = selected.filter((t) => only && inspected.get(t).missing);
@@ -397,7 +423,8 @@ export async function runUpdate(opts = {}) {
   if (opts.check) {
     const blocks = selected.includes("caveman") && !inspected.get("caveman").skip ? await checkBlocks(ctx) : null;
     versions();
-    if (blocks) ctx.log(`caveman-blocks: ${blocks.version} (${blocks.state}); no updater of its own`);
+    const why = blocks?.state === "limited" && blocks.note ? `: ${blocks.note}` : "";
+    if (blocks) ctx.log(`caveman-blocks: ${blocks.version} (${blocks.state}${why}); no updater of its own`);
     return namedMissing.length ? 1 : 0;
   }
 
@@ -411,7 +438,7 @@ export async function runUpdate(opts = {}) {
   }
   ctx.log("\nPlan:");
   for (const t of planned) for (const c of inspected.get(t).commands) ctx.log(`  ${c}`);
-  ctx.log(WARNING);
+  if (planned.some((t) => t !== "python" || inspected.get(t).plan.steps.length)) ctx.log(WARNING);
   if (opts.dryRun) {
     ctx.log("\nDry run: nothing changed.");
     return namedMissing.length ? 1 : 0;
@@ -421,7 +448,15 @@ export async function runUpdate(opts = {}) {
       ctx.log("\nNothing changed: no terminal to ask. Run again with --yes.");
       return 1;
     }
-    if (!(await opts.confirm(`Update ${planned.map((t) => NAMES[t]).join(", ")}?`))) {
+    const tools = planned.filter((t) => t !== "python");
+    let agreed = Boolean(tools.length) && (await opts.confirm(`Update ${tools.map((t) => NAMES[t]).join(", ")}?`));
+    if (!agreed) for (const t of tools) Object.assign(inspected.get(t), { skip: "you said no" });
+    if (planned.includes("python")) {
+      const info = inspected.get("python");
+      if (await opts.confirm(info.plan.question)) agreed = true;
+      else info.skip = "you said no";
+    }
+    if (!agreed) {
       ctx.log("Nothing changed.");
       return 1;
     }
@@ -429,10 +464,21 @@ export async function runUpdate(opts = {}) {
 
   const rows = [];
   const add = (tool, before, res) => rows.push({ tool, before, ...res });
+  // The caveman-blocks row comes after caveman and Python, which both change what it can do.
+  const active = (t) => selected.includes(t) && !inspected.get(t).skip;
+  const touchesBlocks = active("caveman") || (active("python") && Boolean(inspected.get("python").plan));
+  const blocksAfter = selected.includes("python") ? "python" : "caveman";
+  const blocksBefore = touchesBlocks ? await blocksVersion(ctx) : null;
+  const addBlocks = async () => {
+    const blocks = await checkBlocks(ctx).catch((error) => ({ state: "broken", version: "-", note: error.message }));
+    const before = blocksBefore === "-" ? blocks.version : blocksBefore;
+    if (blocks.state === "missing") add("blocks", "-", row("skipped", "-", SETUP_HINT));
+    else if (blocks.state === "broken") add("blocks", before, row("failed", blocks.version, blocks.note));
+    else add("blocks", before, row(before === blocks.version ? "checked" : "updated", blocks.version, blocks.state === "limited" ? blocks.note : ""));
+  };
   // TARGETS order: crew is last because it replaces the plugin's own folder.
   for (const t of selected) {
     const info = inspected.get(t);
-    const blocksBefore = t === "caveman" && !info.skip ? await blocksVersion(ctx) : "-";
     let res;
     try {
       if (info.skip) res = row("skipped", "-", info.skip);
@@ -442,13 +488,7 @@ export async function runUpdate(opts = {}) {
       res = row("failed", "-", error.message);
     }
     add(t, info.before, res);
-    if (t === "caveman" && !info.skip) {
-      const blocks = await checkBlocks(ctx).catch((error) => ({ state: "broken", version: "-", note: error.message }));
-      const before = blocksBefore === "-" ? blocks.version : blocksBefore;
-      if (blocks.state === "missing") add("blocks", "-", row("skipped", "-", SETUP_HINT));
-      else if (blocks.state === "broken") add("blocks", before, row("failed", blocks.version, blocks.note));
-      else add("blocks", before, row(before === blocks.version ? "checked" : "updated", blocks.version, blocks.state === "limited" ? blocks.note : ""));
-    }
+    if (touchesBlocks && t === blocksAfter) await addBlocks();
   }
 
   ctx.log("");

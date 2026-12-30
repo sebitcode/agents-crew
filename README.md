@@ -94,7 +94,8 @@ Manual steps: [Claude Code](#claude-code), [Codex](#codex), [OpenCode](#opencode
 
 ## crew setup
 
-Installs and checks the optional companion tools: caveman, caveman-blocks and CodeGraph.
+Installs and checks the optional companion tools: caveman, caveman-blocks and CodeGraph, plus the
+Python that caveman-blocks needs.
 
 ```bash
 crew setup            # check, show the plan, ask [y/N], install, check again
@@ -105,7 +106,7 @@ From a clone use `pnpm crew:setup`. In Claude Code: `/agents-crew:crew-setup`. W
 installer add `--setup` (`curl -fsSL <url> | bash -s -- --setup`); the flag is your consent, it does
 not ask again.
 
-Options: `--yes` (do not ask), `--dry-run` (checks and plan), `--only caveman,blocks,codegraph`.
+Options: `--yes` (do not ask), `--dry-run` (checks and plan), `--only caveman,blocks,python,codegraph`.
 Without a terminal and without `--yes` nothing is installed.
 
 - **It changes agent settings.** caveman and CodeGraph add hooks, MCP servers and permissions.
@@ -115,6 +116,26 @@ Without a terminal and without `--yes` nothing is installed.
 - **caveman-blocks** comes with caveman. If only blocks is missing, `caveman setup --yes` can turn
   modules you turned off back on, so it runs only when you confirm it (or `--yes --only blocks`).
   Its blocks need Python 3.10+. Start them per repo with [`crew init`](#crew-init).
+- **Python** 3.10+ is checked when caveman-blocks is there or is being installed (or with
+  `--only python`), the way caveman-blocks looks for it: the first `python3` on `PATH`, and only if
+  there is none, `python`. A check never installs anything, and ignores an active venv
+  (`VIRTUAL_ENV`). If Python is missing, too old or shadowed, crew shows the plan and asks:
+  - Windows, `shadowed` (the Python Install Manager's `python3` exists, but a broken or old one comes
+    first, often the Microsoft Store alias): `%LOCALAPPDATA%\Python\bin` is moved to the front of your
+    user `Path`. The system `Path` is never changed.
+  - Windows, otherwise: `winget install --id Python.PythonInstallManager -e --source winget` (skipped
+    if `pymanager` is there; it accepts the winget agreements), `pymanager install --yes 3`, then the
+    same `Path` change if needed.
+  - macOS with [Homebrew](https://brew.sh): `brew install python`. If Homebrew already has a good
+    `python3` that is not first, the row says to put its folder first on `PATH`.
+  - Anything else: nothing is installed and the row says `needs action`. crew never uses `sudo`.
+
+  A folder that goes first on your user `Path` is used by other programs too. After a `Path` change,
+  open a new terminal and restart your agents; an old terminal shows Python as `ok`, `already fixed`, and caveman-blocks
+  asks for a new terminal.
+  `AGENTS_CREW_NO_PATH=1` (or `--no-path` of the installer) keeps your `Path` as it is: the row then
+  says `needs action` and which folder to put first. The same happens when the system `Path` has an
+  old or broken `python3`, or when `LOCALAPPDATA` is not the usual folder.
 - **CodeGraph** 1.6.7: its official install script, then `codegraph install --yes`, which also writes
   `~/.claude/CLAUDE.md`. The pinned SHA-256 covers that script only: the bundle it downloads from
   GitHub Releases is not verified by us.
@@ -122,8 +143,9 @@ Without a terminal and without `--yes` nothing is installed.
 Each tool is smoke-tested in a temporary folder, never in your repo; the checks also store one small
 test record in caveman's local recovery store. A caveman that was never set up is `unconfigured`:
 only `caveman setup --yes` runs, with no upgrade. States: `ok`, `unconfigured`, `limited` (works
-partly, see the note), `missing`, `broken`, `skipped`. Healthy tools are never upgraded or
-downgraded; broken ones are reported with a fix, not reinstalled. The exit code is 0 only when every
+partly, see the note), `missing`, `broken`, `skipped`; for Python also `shadowed`, `too old` and
+`needs action`. Healthy tools are never upgraded or downgraded; broken ones are reported with a fix,
+not reinstalled (Python is the exception, see above). The exit code is 0 only when every
 selected tool is `ok` or `limited` (`--dry-run` exits 0 after the plan).
 
 ## crew init
@@ -201,10 +223,12 @@ a missing `--only` tool or an unusable folder. In Claude Code: `/agents-crew:cre
 | `crew-researcher` | External docs, APIs, comparisons        | balanced / medium     | No             |
 | `crew-architect`  | Designs the approach, splits the work   | deep / high           | No             |
 | `crew-builder`    | Implements a clear spec                 | balanced / medium (fast / low if mechanical) | Only listed files |
+| `crew-legend`     | Simplest, most efficient code for hard or performance-critical work; reviews or builds | deep / high | Only listed files (none in review mode) |
 | `crew-designer`   | Designs UI variants in a mockup to compare | deep / high (balanced / medium to refine) | Mockup file only |
 | `crew-ui`         | Builds and polishes UI, accessibility   | balanced / medium     | Only listed files |
 | `crew-ui-reviewer` | Analyses UI, recommends changes        | balanced / high       | No             |
-| `crew-idiotic`    | Never-satisfied client, broad complaints | balanced / medium   | No             |
+| `crew-dreamer`    | Bold, original ideas, even beyond logic  | deep / high         | No             |
+| `crew-pedant`     | Know-it-all nitpicker, usually right     | balanced / medium   | No             |
 | `crew-tester`     | Writes and runs tests                   | balanced / medium     | Test files only |
 | `crew-debugger`   | Finds the root cause of bugs            | deep / high           | Temporary only  |
 | `crew-reviewer`   | Reviews the diff                        | balanced / high       | No             |
@@ -227,6 +251,9 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
   model mapping. Loaded on every platform.
 - `skills/ui-styles/` — catalogue of popular UI styles and design-system
   tokens with CSS recipes; `crew-ui` loads it. Loaded on every platform.
+- `skills/simple-code/` — how to write simple, idiomatic, efficient code, with
+  references for TypeScript/JavaScript, Python, Go, Rust, Java and C#;
+  `crew-legend` and `crew-builder` load it. Loaded on every platform.
 - `agents/crew-*.md` — one file per role (Claude Code; converted for OpenCode).
 - `commands/` — `crew` (run a task with the crew), `crew-plan` (show the
   dispatch plan only), `crew-roles` (list roles), `crew-log` (what the crew did), `crew-stats` (stats),
@@ -240,6 +267,7 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
 - `scripts/crew-notes.mjs` — context notes CLI (add, rm, edit, search, categories, list, prune).
 - `scripts/crew-todo.mjs` — todos CLI (add, done, start, block, reopen, edit, rm, search, list).
 - `scripts/crew-memory.mjs` — memories CLI (add, edit, supersede, retire, restore, approve, rm, show, search, list).
+- `scripts/crew-rules.mjs` — rules CLI (add, list, show, edit, approve, off, rm).
 - `scripts/lib/notes.mjs`, `scripts/lib/todos.mjs`, `scripts/lib/memories.mjs` — the three stores.
 - `scripts/crew-backup.mjs` — session backup CLI (list, run, show, prune); library in `scripts/lib/backup.mjs`.
 - `scripts/lib/` — shared code, including `crew-db.mjs` (SQLite index of the log).
@@ -384,7 +412,9 @@ model, effort, status, duration, tokens, task), then totals per model and the
 number of blocked dispatches.
 
 - Stop logging: set `AGENTS_CREW_LOG=off`. Notices still show.
-- Log in another folder: set `AGENTS_CREW_LOG_DIR`.
+- Log in another folder: set `AGENTS_CREW_LOG_DIR` to an absolute path. A folder inside the current repo
+  (without git: inside the current folder, also below it), a relative or `/proc/` path, or a network or
+  device path is ignored: `~/.agents-crew` is used instead, and the chat and the CLI say so.
 - The log rotates at 5 MB and keeps one old file (`log.1.jsonl`).
 - Codex and OpenCode have no crew subagents, so nothing is logged there.
 
@@ -434,6 +464,7 @@ Commands (from a clone, `pnpm crew:config`, `pnpm crew:stats`, `pnpm crew:dashbo
 - `/agents-crew:crew-todo [add <text> | done <id> | start <id> | block <id> | reopen <id> | edit <id> | rm <id> | search <query> | list]` - todos.
 - `/agents-crew:crew-design <screen or idea>` - compare UI variants in a mockup, pick one, then build it.
 - `/agents-crew:crew-memory [add <rule> --why <reason> --kind K --topic a,b | edit <id> | supersede <old> <new> | retire <id> | restore <id> | approve <id> | rm <id> | show <id> | search <query> | list [--pending]]` - memories.
+- `/agents-crew:crew-rules [add <rule> --why <reason> --audience lead|all|<role> | list [--all] | show <id>]` - rules (see [Rules](#rules)).
 
 ### Stats database and dashboard
 
@@ -475,8 +506,10 @@ by default http://127.0.0.1:4319/.
   quietly.
 - The server touches `server.json` every 15 seconds. The hooks treat it as dead
   when it is older than 45 seconds and start a new one.
-- After a plugin update, the running dashboard keeps the old code until the
-  last chat closes.
+- After a plugin update, the next chat start or prompt replaces an older
+  auto-started dashboard. Reload the page with `crew server open`. A server you
+  started yourself keeps the old code until `crew server restart`. Restart keeps
+  the mode; with no chat open, the new server runs until `crew server stop`.
 - `AGENTS_CREW_UI=off` turns the auto start off.
   `AGENTS_CREW_UI_PORT` sets the port (default 4319).
 - `AGENTS_CREW_LOG_DIR` moves the leases, `server.json` and the database.
@@ -501,6 +534,7 @@ apply. Memories that wait for your approval are in their own group, "Waiting for
 with Approve and Reject buttons. Mark a todo done or change its status, and remove rules you no
 longer need. Everything except Approve has undo; use Remove for an approved rule. A removed or rejected rule is retired, not deleted:
 `crew memory restore <id>` brings it back (a rejected one goes back to waiting).
+It is also where you add, approve, turn off and remove your [rules](#rules).
 Changes need the same token as the Agents tab, so open the dashboard with `crew server open`.
 
 The **Agents** tab lists the plugin agents and your custom agents. You can edit
@@ -519,7 +553,7 @@ Each write must pass the Origin and Sec-Fetch-Site checks, send JSON, and stay
 under 64 KB. The server listens on 127.0.0.1 only. `crew server stop` uses
 `POST /api/shutdown`.
 
-The **Data** tab browses the raw SQLite tables (session, dispatch, meta, agent_map, note, todo, memory),
+The **Data** tab browses the raw SQLite tables (session, dispatch, meta, agent_map, note, todo, memory, rule),
 read-only: pick a table, search its text columns, sort by a column, page through rows
 and download the current filter as CSV (up to 5000 rows; cells starting with `=`, `+`,
 `-` or `@` get a leading `'` so spreadsheets do not run them). Auto-refresh pauses
@@ -593,8 +627,9 @@ node <plugin-folder>/scripts/crew.mjs help
 
 | Command | What it does |
 |---------|--------------|
+| `crew rules` | Add, list, approve, turn off and remove your rules (see [Rules](#rules)) |
 | `crew log`, `crew stats`, `crew notes`, `crew todo`, `crew memory`, `crew backup`, `crew dashboard` | Same as the older `scripts/crew-*.mjs` scripts. Those paths still work. |
-| `crew setup [--check] [--yes] [--dry-run] [--only LIST]` | Install and check caveman, caveman-blocks and CodeGraph. See [crew setup](#crew-setup) |
+| `crew setup [--check] [--yes] [--dry-run] [--only LIST]` | Install and check caveman, caveman-blocks (with Python) and CodeGraph. See [crew setup](#crew-setup) |
 | `crew config` | Show the effective routes and the config files in use |
 | `crew config get <key> [--repo]` | Read one value |
 | `crew config set <key> <value> [--repo]` | Write one value (keys are dot paths; use `pricing["claude-3.5-sonnet"].in` for ids with dots) |
@@ -605,7 +640,7 @@ node <plugin-folder>/scripts/crew.mjs help
 | `crew db backup [dest]` | Back up the database |
 | `crew db vacuum` | Compact the database |
 | `crew db reindex` | Rebuild the index from the log |
-| `crew db reset [--include-notes] [--yes]` | Clear the index. `--include-notes` also clears notes, todos and memories |
+| `crew db reset [--include-notes] [--yes]` | Clear the index. `--include-notes` also clears notes, todos, memories and rules |
 | `crew server start [--port N]` | Start the dashboard server |
 | `crew server stop` | Stop the dashboard server |
 | `crew server restart` | Restart the dashboard server |
@@ -620,7 +655,7 @@ node <plugin-folder>/scripts/crew.mjs help
 | `crew agents disable <id> [--force]` | Disable an agent |
 | `crew agents reset <id>` | Return an edited plugin agent to the plugin version |
 | `crew init [--check] [--yes] [--dry-run] [--with-config] [--only LIST]` | Set up the current git repo (see [crew init](#crew-init)) |
-| `crew update [--check] [--yes] [--dry-run] [--only LIST]` | Update Claude Code, Codex, caveman, CodeGraph and the plugin (see [Update](#update)) |
+| `crew update [--check] [--yes] [--dry-run] [--only LIST]` | Update Claude Code, Codex, caveman, CodeGraph and the plugin, and repair Python (see [Update](#update)) |
 | `crew version`, `crew help` | Print the version, or the help |
 
 Config values are checked with the same rules the hooks use when they load
@@ -646,7 +681,7 @@ crew update            # show versions and the plan, ask [y/N], update
 crew update --check    # installed and latest versions only
 ```
 
-It updates what is installed and nothing else (`crew setup` installs). A tool that already has the
+It updates what is installed and nothing else (`crew setup` installs; Python is the one exception). A tool that already has the
 latest version is left alone; if all of them do, it says `Nothing to update.` and asks nothing. If the
 latest version cannot be read, the tool's own updater decides. In this order:
 
@@ -655,6 +690,9 @@ latest version cannot be read, the tool's own updater decides. In this order:
 - **caveman**: `caveman update`. If a newer CLI exists and pnpm installed it, first
   `pnpm add -g @caveman-ai/cli@<version>`. Installed in another way: the row says `needs action`.
   caveman-blocks is checked afterwards.
+- **Python**: only when caveman-blocks is installed (or with `--only python`). A usable Python 3.10+
+  is `ok` and never upgraded. A missing, old or shadowed one is installed or repaired as in
+  [crew setup](#crew-setup), after its own question (`--yes` answers it); the row then says `fixed`.
 - **CodeGraph**: `codegraph upgrade` for its standalone install, `pnpm add -g
   @colbymchenry/codegraph@<version>` if pnpm installed it. Installed in another way: `needs action`.
   After a new version run `codegraph index` in your repos. On Windows close open chats first if it
@@ -666,7 +704,7 @@ latest version cannot be read, the tool's own updater decides. In this order:
 It installs the **latest** versions, which may be newer than the ones we tested, and there is no
 automatic rollback. For Codex, caveman, CodeGraph and the plugin, crew runs no updater when your
 version is newer than the latest release it can see; Claude Code's updater decides for itself. Options: `--yes` (needed without a terminal), `--dry-run`,
-`--only claude,codex,caveman,codegraph,crew`. `--only crew` updates just the plugin without a
+`--only claude,codex,caveman,python,codegraph,crew`. `--only crew` updates just the plugin without a
 question, and refreshes every copy (Codex, OpenCode, launcher) even at the same version. The exit code is 1 if a row is `failed` or `needs action`, or a tool named in `--only` is
 missing. Restart open chats after an update.
 
@@ -708,6 +746,29 @@ Where custom agents run:
   It records the install targets. Agent changes and `crew update` refresh them.
 - **Codex**: no agents. Codex plugins cannot ship agents.
 
+## Rules
+
+Rules are mandatory instructions you set. The chat loads them first, before everything else.
+
+```bash
+crew rules add "Never commit without asking first." --audience all
+crew rules approve 1
+crew rules list
+```
+
+- Audience: `lead` (default, the main chat), `all` (the lead and the `crew-*` agents, not the built-in agents
+  of the host, such as Explore) or one crew role such as `crew-ui`.
+- Scope: `repo` (default) or `global`. You cannot change it later. A repo rule also loads in the
+  linked git worktrees of that repo. A submodule or a repo inside the repo counts as its own project.
+- `add` only proposes a rule. Approve it with `crew rules approve <id>` in your own terminal, or add and
+  approve rules in the dashboard Project tab. `edit`, `off` and `rm` also need a terminal or the dashboard.
+  Agents have no terminal, so they can only propose. This stops accidents, not a hostile program.
+- A rule has at most 160 characters. At most 10 rules are active in one project (global plus repo).
+  An optional `--why` (200 characters) is for you; it is never sent to the model.
+- Rules are never cut to save space. `AGENTS_CREW_NOTES=off` does not turn them off; `AGENTS_CREW_MODE=off` does.
+- A rule is an instruction to the model, not enforcement. Put team rules in `AGENTS.md`.
+- A log folder inside the current repo or folder, or on a network path, is not used (see the log settings above).
+
 ## Notes, todos and memories
 
 The crew keeps three stores in the stats database (`crew.db`). Each one has its own job:
@@ -730,7 +791,9 @@ is injected there.
 A memory has a rule, a reason (`--why`), a kind, an importance (1 to 5) and at least one trigger.
 Triggers decide when a memory is shown:
 
-- `--always`: shown at session start.
+- `--session`: shown at session start, to the lead only. Use this one by default.
+- `--always`: shown at session start and to every crew subagent. Use it only if an agent that writes or
+  reviews code would break the rule without knowing it.
 - `--topic a,b`: shown when the prompt has these words. Matching compares words, not meaning,
   so list synonyms and both languages (`--topic deploy,deployment,despliegue`).
   `c++`, `c#` and `.net` count as one word each.
@@ -767,7 +830,7 @@ This is a working rule the lead is told to follow. It is not a security barrier:
 
 ### Limits per event
 
-- Session start: every approved `always` memory, up to 12 per repo (global plus that repo) and
+- Session start: every approved `session` and `always` memory, up to 12 per repo (global plus that repo) and
   2400 characters in all. One that does not fit is refused when you add or approve it. Also up to 5 todos and 4 notes.
 - Each prompt: up to 6 matching memories (8 when importance is 5), each shown once per session.
   Notes fill the rest, up to 3 entries in all. A prompt under 12 characters gets memories only.
@@ -818,7 +881,7 @@ refuses a secret. The usefulness of a memory is for the agent to judge. At most 
   next time this version opens it. `crew-notes.mjs add` with an old kind still works: it stores the
   item in its new table and prints a hint. A memory added that way has a placeholder reason
   (`Added with crew-notes`); fix it with `crew-memory.mjs edit <id> --why "<reason>"`.
-- `crew db reset --include-notes` clears notes, todos and memories. Without the flag they stay.
+- `crew db reset --include-notes` clears notes, todos, memories and rules. Without the flag they stay.
 - `AGENTS_CREW_NOTES=off` turns off the injection for all three (session start, each prompt,
   subagents) and the reminders. The CLIs still work.
 
@@ -942,7 +1005,7 @@ Install from GitHub:
 Commands: `/agents-crew:crew <task>`, `/agents-crew:crew-plan <task>`,
 `/agents-crew:crew-roles`, `/agents-crew:crew-log`, `/agents-crew:crew-stats`,
 `/agents-crew:crew-dashboard`, `/agents-crew:crew-config`,
-`/agents-crew:crew-note`, `/agents-crew:crew-todo`, `/agents-crew:crew-memory`,
+`/agents-crew:crew-note`, `/agents-crew:crew-todo`, `/agents-crew:crew-memory`, `/agents-crew:crew-rules`,
 `/agents-crew:crew-design <screen or idea>`, `/agents-crew:crew-setup`, `/agents-crew:crew-init`.
 
 ## Codex

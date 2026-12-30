@@ -1,4 +1,5 @@
-// Puts the crew bin folder on the user's persistent PATH, for scripts/install.mjs. No dependencies.
+// Puts a folder on the user's persistent PATH: the crew bin folder for scripts/install.mjs, and the
+// Python folder (at the front) for `crew setup` and `crew update`. No dependencies.
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -61,13 +62,16 @@ const winEntry = (entry, env) =>
 
 const result = (status, extra = {}) => ({ status, files: [], reason: "", ...extra });
 
-function addWindows(dir, { env, runner, key }) {
+function addWindows(dir, { env, runner, key, front }) {
   if (dir.includes(";") || /%[^%]*%/.test(dir)) return result("failed", { reason: `unsafe folder name ${dir}` });
   const root = lookup(env, "SystemRoot");
   if (!root) return result("failed", { reason: "SystemRoot is not set" });
   const exe = `${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+  // Never from the current folder: it may be a repo that ships programs or DLLs.
+  const cwd = lookup(env, "USERPROFILE") || homedir();
   const powershell = (script, extra) => {
     const res = runner(exe, ["-NoProfile", "-NonInteractive", "-Command", script], {
+      cwd,
       env: { ...env, AGENTS_CREW_PATH_KEY: key, ...extra },
       encoding: "utf8",
       timeout: 30_000,
@@ -84,7 +88,9 @@ function addWindows(dir, { env, runner, key }) {
     return found && { kind: found[1], value: Buffer.from(found[2], "base64").toString("utf8") };
   };
   const wanted = winEntry(dir, env);
-  const has = (value) => value.split(";").some((e) => e && winEntry(e, env) === wanted);
+  const is = (e) => Boolean(e) && winEntry(e, env) === wanted;
+  // With `front` only the first entry counts.
+  const has = (value) => (front ? is(value.split(";").find(Boolean)) : value.split(";").some(is));
   // Best effort: the value is already stored, a new sign-in picks it up in any case.
   const added = () => {
     if (key === "Environment") {
@@ -101,7 +107,9 @@ function addWindows(dir, { env, runner, key }) {
     if (!old) return result("failed", { reason: "could not read the user Path" });
     const { kind, value } = old;
     if (has(value)) return result("already");
-    const next = !value ? dir : `${value}${value.endsWith(";") ? "" : ";"}${dir}`;
+    let next = !value ? dir : `${value}${value.endsWith(";") ? "" : ";"}${dir}`;
+    // Moved, not copied: every other entry stays as it is.
+    if (front && value) next = [dir, ...value.split(";").filter((e) => !is(e))].join(";");
     if (next.length > 32_000) return result("failed", { reason: "the user Path is too long" });
     let said;
     try {
@@ -191,6 +199,7 @@ function addPosix(dir, options) {
 
 // Adds dir to the user's persistent PATH. Returns { status: added | already | skipped | failed, files, reason }.
 // A failed result can still list changed `files`, when another profile file failed (see `failed`).
+// `front` (Windows only) puts dir first, moving it there when it is listed later.
 // Never throws. `key` is the registry key under HKCU; only tests change it.
 export function addToUserPath(dir, {
   platform = process.platform,
@@ -198,10 +207,12 @@ export function addToUserPath(dir, {
   home = env.HOME || homedir(),
   runner = spawnSync,
   key = "Environment",
+  front = false,
 } = {}) {
   try {
     if (!dir) return result("skipped", { reason: "no folder given" });
-    if (platform === "win32") return addWindows(dir, { env, runner, key });
+    if (platform === "win32") return addWindows(dir, { env, runner, key, front });
+    if (front) return result("skipped", { reason: "only the Windows user Path can be reordered" });
     return addPosix(dir, { platform, env, home });
   } catch (error) {
     return result("failed", { reason: String(error?.message || error) });

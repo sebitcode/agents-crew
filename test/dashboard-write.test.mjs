@@ -435,7 +435,7 @@ describe("lifecycle stop/start (child process)", { skip }, async () => {
   }
 
   test("manual server writes server-manual.json with a token; stopServer stops it", { timeout: 60000 }, async () => {
-    const port = randomPort();
+    const port = await randomPort();
     const env = crewEnv(logDir, { CLAUDE_CONFIG_DIR: claudeDir });
     const child = spawn(process.execPath, [join(REPO, "scripts", "dashboard", "server.mjs"), "--port", String(port)], {
       env,
@@ -494,7 +494,7 @@ describe("lifecycle stop/start (child process)", { skip }, async () => {
   });
 
   test("startServer starts a manual server; stopServer stops it", { timeout: 60000 }, async () => {
-    const port = randomPort();
+    const port = await randomPort();
     const started = await lc.startServer({ port });
     if (started.pid) pids.add(started.pid);
     assert.equal(started.state, "running", JSON.stringify(started));
@@ -508,5 +508,163 @@ describe("lifecycle stop/start (child process)", { skip }, async () => {
     const res = await lc.stopServer({ timeoutMs: 8000 });
     assert.deepEqual(res, { stopped: true, pid: started.pid });
     assert.equal(await lc.probeHealth(port), null);
+  });
+});
+
+describe("dashboard rules API", { skip }, async () => {
+  const { createDashboardServer } = await import(repoUrl("scripts/dashboard/server.mjs"));
+  const { openDb } = await import(repoUrl("scripts/lib/crew-db.mjs"));
+  const rules = await import(repoUrl("scripts/lib/rules.mjs"));
+  const todos = await import(repoUrl("scripts/lib/todos.mjs"));
+  const mem = await import(repoUrl("scripts/lib/memories.mjs"));
+  const file = join(root, "rules.db");
+  const db = await openDb(file);
+  const server = createDashboardServer({ db });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  after(async () => {
+    await new Promise((res) => {
+      server.close(res);
+      server.closeAllConnections();
+    });
+    db.close();
+  });
+
+  const repo = join(root, "rules-repo");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  todos.addTodo(db, { repo, text: "so that the repo is listed" });
+  // Content-Length as a browser sends it: node adds none to a DELETE, and the body would be lost.
+  const call = (path, { method = "POST", body, headers = {}, auth = true } = {}) => {
+    const data = body === undefined ? undefined : JSON.stringify(body);
+    return raw(port, path, {
+      method,
+      body: data,
+      headers: {
+        ...(data !== undefined ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) } : {}),
+        ...(auth ? { "X-Crew-Token": server.token } : {}),
+        ...headers,
+      },
+    });
+  };
+  const post = (body, o) => call("/api/rules", { body, ...o });
+  const put = (id, body, o) => call(`/api/rules/${id}`, { method: "PUT", body, ...o });
+  const del = (id, body, o) => call(`/api/rules/${id}`, { method: "DELETE", body, ...o });
+  const listed = async (q = "") => (await raw(port, "/api/project" + q)).json;
+  const good = { text: "Never commit without asking.", audience: "all", scope: "global" };
+  const count = () => db.prepare("SELECT COUNT(*) AS n FROM rule").get().n;
+
+  test("POST, approve, off, on, edit and delete", async () => {
+    const add = await post({ ...good, scope: "repo", repo, why: "it happened" });
+    assert.equal(add.status, 201, add.text);
+    assert.deepEqual(Object.keys(add.json), ["id", "scope", "repo", "text", "why", "audience", "audience_state", "status", "created", "updated", "rev"]);
+    assert.equal(add.json.status, "active");
+    assert.equal(add.json.audience_state, "ok");
+
+    const pending = rules.addRule(db, { repo, text: "Waits for approval." });
+    const all = await listed();
+    assert.deepEqual(all.rules.map((r) => [r.id, r.status]), [[add.json.id, "active"], [pending.id, "pending"]]);
+    assert.ok(all.repos.includes(add.json.repo));
+    const approved = await put(pending.id, { rev: pending.rev, status: "active" });
+    assert.equal(approved.status, 200, approved.text);
+    assert.equal(approved.json.status, "active");
+
+    const off = await put(pending.id, { rev: approved.json.rev, status: "off" });
+    assert.equal(off.json.status, "off", off.text);
+    assert.deepEqual((await listed(`?repo=${encodeURIComponent(repo)}`)).rules.map((r) => r.status), ["active", "off"]);
+    const on = await put(pending.id, { rev: off.json.rev, status: "active" });
+    assert.equal(on.json.status, "active", on.text);
+    const edited = await put(pending.id, { rev: on.json.rev, text: "Ask before a push.", why: "", audience: "crew-builder" });
+    assert.equal(edited.status, 200, edited.text);
+    assert.deepEqual([edited.json.text, edited.json.why, edited.json.audience], ["Ask before a push.", null, "crew-builder"]);
+
+    const gone = await del(pending.id, { rev: edited.json.rev });
+    assert.equal(gone.status, 200, gone.text);
+    assert.deepEqual(gone.json, { id: pending.id, deleted: true });
+    assert.equal(rules.getRule(db, pending.id), null);
+    assert.equal((await del(add.json.id, { rev: add.json.rev })).status, 200);
+  });
+
+  test("refusals: 403, 400, 404, 405 write nothing", async () => {
+    const rule = rules.addRule(db, { repo, text: "Stays as it is." });
+    const before = count();
+    for (const o of [{ auth: false }, { headers: { "X-Crew-Token": "x".repeat(server.token.length) } }, { headers: { Origin: "http://evil.example" } }, { headers: { Host: "evil.example" } }]) {
+      assert.equal((await post(good, o)).status, 403, JSON.stringify(o));
+      assert.equal((await put(rule.id, { rev: rule.rev, status: "active" }, o)).status, 403, JSON.stringify(o));
+      assert.equal((await del(rule.id, { rev: rule.rev }, o)).status, 403, JSON.stringify(o));
+    }
+    const bad = [
+      { ...good, text: "" },
+      { ...good, text: "x".repeat(161) },
+      { ...good, text: 5 },
+      { ...good, why: "x".repeat(201) },
+      { ...good, audience: "crew-nobody" },
+      { ...good, scope: "team" },
+      { ...good, status: "pending" },
+      { text: "No audience.", scope: "global" },
+      { ...good, scope: "repo" },
+      { ...good, scope: "repo", repo: join(root, "not-listed") },
+      { ...good, scope: "repo", repo: "relative/path" },
+      { ...good, text: "token ghp_" + "A1b2".repeat(10) },
+    ];
+    for (const body of bad) {
+      const r = await post(body);
+      assert.equal(r.status, 400, `${JSON.stringify(body)}: ${r.text}`);
+      assert.equal(r.json.code, "BAD_INPUT");
+    }
+    for (const body of [{}, { status: "off" }, { rev: rule.rev }, { rev: rule.rev, status: "pending" }, { rev: rule.rev, scope: "global" }, { rev: 1, status: "off" }]) {
+      assert.equal((await put(rule.id, body)).status, 400, JSON.stringify(body));
+    }
+    assert.equal((await del(rule.id, {})).status, 400);
+    assert.equal((await del(rule.id, { rev: rule.rev, text: "x" })).status, 400);
+    assert.equal((await put("abc", { rev: rule.rev, status: "off" })).json.code, "BAD_ID");
+    for (const r of [await put(9999, { rev: rule.rev, status: "off" }), await del(9999, { rev: rule.rev })]) {
+      assert.equal(r.status, 404, r.text);
+      assert.equal(r.json.code, "NOT_FOUND");
+    }
+    const get = await raw(port, "/api/rules");
+    assert.deepEqual([get.status, get.headers.allow], [405, "POST"]);
+    assert.equal((await call("/api/rules", { method: "PUT", body: {} })).status, 405);
+    assert.equal(count(), before);
+    assert.equal(rules.getRule(db, rule.id).rev, rule.rev);
+  });
+
+  test("409: stale rev, duplicate and cap; 503 when locked", async () => {
+    db.exec("DELETE FROM rule");
+    const first = (await post(good)).json;
+    const off = await put(first.id, { rev: first.rev, status: "off" });
+    for (const r of [await put(first.id, { rev: first.rev, status: "active" }), await del(first.id, { rev: first.rev })]) {
+      assert.equal(r.status, 409, r.text);
+      assert.equal(r.json.code, "CONFLICT");
+    }
+    const dup = await post(good);
+    assert.equal(dup.status, 409);
+    assert.equal(dup.json.code, "DUPLICATE");
+    for (let i = 0; i < rules.RULE_CAP; i++) assert.equal((await post({ ...good, text: `Rule number ${i}.` })).status, 201);
+    const over = await post({ ...good, text: "One too many." });
+    assert.equal(over.status, 409);
+    assert.equal(over.json.code, "LIMIT");
+    assert.match(over.json.error, /max 10/);
+    assert.equal((await put(first.id, { rev: off.json.rev, status: "active" })).status, 409);
+
+    const other = await openDb(file);
+    try {
+      other.exec("BEGIN IMMEDIATE");
+      const busy = await del(first.id, { rev: off.json.rev });
+      other.exec("ROLLBACK");
+      assert.equal(busy.status, 503, busy.text);
+      assert.equal(busy.json.code, "BUSY");
+    } finally {
+      other.close();
+    }
+  });
+
+  test("a session memory is listed, approved, retired and restored", async () => {
+    const id = mem.addMemory(db, { repo, kind: "preference", rule: "Ask before a big refactor", why: "w", triggers: [{ type: "session" }], source: "lead" }).id;
+    const found = (await listed()).pending.find((m) => m.id === id);
+    assert.deepEqual(found.triggers, [{ type: "session" }]);
+    for (const [action, body] of [["approve", { rev: found.rev }], ["retire", {}], ["restore", {}]]) {
+      const r = await call(`/api/memories/${id}/${action}`, { body });
+      assert.equal(r.status, 200, `${action}: ${r.text}`);
+    }
   });
 });

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// crew: one command for logs, stats, notes, todos, memories, backups, dashboard, database, config, agents, setup and updates.
+// crew: one command for logs, stats, notes, todos, memories, rules, backups, dashboard, database, config, agents, setup and updates.
 // Subcommands load lazily so `crew log` stays fast.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -13,6 +13,7 @@ const USAGE = `Usage: crew <command> [args]
   notes      read and write crew notes
   todo       pending work (add, done, list)
   memory     rules and preferences that prevent mistakes
+  rules      mandatory instructions you set, loaded first
   backup     back up and restore transcripts
   dashboard  print the dashboard URL or why it is off
   server     start | stop | restart | status | open the dashboard server
@@ -20,7 +21,7 @@ const USAGE = `Usage: crew <command> [args]
   config     get | set | edit the crew configuration
   agents     list | add | edit | rm crew agents
   update     update Claude Code, Codex, caveman, CodeGraph and the plugin
-  setup      install and check caveman, caveman-blocks and CodeGraph
+  setup      install and check caveman, caveman-blocks (with Python) and CodeGraph
   init       set up this git repo (CodeGraph index, caveman-blocks, config)
   version    print the version
   help       show this help
@@ -33,6 +34,7 @@ const SCRIPTS = {
   notes: "crew-notes.mjs",
   todo: "crew-todo.mjs",
   memory: "crew-memory.mjs",
+  rules: "crew-rules.mjs",
   backup: "crew-backup.mjs",
   dashboard: join("dashboard", "status.mjs"),
 };

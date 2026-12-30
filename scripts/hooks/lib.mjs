@@ -4,7 +4,7 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, parse as parsePath } from "node:path";
-import { codegraphDir, guardedRoot, inside } from "../lib/safety.mjs";
+import { accountHome, codegraphDir, foreignDir, guardedRoot, inside } from "../lib/safety.mjs";
 import { fileURLToPath } from "node:url";
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -23,7 +23,9 @@ export async function readStdin() {
     process.stdin.setEncoding("utf8");
     for await (const chunk of process.stdin) raw += chunk;
     const input = raw.trim() ? JSON.parse(raw) : {};
-    return isObj(input) ? input : {}; // `null`, a list or a number is not a hook input
+    if (!isObj(input)) return {}; // `null`, a list or a number is not a hook input
+    if (typeof input.cwd === "string") hookCwd = input.cwd;
+    return input;
   } catch {
     return {};
   }
@@ -380,8 +382,52 @@ export function routeInfo(cwd, overrides) {
   return { routes, routeSource, variants, tierModel, modelSource, config };
 }
 
+// The folders of the chat this process serves: a log folder inside one of them is not the user's.
+let hookCwd = null; // set by readStdin
+let useProcessCwd = true;
+// For the dashboard server, which is started inside the log folder and serves every chat.
+export const noChatFolder = () => {
+  useProcessCwd = false;
+};
+
+function chatDirs(cwd) {
+  let own = null;
+  try {
+    if (useProcessCwd) own = process.cwd();
+  } catch {
+    // The folder is gone.
+  }
+  return [...new Set([cwd, hookCwd, own, process.env.CLAUDE_PROJECT_DIR].filter((d) => typeof d === "string" && d))];
+}
+
+export const wantedLogDir = () => process.env.AGENTS_CREW_LOG_DIR || join(homedir(), ".agents-crew");
+
+export const LOG_DIR_NOTE = "agents-crew: AGENTS_CREW_LOG_DIR (or HOME) is inside this repo or the current folder, not a plain absolute path, or on a network or device path: ignored, using ~/.agents-crew.";
+const verdicts = new Map();
+
+// { dir, refused } for a chat in `cwd` and the folders of this process (lib/safety.mjs foreignDir). A
+// refused folder gives way to the account's default one. Reads only.
+export function logDirFor(cwd) {
+  const wanted = wantedLogDir();
+  const dirs = chatDirs(cwd);
+  const key = [wanted, ...dirs].join("\0");
+  let refused = verdicts.get(key);
+  if (refused === undefined) verdicts.set(key, (refused = foreignDir(wanted, dirs, accountHome())));
+  return { dir: refused ? join(accountHome(), ".agents-crew") : wanted, refused };
+}
+
+let refusedHere = false;
+export const logDirRefused = () => refusedHere;
+
+// Every log, database, agent and backup path starts here.
 export function logDir() {
-  return process.env.AGENTS_CREW_LOG_DIR || join(homedir(), ".agents-crew");
+  const { dir, refused } = logDirFor();
+  if (refused) {
+    process.env.AGENTS_CREW_LOG_DIR = dir; // this process and its children stay on it
+    if (!refusedHere) process.stderr.write(LOG_DIR_NOTE + "\n");
+    refusedHere = true;
+  }
+  return dir;
 }
 
 export function logPath() {
@@ -628,7 +674,7 @@ export function toolkitLines(t, audience) {
 
 // Short status block shown to the user at session start. Plain ASCII marks.
 // backups: { state: "on"|"off", count, bytes } or undefined (not reported).
-export function statusSummary({ version, roles, mode, t, ui, config, notes, backups }) {
+export function statusSummary({ version, roles, mode, t, ui, config, notes, rulesPending = 0, backups }) {
   const mark = (on) => (on ? "[on]" : "[off]");
   const logOn = loggingOn();
   const guardOn = String(process.env.AGENTS_CREW_BG_GUARD ?? "crew").toLowerCase() !== "off";
@@ -675,6 +721,7 @@ export function statusSummary({ version, roles, mode, t, ui, config, notes, back
   if (mode === "off") enable.push("unset AGENTS_CREW_MODE (crew protocol)");
   if (backups?.state === "off") enable.push("unset AGENTS_CREW_BACKUP / backup.enabled (session backups)");
   if (repo.length) lines.push(`Repo:    ${repo.join("  ")}`);
+  if (rulesPending > 0) lines.push(`Approve: ${rulesPending} ${rulesPending === 1 ? "rule" : "rules"} to approve (dashboard Project tab, or \`crew rules list\`)`);
   const waiting = notes?.memories?.pending ?? 0;
   if (waiting > 0) lines.push(`Approve: ${waiting} ${waiting === 1 ? "memory" : "memories"} to approve (dashboard Project tab, or \`crew memory list --pending\`)`);
   // Shown whenever an override file is in use: a cloned repo's .agents-crew.json can raise cost.

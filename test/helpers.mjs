@@ -1,11 +1,14 @@
 // Shared test helpers. No dependencies.
+import "./account-home.mjs"; // first: a temp home folder for this run and its children
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
+
 export const HOOKS = join(REPO, "scripts", "hooks");
 export const repoUrl = (rel) => pathToFileURL(join(REPO, rel)).href;
 
@@ -88,5 +91,11 @@ export const isAlive = (pid) => {
   }
 };
 
-// A random port in the high range, unlikely to clash.
-export const randomPort = () => 20000 + Math.floor(Math.random() * 30000);
+// A port the OS hands out: a random number can fall in a range Windows reserves (EACCES).
+export const randomPort = () =>
+  new Promise((resolve) => {
+    const s = createServer().listen(0, "127.0.0.1", () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });

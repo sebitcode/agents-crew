@@ -1,24 +1,27 @@
 // Local dashboard over the Agents Crew SQLite index. No dependencies.
 // Binds to 127.0.0.1 only. Usage: node scripts/dashboard/server.mjs [--port 4319] [--auto]
 // --auto: started by the hooks; writes server.json and exits when no chat lease is live.
-// Manual mode writes server-manual.json instead. Both files hold {pid, port, startedAt, auto, token}.
-// Reads are GET. Writes (agents, todos and memories APIs, shutdown) need the per-server token in X-Crew-Token;
+// Manual mode writes server-manual.json instead. Both files hold {pid, port, startedAt, auto, token, version}.
+// An --auto server first replaces an older auto server on its port, once its own db opens.
+// Reads are GET. Writes (agents, todos, memories and rules APIs, shutdown) need the per-server token in X-Crew-Token;
 // the token is never put in the page: `crew server open` passes it in the URL fragment (#t=<token>).
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, get as httpGet } from "node:http";
 import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as crewDb from "../lib/crew-db.mjs";
-import { loadConfig, roleOf } from "../hooks/lib.mjs";
+import { loadConfig, noChatFolder, roleOf, wantedLogDir } from "../hooks/lib.mjs";
+import { realPath } from "../lib/safety.mjs";
 import { CATEGORIES, FIND_QUERY_MAX, ID_RE, IMAGE_REF_RE, MAX_RAW_VIEW_BYTES, entryCategory, extractImage, findEntries, findIndex, foldText, injectedContext, listBackups, normalizeEntries, outlineEntries, readBackup, readIndex } from "../lib/backup.mjs";
 import { AgentError, addAgent, editAgent, getAgent, listAgents, removeAgent, resetAgent, setDisabled } from "../lib/agents.mjs";
 import { TODO_KEEP_DAYS, TODO_STATUSES, getTodo, isOverdue, listTodos, updateTodo } from "../lib/todos.mjs";
 import { approveMemory, getMemory, listMemories, memoryRev, restoreMemory, retireMemory } from "../lib/memories.mjs";
-import { canonRepo } from "../lib/notes.mjs";
+import { canonRepo, repoRoot, SCOPES } from "../lib/notes.mjs";
+import { addRule, listRules, removeRule, updateRule } from "../lib/rules.mjs";
 import { MOMENTS, NETWORK_PATH_ERROR, PREVIEW_PROMPT_MAX, isNetworkPath, previewContext } from "../lib/preview.mjs";
-import { dashboardDir, liveLeaseCount, manualServerInfoPath, portBusyPath, serverInfoPath } from "./lifecycle.mjs";
+import { VERSION, dashboardDir, liveLeaseCount, manualServerInfoPath, portBusyPath, replaceOutdated, serverInfoPath } from "./lifecycle.mjs";
 
 const { byModel, byRole, chains, daily, dispatches, ingest, listTables, openDb, repos, sessions, summary, tableCsv, tablePage } = crewDb;
 
@@ -68,7 +71,7 @@ function summaryWithBudget(db, opts) {
   return out;
 }
 
-// Project tab: todos and memories. Only these fields leave the server.
+// Project tab: todos, memories and rules. Only these fields leave the server.
 const DONE_TODOS_MAX = 50;
 const pick = (row, keys) => Object.fromEntries(keys.map((k) => [k, row[k]]));
 const todoOut = (r) => ({
@@ -81,14 +84,16 @@ const memoryOut = (r) => ({
   ...pick(r, ["id", "scope", "repo", "kind", "rule", "why", "triggers", "importance", "keywords", "category", "created", "updated", "last_used", "hits"]),
   rev: memoryRev(r),
 });
+const ruleOut = (r) => pick(r, ["id", "scope", "repo", "text", "why", "audience", "audience_state", "status", "created", "updated", "rev"]);
 const hasTable = (db, name) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
 
 // `memories` are the approved ones, `pending` those waiting for approval (newest first).
+// `rules` are all of them: pending, active and off.
 // Without repo: every repo plus global. With repo: that repo plus global. `repos` is never filtered.
-// Repos that have todos or memories.
+// Repos that have todos, memories or rules.
 function storeRepos(db) {
   const repos = new Set();
-  for (const table of ["todo", "memory"]) {
+  for (const table of ["todo", "memory", "rule"]) {
     if (!hasTable(db, table)) continue;
     for (const r of db.prepare(`SELECT DISTINCT repo FROM ${table} WHERE repo IS NOT NULL AND repo<>''`).all()) repos.add(r.repo);
   }
@@ -115,7 +120,8 @@ function project(db, { repo }) {
       .sort((a, b) => String(b.created ?? "").localeCompare(String(a.created ?? "")) || b.id - a.id)
       .map(memoryOut);
   }
-  return { repos: [...repos].sort(), todos, memories, pending };
+  const rules = hasTable(db, "rule") ? listRules(db, where).map(ruleOut) : [];
+  return { repos: [...repos].sort(), todos, memories, pending, rules };
 }
 
 // /api/todos/<id> and /api/memories/<id>/(retire|restore|approve) -> { kind, id, allow, fields } or null.
@@ -128,6 +134,13 @@ function projectPath(pathname) {
 }
 
 const coded = (res, status, code, message, extra) => sendJson(res, status, { error: message, code }, extra);
+
+// What is left of a failed write: a locked database, or an error of ours.
+function writeError(res, e, what) {
+  if (/database is locked|busy/i.test(String(e?.message))) return coded(res, 503, "BUSY", "crew db busy, retry", { "Retry-After": "1" });
+  console.error(`${what} write failed: ` + (e?.message ?? String(e)));
+  return fail(res, 500, "write failed");
+}
 
 function writeProject(db, res, pp, body) {
   if (!/^[1-9]\d{0,14}$/.test(pp.id)) return coded(res, 400, "BAD_ID", "id must be a positive integer");
@@ -155,9 +168,61 @@ function writeProject(db, res, pp, body) {
     if (e?.code === "NOT_FOUND") return missing();
     // Every other RangeError left here is a clash with what is stored (ids and status are checked above).
     if (e instanceof RangeError) return coded(res, 409, "CONFLICT", e.message);
-    if (/database is locked|busy/i.test(String(e?.message))) return coded(res, 503, "BUSY", "crew db busy, retry", { "Retry-After": "1" });
-    console.error("project write failed: " + (e?.message ?? String(e)));
-    return fail(res, 500, "write failed");
+    return writeError(res, e, "project");
+  } finally {
+    try {
+      db.exec("PRAGMA busy_timeout=5000"); // the value openDb sets
+    } catch {}
+  }
+}
+
+// POST /api/rules and PUT, DELETE /api/rules/<id> -> { id, allow, fields } or null.
+function rulePath(pathname) {
+  if (pathname === "/api/rules") return { id: null, allow: "POST", fields: ["text", "why", "audience", "scope", "repo"] };
+  const rule = /^\/api\/rules\/([^/]*)$/.exec(pathname);
+  return rule ? { id: rule[1], allow: "PUT, DELETE", fields: ["rev", "text", "why", "audience", "status"] } : null;
+}
+
+// A rule written here is the user's own: POST stores it active. `why` may be null or "" (none).
+function writeRule(db, res, rp, method, body) {
+  const bad = (message) => coded(res, 400, "BAD_INPUT", message);
+  if (rp.id !== null && !/^[1-9]\d{0,14}$/.test(rp.id)) return coded(res, 400, "BAD_ID", "id must be a positive integer");
+  const fields = method === "DELETE" ? ["rev"] : rp.fields;
+  if (Object.keys(body).some((k) => !fields.includes(k))) return bad(`only ${fields.join(", ")} can be written`);
+  const text = Object.entries(body).find(([k, v]) => typeof v !== "string" && !((k === "why" || k === "repo") && v === null));
+  if (text) return bad(`${text[0]} must be a string`);
+  if (rp.id === null) {
+    if (body.text === undefined || body.audience === undefined) return bad("text and audience are required");
+    if (!SCOPES.includes(body.scope)) return bad(`scope must be one of: ${SCOPES.join(", ")}`);
+  } else {
+    if (body.rev === undefined) return bad("rev is required: the string from GET /api/project");
+    if (method === "PUT" && Object.keys(body).length < 2) return bad("nothing to change");
+  }
+  const id = Number(rp.id);
+  try {
+    db.exec("PRAGMA busy_timeout=400"); // see writeProject
+    if (rp.id === null) {
+      let repo;
+      if (body.scope === "repo") {
+        const listed = listedRepo(db, body.repo ?? "");
+        if (!listed) return bad("repo must be one of the repos the dashboard lists");
+        repo = repoRoot(listed); // the root is what a chat loads rules for
+      }
+      const { text, why, audience, scope } = body;
+      return sendJson(res, 201, ruleOut(addRule(db, { text, why, audience, scope, repo, status: "active" })));
+    }
+    if (!hasTable(db, "rule")) return coded(res, 404, "NOT_FOUND", `rule R${id} not found`);
+    if (method === "DELETE") {
+      removeRule(db, id, body.rev);
+      return sendJson(res, 200, { id, deleted: true });
+    }
+    const { rev, ...change } = body;
+    return sendJson(res, 200, ruleOut(updateRule(db, id, rev, change)));
+  } catch (e) {
+    if (e?.code === "NOT_FOUND") return coded(res, 404, "NOT_FOUND", e.message);
+    if (["CONFLICT", "LIMIT", "DUPLICATE"].includes(e?.code)) return coded(res, 409, e.code, e.message);
+    if (e instanceof RangeError) return bad(e.message);
+    return writeError(res, e, "rule");
   } finally {
     try {
       db.exec("PRAGMA busy_timeout=5000"); // the value openDb sets
@@ -543,6 +608,14 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
       if (!currentDb) return fail(res, 503, "starting", { "Retry-After": "1" });
       return writeProject(currentDb, res, pp, input);
     }
+    const rp = rulePath(url.pathname);
+    if (rp) {
+      if (!rp.allow.split(", ").includes(method)) return fail(res, 405, "method not allowed", { Allow: rp.allow });
+      const input = await readJsonBody(req, res);
+      if (input === null) return;
+      if (!currentDb) return fail(res, 503, "starting", { "Retry-After": "1" });
+      return writeRule(currentDb, res, rp, method, input);
+    }
     const ap = agentPath(url.pathname);
     if (!ap) return fail(res, 404, "not found");
     if (ap.error) return fail(res, 400, ap.error);
@@ -609,6 +682,8 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
 
     const pp = projectPath(url.pathname);
     if (pp) return fail(res, 405, "method not allowed", { Allow: pp.allow });
+    const rp = rulePath(url.pathname);
+    if (rp) return fail(res, 405, "method not allowed", { Allow: rp.allow });
 
     const asset = Object.hasOwn(STATIC, url.pathname) ? STATIC[url.pathname] : null;
     if (asset) {
@@ -685,7 +760,7 @@ function writeServerInfo(path, port, { auto, token }) {
   try {
     mkdirSync(dashboardDir(), { recursive: true });
     const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ pid: process.pid, port, startedAt: new Date().toISOString(), auto, token }), { mode: 0o600 });
+    writeFileSync(tmp, JSON.stringify({ pid: process.pid, port, startedAt: new Date().toISOString(), auto, token, version: VERSION }), { mode: 0o600 });
     try {
       chmodSync(tmp, 0o600); // the umask may have widened mode on create
     } catch {}
@@ -732,6 +807,8 @@ function removeServerInfo(path = serverInfoPath()) {
 }
 
 async function main() {
+  // lifecycle.mjs starts the server inside the log folder: that is not a chat's folder.
+  if (relative(realPath(join(wantedLogDir(), "dashboard")), realPath(process.cwd())) === "") noChatFolder();
   const argv = process.argv.slice(2);
   const auto = argv.includes("--auto");
   const port = parsePort(argv);
@@ -744,7 +821,8 @@ async function main() {
       process.exit(1);
     }
   };
-  // Manual mode opens the db first. Auto mode opens it after a successful listen.
+  // Manual mode opens the db first. Auto mode opens it after a successful listen, or before it
+  // replaces an older server.
   if (!auto) await openOrExit();
   let shutdown = () => {};
   const server = createDashboardServer({ db, onShutdown: () => shutdown() });
@@ -785,6 +863,17 @@ async function main() {
     });
     server.closeAllConnections?.();
   };
+  if (auto) {
+    try {
+      await replaceOutdated(port, async () => {
+        db = await openDb();
+        server.setDb(db);
+      });
+    } catch (e) {
+      console.error(e?.message ?? String(e));
+      process.exit(1);
+    }
+  }
   server.listen(port, "127.0.0.1", () => {
     // Manual mode keeps its own file: hooks read server.json as "an auto server is running".
     const infoPath = auto ? serverInfoPath() : manualServerInfoPath();
@@ -800,7 +889,7 @@ async function main() {
       if (auto && liveLeaseCount({ prune: true }) === 0) shutdown();
     }, WATCHDOG_MS);
     if (auto) {
-      openOrExit().then(() => server.setDb(db));
+      if (!db) openOrExit().then(() => server.setDb(db));
       try {
         unlinkSync(portBusyPath());
       } catch {}

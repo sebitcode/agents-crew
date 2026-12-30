@@ -77,7 +77,7 @@ test("dashboard server", async (t) => {
       assert.equal(r.headers.get("x-content-type-options"), "nosniff");
       return r.json();
     };
-    assert.deepEqual(await get(), { repos: [], todos: [], memories: [], pending: [] });
+    assert.deepEqual(await get(), { repos: [], todos: [], memories: [], pending: [], rules: [] });
 
     const a = join(dir, "repo-a");
     const b = join(dir, "repo-b");
@@ -135,7 +135,7 @@ test("dashboard server", async (t) => {
     await new Promise((r) => s.listen(0, "127.0.0.1", r));
     const url = `http://127.0.0.1:${s.address().port}/api/project`;
     try {
-      assert.deepEqual(await (await fetch(url)).json(), { repos: [], todos: [], memories: [], pending: [] });
+      assert.deepEqual(await (await fetch(url)).json(), { repos: [], todos: [], memories: [], pending: [], rules: [] });
       s.setDb(null);
       const r = await fetch(url);
       assert.equal(r.status, 503);
@@ -145,6 +145,120 @@ test("dashboard server", async (t) => {
       s.closeAllConnections();
       bare.close();
     }
+  });
+
+  await t.test("Rules: what the Project and Context tabs read", async () => {
+    const rules = await import(repoUrl("scripts/lib/rules.mjs"));
+    const repo = join(dir, "repo-rules");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    const active = rules.addRule(db, { repo, text: "<img src=x onerror=alert(1)>", audience: "all", status: "active" });
+    const waiting = rules.addRule(db, { repo, text: "waiting rule" });
+    try {
+      const j = await (await fetch(base + "/api/project?repo=" + encodeURIComponent(repo))).json();
+      assert.deepEqual(j.rules.map((r) => [r.id, r.status, r.audience, r.audience_state]), [[active.id, "active", "all", "ok"], [waiting.id, "pending", "lead", "ok"]]);
+      for (const k of ["scope", "repo", "text", "why", "rev"]) assert.ok(k in j.rules[0], k);
+      assert.equal(j.rules[0].text, "<img src=x onerror=alert(1)>", "sent as typed: the page writes it as text");
+      const c = await (await fetch(base + "/api/context?moment=session&repo=" + encodeURIComponent(j.rules[0].repo))).json(); // as stored
+      assert.equal(c.blocks[0].id, "rules");
+      assert.deepEqual(c.blocks[0].items.map((x) => [x.kind, x.id, x.trigger]), [["rule", active.id, "all"]]);
+    } finally {
+      for (const r of [active, waiting]) rules.removeRule(db, r.id, r.rev);
+    }
+  });
+
+  await t.test("Project tab markup: Rules come first, the old rules are Memories, form fields are labelled", async () => {
+    const html = await (await fetch(base + "/")).text();
+    const view = html.slice(html.indexOf('id="view-project"'), html.indexOf('id="view-context"'));
+    assert.ok(view.indexOf('id="p-h-userrules"') > 0 && view.indexOf('id="p-h-userrules"') < view.indexOf('id="p-h-todos"'));
+    assert.match(view, /id="p-seg-rules"[^>]*>Memories</);
+    assert.match(view, /id="p-h-rules"[^>]*>Memories agents follow</);
+    assert.match(view, /instruction to agents, not enforcement/);
+    for (const id of ["r-text", "r-why", "r-aud", "r-scope"]) assert.ok(view.includes(`for="${id}"`), id);
+    assert.match(view, /id="r-text"[^>]*maxlength="160"/);
+    assert.match(view, /id="r-why"[^>]*maxlength="200"/);
+  });
+
+  await t.test("app.js names memory triggers by who receives them, and never parses text as HTML", async () => {
+    const js = await (await fetch(base + "/app.js")).text();
+    const fn = (name) => new RegExp(`\n  function ${name}\\([\\s\\S]*?(?=\\n  (?://|function |var ))`).exec(js)[0];
+    const [trigger, list, audience] = new Function(fn("pjTrigger") + fn("pjTriggerList") + fn("pjAudience") + "return [pjTrigger, pjTriggerList, pjAudience];")();
+    assert.deepEqual(["session", "always"].map((type) => trigger({ type })), ["Orchestrator", "Orchestrator + agents"]);
+    assert.deepEqual([["role", "crew-ui"], ["topic", "price"], ["path", "src/*.js"]].map(([type, value]) => trigger({ type, value })), ["Agent: crew-ui", "On topic: price", "On file: src/*.js"]);
+    assert.equal(list("always, role:crew-ui"), "Orchestrator + agents, Agent: crew-ui");
+    assert.deepEqual(["lead", "all", "crew-ui"].map(audience), ["Orchestrator", "Orchestrator + agents", "Agent: crew-ui"]);
+    assert.match(js, /\["session", "Orchestrator", PJ_WHEN\.session\]/, "session memories have their own group");
+    assert.ok(!/(inner|outer)HTML\s*=(?!=)|insertAdjacentHTML|document\.write/.test(js));
+  });
+
+  await t.test("Rules in app.js: conflict and cap wording, badge, next focus, and an unsaved edit is kept", async () => {
+    const js = (await (await fetch(base + "/app.js")).text()).replace(/\r\n/g, "\n");
+    const take = (name) => new RegExp(`\n  function ${name}\\(.*(?:\\}(?=\n)|[\\s\\S]*?\n  \\}(?=\n))`).exec(js)[0];
+    const load = (names, scope = {}) => new Function(...Object.keys(scope), names.map(take).join("") + `\nreturn { ${names.join(", ")} };`)(...Object.values(scope));
+    const full = "10 of 10 active. Turn one off or delete one first.";
+    const app = load(["pjAudience", "rlSavedText", "rlNext", "rlWarning", "rlBadge", "pjWriteError"], { RL_FULL: full, RL_STATUS: { active: ["Active", "done"], off: ["Off", "off"] } });
+
+    // A conflict never reads as a success, and it is announced.
+    assert.match(app.rlSavedText({ text: "new text", audience: "all" }), /^Not saved\. Current saved version: new text \(Orchestrator \+ agents\)\./);
+    assert.match(take("rlSave"), /rlSavedText\(now\);[\s\S]*pjSay\(e\.saved\.textContent, true\)/);
+
+    // After delete or turn off: the next rule, else the previous.
+    assert.deepEqual(["o-R1", "o-R2", "o-R3"].map((k) => app.rlNext(["o-R1", "o-R2", "o-R3"], k)), ["o-R2", "o-R3", "o-R2"]);
+    assert.equal(app.rlNext(["o-R1"], "o-R1"), null);
+    for (const name of ["rlDelete", "rlSetStatus"]) assert.match(take(name), /rlNeighbor\(/, name);
+
+    // An active rule that loads for nobody is not plain "Active".
+    assert.deepEqual(app.rlBadge({ status: "active", audience: "crew-x", audience_state: "disabled" }), ["Active, not loading", "running"]);
+    assert.deepEqual(app.rlBadge({ status: "active", audience: "all", audience_state: "ok" }), ["Active", "done"]);
+    assert.match(app.rlWarning({ audience: "crew-x", audience_state: "disabled" }), /Enable it in the Agents tab, or change the audience/);
+
+    // The cap is told by its code; its text names the folder of the repo and is never shown.
+    assert.equal(app.pjWriteError({ status: 409, code: "LIMIT", message: "10 rules already active in c:/users/someone/repo" }), full);
+    assert.equal(app.pjWriteError({ status: 409, code: "CONFLICT", message: "this rule changed; read it again" }), "this rule changed; read it again");
+
+    // Leaving the view (repo list, repo tag, Context id link) keeps an edit with changes.
+    const field = (value) => ({ value });
+    const edit = (text) => ({ id: 4, text: field(text), why: field(""), aud: field("lead"), base: { text: "old", why: "", audience: "lead" } });
+    const said = [], pj = { edit: edit("typed"), confirm: { id: 4 } };
+    const { rlLeave } = load(["rlDirty", "rlLeave"], { pj, pjSay: (text) => said.push(text) });
+    rlLeave();
+    assert.equal(pj.edit.text.value, "typed");
+    assert.equal(pj.confirm, null);
+    assert.match(said[0], /R4 are kept/);
+    pj.edit = edit("old");
+    rlLeave();
+    assert.equal(pj.edit, null);
+    for (const name of ["pjSetRepo", "cxToProject"]) assert.match(take(name), /rlLeave\(\);/, name);
+  });
+
+  await t.test("Rules in app.js: a conflict is resolved also when the rule left the view", async () => {
+    const js = (await (await fetch(base + "/app.js")).text()).replace(/\r\n/g, "\n");
+    const take = (name) => new RegExp(`\n  function ${name}\\(.*(?:\\}(?=\n)|[\\s\\S]*?\n  \\}(?=\n))`).exec(js)[0];
+    const control = (value) => ({ value, hidden: false, textContent: "", setAttribute() {}, removeAttribute() {}, focus() {} });
+    const e = { id: 3, rev: "old-rev", text: control("typed text"), why: control(""), aud: control("lead"), err: control(""), saved: control(""), first: control(""), save: control(""), base: { text: "before", why: "", audience: "lead" } };
+    const sent = [];
+    const scope = {
+      pj: { edit: e, epoch: 0, sig: "" },
+      pjSay: () => {},
+      rlDropToast: () => {},
+      pjLoad: () => Promise.resolve(),
+      rlFind: () => null, // not in the view of the chosen repo
+      pjById: (list, id) => list.find((r) => r.id === id) ?? null,
+      pjWriteError: (x) => x.message,
+      pjAudience: (a) => a,
+      agApi: (method, path, body) => {
+        sent.push([method, path, body]);
+        if (method === "GET") return Promise.resolve({ rules: [{ id: 3, rev: "new-rev", text: "changed elsewhere", audience: "lead" }] });
+        return Promise.reject({ status: 409, code: "CONFLICT", message: "this rule changed; read it again" });
+      },
+    };
+    const save = new Function(...Object.keys(scope), take("rlSavedText") + take("rlSave") + "\nreturn rlSave;")(...Object.values(scope));
+    save();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(e.rev, "new-rev");
+    assert.equal(e.text.value, "typed text", "what was typed stays");
+    assert.match(e.saved.textContent, /Current saved version: changed elsewhere/);
+    assert.equal(e.saved.hidden, false);
+    assert.deepEqual(sent.map((s) => s.slice(0, 2)), [["PUT", "/api/rules/3"], ["GET", "/api/project"]]);
   });
 
   await t.test("binds to loopback only", () => assert.equal(address, "127.0.0.1"));
@@ -344,7 +458,7 @@ test("dashboard server", async (t) => {
     assert.equal(r.status, 200);
     const j = await r.json();
     const names = j.map((x) => x.name).sort();
-    assert.deepEqual(names, ["agent_map", "dispatch", "memory", "meta", "note", "session", "todo"]);
+    assert.deepEqual(names, ["agent_map", "dispatch", "memory", "meta", "note", "rule", "session", "todo"]);
     const d = j.find((x) => x.name === "dispatch");
     assert.equal(d.rows, before.dispatch);
     assert.ok(d.columns.some((c) => c.name === "ts" && typeof c.type === "string"));

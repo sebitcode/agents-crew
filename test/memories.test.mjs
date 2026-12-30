@@ -513,7 +513,7 @@ test("migration v5 -> v7: every kind and field preserved, odd values coerced, ba
   const file = await mkV5();
   const before = await readRaw(file, `SELECT ${NOTE_COLS} FROM note ORDER BY id`);
   const db = await openAt(file);
-  assert.equal(version(db), 7);
+  assert.equal(version(db), 8);
   assert.deepEqual(rows(db, `SELECT ${NOTE_COLS} FROM note ORDER BY id`), before.slice(6));
   const t = rows(db, "SELECT * FROM todo ORDER BY id");
   assert.equal(t.length, 2);
@@ -562,7 +562,7 @@ test("migration v5 -> v7: every kind and field preserved, odd values coerced, ba
 test("migration v5 -> v7: no backup when nothing moves", { skip }, async () => {
   const file = await mkV5(V5_ROWS.slice(6));
   const db = await openAt(file);
-  assert.equal(version(db), 7);
+  assert.equal(version(db), 8);
   assert.equal(count(db, "note"), 3);
   assert.deepEqual(backups(file), []);
 });
@@ -653,12 +653,19 @@ test("reindex and reset keep todos and memories; reset with includeNotes clears 
   todos.addTodo(db, { repo, text: "a todo" });
   add(db, repo);
   const all = () => [count(db, "note"), count(db, "todo"), count(db, "memory")];
-  crewDb.reindex(db, log);
-  assert.deepEqual(all(), [1, 1, 1]);
-  crewDb.resetDb(db, { file: log });
-  assert.deepEqual(all(), [1, 1, 1]);
-  crewDb.resetDb(db, { includeNotes: true, file: log });
-  assert.deepEqual(all(), [0, 0, 0]);
+  const saved = process.env.AGENTS_CREW_LOG_DIR;
+  process.env.AGENTS_CREW_LOG_DIR = dir; // both back the DB up into the log folder
+  try {
+    crewDb.reindex(db, { file: log });
+    assert.deepEqual(all(), [1, 1, 1]);
+    crewDb.resetDb(db, { file: log });
+    assert.deepEqual(all(), [1, 1, 1]);
+    crewDb.resetDb(db, { includeNotes: true, file: log });
+    assert.deepEqual(all(), [0, 0, 0]);
+  } finally {
+    if (saved === undefined) delete process.env.AGENTS_CREW_LOG_DIR;
+    else process.env.AGENTS_CREW_LOG_DIR = saved;
+  }
 });
 
 // ---- hooks ----

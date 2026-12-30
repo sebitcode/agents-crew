@@ -1,4 +1,4 @@
-// Shared number formatters for the crew CLIs. No dependencies.
+// Shared formatters for the crew CLIs: numbers, and the output of other tools. No dependencies.
 
 const one = (n) => n.toFixed(1);
 
@@ -31,3 +31,17 @@ export function fmtUsd(n) {
   if (a < 1000) return `${sign}$${a.toFixed(2)}`;
   return `${sign}$${Math.round(a).toLocaleString("en-US")}`;
 }
+
+// Tool output without ANSI codes and control characters.
+export const clean = (text) =>
+  String(text)
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b./g, "")
+    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+
+export const lines = (text) =>
+  text
+    .split(/\r?\n/)
+    .map((l) => clean(l).trim())
+    .filter(Boolean);
+
+export const tail = (res) => lines(res.text).slice(-3).join(" | ").slice(0, 300) || `exit ${res.code}`;

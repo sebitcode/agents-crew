@@ -9,7 +9,7 @@ import { baselineUsd, costUsd } from "./pricing.mjs";
 import { MOVED_KINDS, derivedTopics, extractKeywords } from "./notes.mjs";
 import { adoptPending } from "./memories.mjs";
 
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 const MOVE_VERSION = 6; // the step that moves rows out of `note`; only DBs below it need the backup
 const HEAD_BYTES = 256;
 
@@ -117,6 +117,21 @@ const MIGRATIONS = [
     const have = new Set(db.prepare("PRAGMA table_info(memory)").all().map((c) => c.name));
     if (!have.has("pending")) db.exec("ALTER TABLE memory ADD COLUMN pending INTEGER NOT NULL DEFAULT 0");
   },
+  // v8: the mandatory rules of the user (see lib/rules.mjs). Additive and idempotent.
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS rule (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        scope TEXT NOT NULL CHECK(scope IN ('repo','global')),
+        repo TEXT,
+        text TEXT NOT NULL,
+        why TEXT,
+        audience TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending','active','off')),
+        created TEXT, updated TEXT
+      );
+    `);
+  },
 ];
 
 const MOVED_SQL = `kind IN (${MOVED_KINDS.map(() => "?").join(",")})`;
@@ -177,7 +192,7 @@ function moveNoteKinds(db, { merge = false } = {}) {
 
 // An installed v5 plugin keeps writing the moved kinds into `note` after v6: move them on open.
 // Fail-soft: on a busy DB or any error nothing changes, the DB opens and the next open tries again.
-function sweepMovedKinds(db) {
+function sweepMovedKinds(db, wait) {
   try {
     if (!db.prepare(`SELECT 1 FROM note WHERE ${MOVED_SQL} LIMIT 1`).get(...MOVED_KINDS)) return;
     db.exec("PRAGMA busy_timeout=300");
@@ -191,7 +206,7 @@ function sweepMovedKinds(db) {
         throw e;
       }
     } finally {
-      db.exec("PRAGMA busy_timeout=5000");
+      db.exec(`PRAGMA busy_timeout=${wait}`);
     }
   } catch {
     // Retried on the next open.
@@ -287,7 +302,10 @@ const effStatus = (db) => {
   return `CASE WHEN status='done' THEN 'done' ${ns} WHEN status='running' AND ts < '${staleCut()}' THEN 'stale' ELSE status END`;
 };
 
-// opts.pricing: price overrides (loadConfig(cwd).pricing) used by the query functions that
+// Hooks have a few seconds in all: they wait this long for a lock, not 5 s.
+export const HOOK_BUSY_MS = 1000;
+
+// opts.busyTimeout: ms to wait for a lock (default 5000). opts.pricing: price overrides (loadConfig(cwd).pricing) used by the query functions that
 // take this db. A query's own opts.pricing wins.
 export async function openDb(file = join(logDir(), "crew.db"), opts = {}) {
   let DatabaseSync;
@@ -320,14 +338,15 @@ export async function openDb(file = join(logDir(), "crew.db"), opts = {}) {
     }
     // Busy timeout first (the constructor `timeout` option needs 22.15+, so use the pragma), so
     // every later statement waits for a concurrent opener instead of failing at once.
-    db.exec("PRAGMA busy_timeout=5000");
+    const wait = Number(opts.busyTimeout ?? 5000);
+    db.exec(`PRAGMA busy_timeout=${wait}`);
     // WAL is persistent once any process set it; retry on SQLITE_BUSY, then carry on.
     for (let i = 0; i < 10; i++) {
       try {
         db.exec("PRAGMA journal_mode=WAL");
         break;
       } catch (e) {
-        if (i === 9 || !/locked|busy/i.test(String(e?.message))) break;
+        if (i === (wait < 5000 ? 1 : 9) || !/locked|busy/i.test(String(e?.message))) break;
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 + Math.floor(Math.random() * 150));
       }
     }
@@ -341,7 +360,12 @@ export async function openDb(file = join(logDir(), "crew.db"), opts = {}) {
         throw e;
       }
       // IMMEDIATE takes the write lock (waits via busy_timeout); re-check inside so only one process migrates.
-      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.exec("BEGIN IMMEDIATE");
+      } catch (e) {
+        db.close();
+        throw e;
+      }
       try {
         for (let v = userVersion(); v < SCHEMA_VERSION; v++) {
           if (typeof MIGRATIONS[v] === "function") MIGRATIONS[v](db);
@@ -358,7 +382,7 @@ export async function openDb(file = join(logDir(), "crew.db"), opts = {}) {
         throw e;
       }
     }
-    if (userVersion() === SCHEMA_VERSION) sweepMovedKinds(db);
+    if (userVersion() === SCHEMA_VERSION) sweepMovedKinds(db, wait);
     db.crewPricing = opts?.pricing;
     return db;
   } finally {
@@ -935,7 +959,7 @@ export function daily(db, opts = {}) {
 }
 
 // ---- Raw table browser (read-only). Table names come only from this fixed allow-list. ----
-export const DATA_TABLES = ["session", "dispatch", "meta", "agent_map", "note", "todo", "memory"];
+export const DATA_TABLES = ["session", "dispatch", "meta", "agent_map", "note", "todo", "memory", "rule"];
 const qid = (name) => `"${String(name).replaceAll('"', '""')}"`;
 
 function existingTables(db) {
@@ -1001,12 +1025,12 @@ export function tableCsv(page) {
   return lines.join("\r\n") + "\r\n";
 }
 
-// ---- Admin: info, backup, vacuum, reindex, reset. Notes live only in the DB: only resetDb with
+// ---- Admin: info, backup, vacuum, reindex, reset. Notes and rules live only in the DB: only resetDb with
 // includeNotes deletes them. Log files are never touched. ----
 
 // Tables filled only by ingest (rebuilt from the log) and the meta keys that track the ingest position.
 const LOG_TABLES = ["session", "dispatch", "agent_map"];
-const USER_TABLES = ["note", "todo", "memory"];
+const USER_TABLES = ["note", "todo", "memory", "rule"];
 const INGEST_META = ["log_offset", "log_head_len", "log_head_hash", "last_started_ts"];
 
 const fileSize = (p) => {
@@ -1076,7 +1100,7 @@ function ingestWholeLocked(db, file) {
   for (const sid of st.touched) if (sid) linkRetries(db, sid);
 }
 
-// Rebuild session/dispatch/agent_map from log.1.jsonl + log.jsonl. Notes, todos and memories are untouched.
+// Rebuild session/dispatch/agent_map from log.1.jsonl + log.jsonl. Notes, todos, memories and rules are untouched.
 export function reindex(db, { file = logPath() } = {}) {
   const have = existingTables(db).filter((t) => LOG_TABLES.includes(t));
   const before = countRows(db, have);
@@ -1100,7 +1124,7 @@ export function reindex(db, { file = logPath() } = {}) {
   return { backup, before, after: countRows(db, have) };
 }
 
-// Clear the log-derived tables and skip everything currently in the log. Notes, todos and memories stay unless includeNotes. Always backs up first.
+// Clear the log-derived tables and skip everything currently in the log. Notes, todos, memories and rules stay unless includeNotes. Always backs up first.
 export function resetDb(db, { includeNotes = false, file = logPath() } = {}) {
   const backup = backupDb(db);
   const cleared = existingTables(db).filter((t) => LOG_TABLES.includes(t) || (includeNotes && USER_TABLES.includes(t)));

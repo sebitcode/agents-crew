@@ -748,7 +748,7 @@ const PLAIN_STDOUT_EVENTS = new Set(["SessionStart", "UserPromptSubmit", "Subage
 const TOOL_EVENTS = new Set(["PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest"]);
 
 // The first lines that only the Agents Crew hooks write.
-const CREW_TEXT = /^(?:Agents Crew(?: active\.|: triage\.)|Toolkit:\n(?:CodeGraph (?:index at |is indexing |may be indexing |installed, repo not indexed|auto-index skipped: )|Caveman (?:on PATH\. Noisy command|Blocks (?:in |installed, repo not initialised))|crew CLI not on PATH: run it as )|Memory check: unfinished work -> todo|Context large \(~\d+k tokens\), compaction may come soon|Relevant notes:\n- N\d+ \[|Memories[^\n]*:\n- M\d+ \[(?:preference|complaint|convention|gotcha) ★)/;
+const CREW_TEXT = /^(?:Agents Crew(?: active\.|: triage\.)|User rules (?:\(mandatory; the user set them\)\.|could not be loaded from crew\.db\.)|Toolkit:\n(?:CodeGraph (?:index at |is indexing |may be indexing |installed, repo not indexed|auto-index skipped: )|Caveman (?:on PATH\. Noisy command|Blocks (?:in |installed, repo not initialised))|crew CLI not on PATH: run it as )|Memory check: unfinished work -> todo|Context large \(~\d+k tokens\), compaction may come soon|Relevant notes:\n- N\d+ \[|Memories[^\n]*:\n- M\d+ \[(?:preference|complaint|convention|gotcha) ★)/;
 
 const COMMAND_SCAN = 4096; // chars of a hook command that are looked at
 const SCRIPT_END = /\.(?:mjs|cjs|js|sh|ps1|py)$/;

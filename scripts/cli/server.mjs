@@ -31,7 +31,7 @@ export const withFragment = (url, token) => (typeof token === "string" && /^[A-Z
 // Server info when a server answers /api/health (manual servers do not refresh server.json), else null.
 async function liveInfo(lc) {
   const auto = lc.serverRunning();
-  if (auto) return auto;
+  if (auto?.port) return auto;
   const info = lc.readServerInfo();
   if (!info || !Number.isInteger(info.port)) return null;
   const health = await lc.probeHealth(info.port);
@@ -39,11 +39,11 @@ async function liveInfo(lc) {
 }
 
 // Starts the server unless one runs. Returns { url, started, token }.
-async function ensureStarted(port) {
+async function ensureStarted(port, { auto = false } = {}) {
   const lc = await lifecycle();
   const running = await liveInfo(lc);
   if (running) return { url: urlOf(running, port), started: false, token: running.token };
-  const res = await lc.startServer(port === undefined ? {} : { port });
+  const res = await lc.startServer(port === undefined ? { auto } : { port, auto });
   if (res?.state !== "running") throw new Error(`could not start the server${res?.reason ? `: ${res.reason}` : ""}`);
   const info = lc.readServerInfo();
   const sameServer = info && res.url.includes(`:${info.port}/`);
@@ -105,10 +105,16 @@ async function handler(argv) {
     case "stop":
       return stop();
     case "restart": {
+      // Keep the mode. An auto server without a live chat lease would exit at once.
+      const lc = await lifecycle();
+      const wasAuto = (await liveInfo(lc))?.auto === true;
       const code = await stop();
-      if (code !== 0) return code;
-      const { url } = await ensureStarted(port);
+      // After a crash there is nothing to stop: only a server that still answers is in the way.
+      if (code !== 0 && (await liveInfo(lc))) return code;
+      const auto = wasAuto && lc.liveLeaseCount() > 0;
+      const { url } = await ensureStarted(port, { auto });
       out(`Dashboard server started: ${url}`);
+      if (!auto) out("It runs until `crew server stop`.");
       return 0;
     }
     case "status":

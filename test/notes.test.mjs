@@ -302,7 +302,7 @@ test("notes: session-start injects notes and the instruction line", { skip }, as
   assert.match(ctx, /node "[^"\n]*crew-notes\.mjs" add --source lead --kind decision\|command\|fact/);
   assert.match(ctx, /--keywords a,b --category <slug> --importance 1-5/);
   assert.match(ctx, /Save only if ALL hold/);
-  assert.match(ctx, /--kind preference\|complaint\|convention\|gotcha \(--always \| --topic a,b \| --path glob \| --role crew-ui\)/);
+  assert.match(ctx, /--kind preference\|complaint\|convention\|gotcha \(--session \| --always \| --topic a,b \| --path glob \| --role crew-ui\)/);
   assert.match(ctx, /^Categories here: general\(2\)$/m);
   assert.doesNotMatch(r.json.systemMessage, /Context notes/);
   assert.match(r.json.systemMessage, /\[on\] notes 2/);
@@ -359,7 +359,7 @@ test("notes: migration v3 -> v7 creates the note table, idempotent", { skip }, a
   raw.close();
   const d = await crewDb.openDb(file);
   open.push(d);
-  assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 7);
+  assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 8);
   const cols = d.prepare("PRAGMA table_info(note)").all().map((c) => c.name);
   for (const c of ["id", "scope", "repo", "kind", "text", "source", "created", "updated", "last_used", "hits", "expires", "keywords", "importance", "category"]) {
     assert.ok(cols.includes(c), `column ${c}`);
@@ -373,7 +373,7 @@ test("notes: migration v3 -> v7 creates the note table, idempotent", { skip }, a
   d.close();
   const again = await crewDb.openDb(file);
   open.push(again);
-  assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 7);
+  assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 8);
   assert.equal(notes.listNotes(again, { all: true }).length, 1);
   assert.ok(crewDb.DATA_TABLES.includes("note"));
 });
@@ -410,7 +410,7 @@ test("notes: migration v4 -> v7 adds columns and backfills keywords", { skip }, 
   raw.close();
   const d = await crewDb.openDb(file);
   open.push(d);
-  assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 7);
+  assert.equal(Number(d.prepare("PRAGMA user_version").get().user_version), 8);
   const rows = d.prepare("SELECT id, keywords, importance, category, kind FROM note ORDER BY id").all();
   assert.equal(rows[0].category, "general");
   assert.equal(Number(rows[0].importance), 3);
@@ -424,14 +424,14 @@ test("notes: migration v4 -> v7 adds columns and backfills keywords", { skip }, 
   d.close();
   const again = await crewDb.openDb(file); // idempotent
   open.push(again);
-  assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 7);
+  assert.equal(Number(again.prepare("PRAGMA user_version").get().user_version), 8);
   assert.equal(again.prepare("SELECT keywords FROM note WHERE id=1").get().keywords, rows[0].keywords);
   // A DB forced back to v4 with the columns already present migrates without error.
   again.exec("PRAGMA user_version=4");
   again.close();
   const third = await crewDb.openDb(file);
   open.push(third);
-  assert.equal(Number(third.prepare("PRAGMA user_version").get().user_version), 7);
+  assert.equal(Number(third.prepare("PRAGMA user_version").get().user_version), 8);
 });
 
 test("notes: keywords, importance and category are validated", { skip }, async () => {
@@ -884,7 +884,7 @@ function fakeTranscript(dir, tokens, name = "t.jsonl") {
 test("notes: pressure nudge fires above the threshold, once per step, and is silent otherwise", { skip }, () => {
   const logDir = tmp("notes-pr-");
   const run = (tp, session = "pr-a", extra) =>
-    runHook("user-prompt.mjs", { prompt: "ok", session_id: session, cwd: logDir, ...(tp ? { transcript_path: tp } : {}) }, crewEnv(logDir, extra));
+    runHook("user-prompt.mjs", { prompt: "ok", session_id: session, cwd: tmp("notes-pr-chat-"), ...(tp ? { transcript_path: tp } : {}) }, crewEnv(logDir, extra));
   const small = fakeTranscript(logDir, 100000, "small.jsonl");
   assert.equal(run(small).stdout, "");
   const big = fakeTranscript(logDir, 160000, "big.jsonl");
@@ -898,7 +898,7 @@ test("notes: pressure nudge fires above the threshold, once per step, and is sil
   assert.match(upCtx(run(fakeTranscript(logDir, 320000, "huge.jsonl"))), /~320k tokens/); // past the step
   assert.match(upCtx(run(big, "pr-b")), PRESSURE); // another session
   // Merged with the nag in one object.
-  const merged = runHook("user-prompt.mjs", { prompt: "please refactor the whole module carefully", session_id: "pr-c", cwd: logDir, transcript_path: big }, crewEnv(logDir));
+  const merged = runHook("user-prompt.mjs", { prompt: "please refactor the whole module carefully", session_id: "pr-c", cwd: tmp("notes-pr-chat-"), transcript_path: big }, crewEnv(logDir));
   assert.equal(merged.stdout.trim().split("\n").length, 1);
   assert.match(upCtx(merged), /crew-orchestrator[\s\S]*Context large/);
   // Off.
@@ -907,7 +907,7 @@ test("notes: pressure nudge fires above the threshold, once per step, and is sil
 
 test("notes: pressure nudge is silent without or with a bad transcript", { skip }, () => {
   const logDir = tmp("notes-pr-bad-");
-  const run = (tp) => runHook("user-prompt.mjs", { prompt: "ok", session_id: "pr-bad", cwd: logDir, ...(tp ? { transcript_path: tp } : {}) }, crewEnv(logDir));
+  const run = (tp) => runHook("user-prompt.mjs", { prompt: "ok", session_id: "pr-bad", cwd: tmp("notes-pr-chat-"), ...(tp ? { transcript_path: tp } : {}) }, crewEnv(logDir));
   assert.equal(run(null).stdout, "");
   assert.equal(run(join(logDir, "missing.jsonl")).stdout, "");
   writeFileSync(join(logDir, "junk.jsonl"), 'not json "usage"\n{"usage":\n\u0000\u0001garbage');
@@ -919,7 +919,7 @@ test("notes: pressure nudge is silent without or with a bad transcript", { skip 
 test("notes: pressure config sets threshold and step, invalid values warn", { skip }, async () => {
   const logDir = tmp("notes-pr-cfg-");
   writeFileSync(join(logDir, "config.json"), JSON.stringify({ notes: { compact_threshold_tokens: 20000, compact_step_tokens: 10000 } }));
-  const run = (tp) => runHook("user-prompt.mjs", { prompt: "ok", session_id: "pr-cfg", cwd: logDir, transcript_path: tp }, crewEnv(logDir));
+  const run = (tp) => runHook("user-prompt.mjs", { prompt: "ok", session_id: "pr-cfg", cwd: tmp("notes-pr-chat-"), transcript_path: tp }, crewEnv(logDir));
   assert.match(upCtx(run(fakeTranscript(logDir, 25000, "a.jsonl"))), /~25k tokens/);
   assert.equal(run(fakeTranscript(logDir, 30000, "b.jsonl")).stdout, ""); // below 25k + 10k
   assert.match(upCtx(run(fakeTranscript(logDir, 36000, "c.jsonl"))), /~36k tokens/);
@@ -937,10 +937,10 @@ test("notes: pressure config sets threshold and step, invalid values warn", { sk
 test("notes: session start after compaction adds the line and resets the pressure mark", { skip }, () => {
   const logDir = tmp("notes-pr-ss-");
   const big = fakeTranscript(logDir, 200000, "big.jsonl");
-  const up = (extra) => runHook("user-prompt.mjs", { prompt: "ok", session_id: "pr-ss", cwd: logDir, transcript_path: big }, crewEnv(logDir, extra));
+  const up = (extra) => runHook("user-prompt.mjs", { prompt: "ok", session_id: "pr-ss", cwd: tmp("notes-pr-chat-"), transcript_path: big }, crewEnv(logDir, extra));
   assert.match(upCtx(up()), PRESSURE);
   assert.equal(up().stdout, "");
-  const start = (source, extra) => runHook("session-start.mjs", { source, session_id: "pr-ss", cwd: logDir }, crewEnv(logDir, extra));
+  const start = (source, extra) => runHook("session-start.mjs", { source, session_id: "pr-ss", cwd: tmp("notes-pr-chat-") }, crewEnv(logDir, extra));
   const normal = start("startup");
   assert.doesNotMatch(upCtx(normal), /Context was just compacted/);
   assert.equal(up().stdout, ""); // startup does not reset

@@ -1,5 +1,6 @@
-// `crew setup` core: check, plan, confirm, install and smoke-test caveman, caveman-blocks and CodeGraph.
-// Healthy tools are never reinstalled; broken ones are only reported. No dependencies.
+// `crew setup` core: check, plan, confirm, install and smoke-test caveman, caveman-blocks and CodeGraph,
+// and the Python that caveman-blocks needs. Healthy tools are never reinstalled; broken ones are only
+// reported (Python is repaired). No dependencies.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -8,10 +9,12 @@ import { dirname, join } from "node:path";
 import { findOnPath, gitRoot } from "../hooks/lib.mjs";
 import { forwardSignals, groupOptions, killTree } from "./child-tree.mjs";
 import { binPlan } from "./claude-plugin.mjs";
+import { clean, lines, tail } from "./format.mjs";
+import { checkPython, fixPython, listed, planPython, probeEnv, userPath } from "./python.mjs";
 import { echoFilter, gitSafeEnv, guardedRoot, noteDropped, safePath, safePathEnv } from "./safety.mjs";
 
-export const TOOLS = ["caveman", "blocks", "codegraph"];
-const NAMES = { caveman: "caveman", blocks: "caveman-blocks", codegraph: "codegraph" };
+export const TOOLS = ["caveman", "blocks", "python", "codegraph"];
+const NAMES = { caveman: "caveman", blocks: "caveman-blocks", python: "Python", codegraph: "codegraph" };
 export const CAVEMAN_VERSION = "5.1.0";
 export const CODEGRAPH_VERSION = "1.6.7";
 const CAVEMAN_PACKAGE = `@caveman-ai/cli@${CAVEMAN_VERSION}`;
@@ -44,14 +47,18 @@ export function context(opts) {
   for (const key of Object.keys(env)) if (GIT_LOCATION.test(key)) delete env[key];
   const home = (platform === "win32" ? env.USERPROFILE : env.HOME) || homedir();
   // No tool is looked up, and no child searches, where the repo of the current folder can put programs.
-  const guard = guardedRoot(gitRoot(opts.cwd ?? process.cwd()), home);
+  // The account's home, not `home`: that one comes from HOME, which the repo's tooling can set.
+  const guard = guardedRoot(gitRoot(opts.cwd ?? process.cwd()), opts.accountHome);
   const dropped = safePathEnv(env, platform, { root: guard });
   return {
     platform,
     env,
     guard,
+    cwd: opts.cwd ?? process.cwd(),
     dropped,
     persistedPath: opts.persistedPath,
+    machinePath: opts.machinePath,
+    addUserPath: opts.addUserPath,
     // As the user has it. env.PATH grows during a run; this shows what a new shell would miss.
     userPath: env.PATH,
     win: platform === "win32",
@@ -120,19 +127,7 @@ export function run(ctx, bin, args, { timeout = ctx.timeouts.check, cwd = ctx.ho
   });
 }
 
-// Tool output without ANSI codes and control characters.
-export const clean = (text) =>
-  String(text)
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b./g, "")
-    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
-
-export const lines = (text) =>
-  text
-    .split(/\r?\n/)
-    .map((l) => clean(l).trim())
-    .filter(Boolean);
-
-export const tail = (res) => lines(res.text).slice(-3).join(" | ").slice(0, 300) || `exit ${res.code}`;
+export { clean, lines, tail };
 
 // A broken tool: the table gets the first failing line and its fix, the full output goes below the table.
 function broken(res, fix, version = "-", prefix = "") {
@@ -207,18 +202,9 @@ const result = (state, version = "-", note = "") => ({ state, version, note });
 const offPathNote = (dir) => `not on PATH: add ${dir} to PATH, then open a new terminal`;
 const samePath = (a, b) => a.replace(/[\\/]+$/, "").toLowerCase() === b.replace(/[\\/]+$/, "").toLowerCase();
 
-// Windows: the PATH a new terminal gets for this user.
-async function userRegistryPath(ctx) {
-  const reg = join(ctx.env.SYSTEMROOT || "C:\\Windows", "System32", "reg.exe");
-  const res = await run(ctx, reg, ["query", "HKCU\\Environment", "/v", "Path"]);
-  return /\bREG(?:_EXPAND)?_SZ\s+(.*)/i.exec(res.stdout.toString("utf8"))?.[1]?.trim() ?? "";
-}
-
 async function codegraphPathNote(ctx, dir) {
   if (!ctx.win) return offPathNote(dir);
-  const value = await (ctx.persistedPath ?? userRegistryPath)(ctx);
-  const expanded = value.replace(/%([^%;]+)%/g, (all, name) => ctx.env[name.toUpperCase()] ?? all);
-  return expanded.split(";").some((p) => samePath(p, dir)) ? "open a new terminal to get it on PATH" : offPathNote(dir);
+  return listed(ctx, await userPath(ctx, run), dir) ? "open a new terminal to get it on PATH" : offPathNote(dir);
 }
 
 const pinNote = (version, pinned) => (version !== "-" && version !== pinned ? `pinned is ${pinned}, not changed` : "");
@@ -281,9 +267,12 @@ export async function checkBlocks(ctx) {
   return withTemp(async (dir) => {
     if (!(await gitRepo(ctx, dir))) return result("limited", version, "not smoke-tested: git is needed");
     for (const args of [["init"], ["add", "json-peek"]]) {
-      const res = await run(ctx, at.bin, args, { cwd: dir });
+      const res = await run(ctx, at.bin, args, { cwd: dir, env: probeEnv(ctx) });
       if (res.code === 0) continue;
-      if (/Python 3\.10/i.test(res.text)) return result("limited", version, "needs Python 3.10+");
+      if (/Python 3\.10/i.test(res.text)) {
+        const { newTerminal } = await checkPython(ctx, run);
+        return result("limited", version, newTerminal ? "Python is already fixed in your user Path: open a new terminal and restart your agents" : "needs Python 3.10+");
+      }
       return broken(res, fix, version);
     }
     return result("ok", version, at.offPath ? `in ${at.offPath} (not on PATH); per repo: caveman-blocks init` : "per repo: caveman-blocks init");
@@ -312,7 +301,7 @@ export async function checkCodegraph(ctx) {
   });
 }
 
-const CHECKS = { caveman: checkCaveman, blocks: checkBlocks, codegraph: checkCodegraph };
+const CHECKS = { caveman: checkCaveman, blocks: checkBlocks, python: (ctx) => checkPython(ctx, run), codegraph: checkCodegraph };
 
 async function checkAll(ctx, tools) {
   // caveman first in the list: it may add the pnpm bin folder to PATH.
@@ -322,7 +311,7 @@ async function checkAll(ctx, tools) {
 
 // What to do for the missing tools. Adds a note to the state of a tool that gets no step.
 function makePlan(ctx, state, { selected, only, assumeYes }) {
-  const plan = { main: [], configure: false, blocks: null };
+  const plan = { main: [], configure: false, blocks: null, python: null };
   const note = (tool, text) => (state.get(tool).note = text);
   const missing = (tool) => selected.includes(tool) && state.get(tool).state === "missing";
 
@@ -371,7 +360,11 @@ function printPlan(ctx, plan) {
     ctx.log("    caveman setup --yes");
     ctx.log(`    ${BLOCKS_WARNING}`);
   }
-  ctx.log(WARNING);
+  if (plan.python) {
+    ctx.log("  Python 3.10+ (caveman-blocks needs it):");
+    for (const line of plan.python.lines) ctx.log(`    ${line}`);
+  }
+  if (plan.main.length || plan.configure || plan.blocks) ctx.log(WARNING);
 }
 
 async function cavemanPreview(ctx) {
@@ -476,26 +469,41 @@ async function blocksStillMissing(ctx, version, plan) {
 }
 
 // opts: only, check, yes, dryRun, isTTY, confirm, plus test hooks (env, platform, log, download, hashes,
-// nodeVersion, timeouts, powershell, persistedPath). Returns the exit code.
+// nodeVersion, timeouts, powershell, persistedPath, machinePath, addUserPath). Returns the exit code.
 export async function runSetup(opts = {}) {
   const ctx = context(opts);
-  const selected = TOOLS.filter((t) => !opts.only?.length || opts.only.includes(t));
+  let selected = TOOLS.filter((t) => !opts.only?.length || opts.only.includes(t));
   // blocks depends on caveman, so caveman is always checked.
   const checked = selected.includes("blocks") && !selected.includes("caveman") ? ["caveman", ...selected] : selected;
   noteDropped(ctx);
   ctx.log("Checking (with smoke tests in temporary folders)...");
   const state = await checkAll(ctx, checked);
+  // Python matters only to caveman-blocks: without it, and without --only python, it is left out.
+  const wantsPython = (installing) => Boolean(opts.only?.includes("python")) || installing || state.get("blocks")?.state !== "missing";
+  const leaveOutPython = (installing) => {
+    if (!wantsPython(installing)) selected = selected.filter((t) => t !== "python");
+  };
   const finish = () => {
     printTable(ctx, state, selected);
     const ok = selected.every((t) => ["ok", "limited"].includes(state.get(t).state));
     if (ok && !opts.check) ctx.log("\nNext: run `crew init` inside a repo to set it up.");
     return ok ? 0 : 1;
   };
-  if (opts.check) return finish();
+  if (opts.check) {
+    leaveOutPython(false);
+    return finish();
+  }
 
   const assumeYes = Boolean(opts.yes);
   const plan = makePlan(ctx, state, { selected, only: opts.only, assumeYes });
-  if (!plan.main.length && !plan.configure && !plan.blocks) {
+  const bringsBlocks = () => plan.main.includes("caveman") || plan.configure || Boolean(plan.blocks);
+  leaveOutPython(bringsBlocks());
+  if (selected.includes("python") && state.get("python").state !== "ok") {
+    const python = await planPython(ctx, run, state.get("python"));
+    if (python.needs) Object.assign(state.get("python"), { state: "needs action", note: [state.get("python").note, python.needs].join("; ") });
+    else plan.python = python;
+  }
+  if (!plan.main.length && !plan.configure && !plan.blocks && !plan.python) {
     ctx.log("Nothing to install.");
     return finish();
   }
@@ -515,7 +523,9 @@ export async function runSetup(opts = {}) {
     if (plan.main.length && !(await opts.confirm(`Install ${plan.main.map((t) => NAMES[t]).join(" and ")}?`))) plan.main = [];
     if (plan.configure && !(await opts.confirm("Set up the installed caveman with `caveman setup --yes`?"))) plan.configure = false;
     if (plan.blocks && !(await opts.confirm("Run `caveman setup --yes` to get caveman-blocks? It can turn modules back on."))) plan.blocks = null;
-    if (!plan.main.length && !plan.configure && !plan.blocks) {
+    // A declined caveman can leave nothing that needs Python.
+    if (plan.python && (!wantsPython(bringsBlocks()) || !(await opts.confirm(plan.python.question)))) plan.python = null;
+    if (!plan.main.length && !plan.configure && !plan.blocks && !plan.python) {
       ctx.log("Nothing changed.");
       return finish();
     }
@@ -533,17 +543,27 @@ export async function runSetup(opts = {}) {
   if (plan.main.includes("caveman")) await attempt("caveman", installCaveman);
   if (plan.configure) await attempt("caveman", cavemanSetup);
   if (plan.blocks) await attempt("blocks", cavemanSetup);
+  let python = { note: "", needs: "" };
+  if (plan.python) {
+    await attempt("python", async () => {
+      python = await fixPython(ctx, run, plan.python);
+      return python.why;
+    });
+  }
   if (plan.main.includes("codegraph")) await attempt("codegraph", installCodegraph);
 
   const caveman = plan.configure || plan.main.includes("caveman");
   const again = [...plan.main, ...(plan.configure ? ["caveman"] : []), ...(plan.blocks ? ["blocks"] : [])];
-  if (caveman && checked.includes("blocks")) again.push("blocks");
+  if (plan.python) again.push("python");
+  if ((caveman || plan.python) && checked.includes("blocks")) again.push("blocks");
   ctx.log("\nChecking again...");
   for (const [tool, res] of await checkAll(ctx, checked.filter((t) => again.includes(t)))) {
     const why = failures.get(tool);
     // A failed install step is a failure even when the binary answers.
     if (why) res.note = [why, res.note].filter(Boolean).join("; ");
     if (why && (res.state === "ok" || res.state === "limited")) res.state = "broken";
+    if (tool === "python" && python.note) res.note = [res.note, python.note].filter(Boolean).join("; ");
+    if (tool === "python" && python.needs && res.state !== "ok") Object.assign(res, { state: "needs action", note: python.needs });
     if (tool === "blocks" && res.state === "missing" && !why) res.note = await blocksStillMissing(ctx, state.get("caveman").version, plan);
     state.set(tool, res);
   }

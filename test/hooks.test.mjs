@@ -91,7 +91,9 @@ describe("subagent-start", () => {
   const run = (agentType) => {
     const dir = tempDir("crew-start-");
     dirs.push(dir);
-    const r = runHook("subagent-start.mjs", { session_id: "S", agent_id: "a1", agent_type: agentType, cwd: dir }, crewEnv(dir));
+    const chat = tempDir("crew-start-chat-"); // not the log folder: that one would be refused
+    dirs.push(chat);
+    const r = runHook("subagent-start.mjs", { session_id: "S", agent_id: "a1", agent_type: agentType, cwd: chat }, crewEnv(dir));
     const file = join(dir, "log.jsonl");
     return { r, events: existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [] };
   };
@@ -362,7 +364,7 @@ describe("user agents (catalog, launcher, gate)", () => {
     mkdirSync(join(dir, "agents"), { recursive: true });
     writeFileSync(join(dir, "agents", "crew-foo.md"), agentFile("crew-foo"));
     writeFileSync(join(dir, "agents", "crew-scout.md"), agentFile("crew-scout"));
-    writeFileSync(join(dir, "agents.json"), JSON.stringify({ disabled: ["crew-idiotic"] }));
+    writeFileSync(join(dir, "agents.json"), JSON.stringify({ disabled: ["crew-pedant"] }));
   });
   after(() => rmTemp(dir));
   const gate = (subagent_type, extra = {}) =>
@@ -379,16 +381,16 @@ describe("user agents (catalog, launcher, gate)", () => {
     const c = r.json.hookSpecificOutput.additionalContext;
     assert.match(c, /^- crew-foo \| balanced\/medium \| read-only \|/m);
     assert.match(c, /^- crew-scout \|/m); // overridden: bare name
-    assert.doesNotMatch(c, /^- (agents-crew:)?crew-idiotic \|/m);
+    assert.doesNotMatch(c, /^- (agents-crew:)?crew-pedant \|/m);
     assert.match(c, /User agents: .*crew-foo.* \(call by bare name\)/);
-    assert.match(c, /Disabled by user: crew-idiotic \(do not dispatch\)/);
+    assert.match(c, /Disabled by user: crew-pedant \(do not dispatch\)/);
     assert.ok(existsSync(join(dir, "bin", process.platform === "win32" ? "crew.cmd" : "crew")));
     assert.ok(existsSync(join(claudeDir, "agents", "crew-foo.md")));
   });
   test("gate denies a disabled role", () => {
-    const r = gate("agents-crew:crew-idiotic");
+    const r = gate("agents-crew:crew-pedant");
     assert.ok(denied(r));
-    assert.match(r.json.hookSpecificOutput.permissionDecisionReason, /crew-idiotic is disabled by the user.*crew agents enable crew-idiotic/);
+    assert.match(r.json.hookSpecificOutput.permissionDecisionReason, /crew-pedant is disabled by the user.*crew agents enable crew-pedant/);
   });
   test("gate denies the namespaced call to an overridden role, allows the bare one", () => {
     const r = gate("agents-crew:crew-scout");

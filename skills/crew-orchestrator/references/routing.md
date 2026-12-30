@@ -25,13 +25,15 @@ The role list injected at session start is authoritative: it includes user-defin
 |`crew-researcher`|balanced|medium|deep / high|Conflicting sources, niche or very recent topic|
 |`crew-researcher`|fast|low|–|Single fact lookup, read one known URL|
 |`crew-architect`|deep|high|frontier / high|Irreversible decisions, many trade-offs|
-|`crew-builder`|balanced|medium|deep / high|Concurrency, perf-critical, subtle invariants|
+|`crew-builder`|balanced|medium|deep / high|Concurrency, subtle invariants|
 |`crew-builder`|fast|low|–|Mechanical: renames, codemods, boilerplate|
+|`crew-legend`|deep|high|frontier / high|Performance target missed at `high`, costly hot path or data-loss risk|
 |`crew-designer`|deep|high|frontier / high|Whole product or brand direction, first round rejected twice|
 |`crew-designer`|balanced|medium|–|Refine a chosen variant, write the build spec|
+|`crew-dreamer`|deep|high|–|Not raised: new brief with another angle instead|
 |`crew-ui`|balanced|medium|deep / high|Complex interaction, design-system work, hard accessibility (custom widgets, focus management)|
 |`crew-ui-reviewer`|balanced|high|deep / high|Whole-app audit, design-system consistency, complex accessibility|
-|`crew-idiotic`|balanced|medium|deep / high|Whole product or release critique, broad backlog brainstorm|
+|`crew-pedant`|balanced|medium|deep / high|Whole product or release critique|
 |`crew-tester`|balanced|medium|deep / medium|Flaky tests, complex fixtures|
 |`crew-debugger`|deep|high|frontier / xhigh|Root cause unknown after one pass|
 |`crew-reviewer`|balanced|high|deep / high|Diff > 300 lines or touches core logic|
@@ -51,6 +53,7 @@ The role list injected at session start is authoritative: it includes user-defin
 |"Design / plan / choose between approaches"|architect · deep · high|
 |"Implement this clear spec in these files"|builder · balanced · medium|
 |"Rename / move / reformat / add boilerplate"|builder · fast · low|
+|"Hard or performance-critical code / simplify a medium or large change"|legend · deep · high|
 |"Write or fix tests, run the suite"|tester · balanced · medium|
 |"It crashes / wrong output / flaky, cause unknown"|debugger · deep · high|
 |"Review this diff"|reviewer · balanced · high|
@@ -59,7 +62,8 @@ The role list injected at session start is authoritative: it includes user-defin
 |"Tweak the variant I picked / hand it over to build"|designer · balanced · medium|
 |"Build or fix UI: component, layout, styling, accessibility"|ui · balanced · medium|
 |"Analyse a UI / recommend UX and accessibility changes"|ui-reviewer · balanced · high|
-|"Tear it apart / what else to improve / demanding client view"|idiotic · balanced · medium|
+|"Give me creative ideas / what if / dream big"|dreamer · deep · high|
+|"Tear it apart / what else to improve / nitpick everything"|pedant · balanced · medium|
 |"Write README / changelog / comments"|docs · fast · low|
 
 ## Web search

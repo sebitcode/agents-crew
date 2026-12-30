@@ -1,3 +1,4 @@
+import "./account-home.mjs"; // first: a temp home folder for this run and its children
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";

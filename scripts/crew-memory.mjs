@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Memories: rules that prevent mistakes and keep user preferences, injected when a trigger matches.
 //
-//   node scripts/crew-memory.mjs add "<rule>" --why "<reason>" --kind K (--always | --topic a,b | --path glob,glob | --role a,b) [--importance 1-5] [--scope global] [--force]
-//   node scripts/crew-memory.mjs edit <id> [rule] [--why R] [--kind K] [--always] [--topic a,b] [--path g] [--role a] [--importance 1-5]
+//   node scripts/crew-memory.mjs add "<rule>" --why "<reason>" --kind K (--session | --always | --topic a,b | --path glob,glob | --role a,b) [--importance 1-5] [--scope global] [--force]
+//   node scripts/crew-memory.mjs edit <id> [rule] [--why R] [--kind K] [--session] [--always] [--topic a,b] [--path g] [--role a] [--importance 1-5]
 //   node scripts/crew-memory.mjs supersede <old> <new>
 //   node scripts/crew-memory.mjs rm <id...>
 //   node scripts/crew-memory.mjs retire <id...>
@@ -40,6 +40,7 @@ Commands:
   list                  active memories (default command)
 
 Triggers (add, edit):
+  --session             injected at every session start, lead only (dropped when --always is given too)
   --always              injected at every session start and into every subagent
   --topic a,b           words or phrases in the prompt (accents and case ignored)
   --path glob,glob      file paths in the prompt: *, **, ?; a glob without / matches the file name
@@ -63,7 +64,7 @@ Options:
   -h, --help            this help
   --                    end of flags; the rest is the rule
 
-At most ${MEMORY_CAP} active memories per scope (global, and each repo), and ${ALWAYS_CAP} approved --always ones
+At most ${MEMORY_CAP} active memories per scope (global, and each repo), and ${ALWAYS_CAP} approved --session or --always ones
 with ${ALWAYS_CHARS} characters of rule text visible in a repo (global + that repo); nothing is dropped to make room.
 
 Environment:
@@ -84,7 +85,7 @@ if ((end < 0 ? argv : argv.slice(0, end)).some((a) => a === "--help" || a === "-
 }
 
 const VALUE_FLAGS = new Set(["--why", "--kind", "--topic", "--path", "--role", "--importance", "--scope", "--source", "--cwd", "--keywords", "--category"]);
-const BOOL_FLAGS = new Set(["--always", "--force", "--all", "--retired", "--pending", "--json"]);
+const BOOL_FLAGS = new Set(["--always", "--session", "--force", "--all", "--retired", "--pending", "--json"]);
 const LIST_FLAGS = new Set(["--topic", "--path", "--role"]); // may be repeated; comma separated
 const opts = {};
 const pos = [];
@@ -121,8 +122,8 @@ const ids = (list) => {
 
 // undefined when no trigger flag was given.
 function triggers() {
-  if (!opts.always && !opts.topic && !opts.path && !opts.role) return undefined;
-  const out = opts.always ? [{ type: "always" }] : [];
+  if (!opts.always && !opts.session && !opts.topic && !opts.path && !opts.role) return undefined;
+  const out = ["session", "always"].filter((type) => opts[type]).map((type) => ({ type }));
   for (const type of ["topic", "path", "role"]) {
     for (const value of String(opts[type] ?? "").split(",")) if (value.trim()) out.push({ type, value });
   }
@@ -133,7 +134,7 @@ if (cmd === "add") {
   if (!text.trim()) fail("add needs the rule text");
   if (!opts.why) fail("add needs --why <reason>");
   if (!opts.kind) fail(`add needs --kind (${MEMORY_KINDS.join(", ")})`);
-  if (!triggers()) fail("add needs a trigger: --always, --topic, --path or --role");
+  if (!triggers()) fail("add needs a trigger: --session, --always, --topic, --path or --role");
 }
 if (cmd === "edit" && pos.length < 2 && !triggers() && !["why", "kind", "importance", "keywords", "category"].some((k) => opts[k])) fail("edit needs an id and a new rule or a flag");
 if (cmd === "edit" && opts.scope) fail("edit cannot change the scope");

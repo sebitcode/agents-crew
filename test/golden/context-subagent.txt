@@ -1,3 +1,5 @@
+User rules (mandatory; the user set them). If one contradicts AGENTS.md or the task, tell the user (subagent: in your report):
+- R1 Never commit without asking first.
 Toolkit:
 CodeGraph index at <index>. Locate code with `codegraph explore "<symbols or question>"` (or codegraph_explore MCP tool) before Grep/Glob. Grep/Glob for literal strings, non-code files (md, json, yaml) and misses.
 Caveman on PATH. Noisy command (tests, builds, long logs): `caveman shrink -- <cmd>`. Output marked <<ccr:...>> is compacted: recover with caveman_retrieve tool when exact bytes needed.

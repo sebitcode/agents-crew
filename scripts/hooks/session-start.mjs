@@ -13,9 +13,10 @@
 // and catches up on up to 5 changed ones within about 150 ms. AGENTS_CREW_BACKUP=off disables it.
 
 import { dirname, join, resolve } from "node:path";
-import { ROOT, agentCatalog, crewBinDir, crewMode, loadConfig, notify, readStdin, readText, statusSummary, toolkit } from "./lib.mjs";
+import { LOG_DIR_NOTE, ROOT, agentCatalog, crewBinDir, crewMode, loadConfig, logDir, logDirRefused, notify, readStdin, readText, statusSummary, toolkit } from "./lib.mjs";
 import { joinBlocks, sessionBlocks, sessionRoster, statusNoteBlock, statusShown } from "../lib/inject.mjs";
 import { dashboardEnabled, ensureServer, touchLease } from "../dashboard/lifecycle.mjs";
+import { loadRules } from "../lib/rules.mjs";
 
 const read = readText;
 // Session ids go into a shell line the lead runs: only plain id characters.
@@ -69,27 +70,39 @@ if (mode !== "off") {
 }
 let context = "";
 let notes = null; // context notes: { state, count, shown, lines } or null
+let rulesPending = 0;
 if (mode !== "off") {
   // The text itself is built in lib/inject.mjs, shared with the dashboard preview.
   const crew = sessionRoster(input.cwd ?? process.cwd());
   config = crew.config;
   activeCount = crew.activeCount;
-  let forget; // drops left-out notes from the session's injected list
+  let forget; // drops left-out notes and memories from the session's injected list
+  // The user's rules load on their own, also with AGENTS_CREW_NOTES=off.
+  const rules = await loadRules(input.cwd ?? process.cwd());
+  rulesPending = rules.pending;
   // Context notes: optional, fail-soft, loaded only when enabled (keeps startup fast when off).
   if (String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {
     try {
       const nl = await import("../lib/notes.mjs");
       // The injected text may be gone from context: let memories and notes be injected again.
       if (input.source === "compact" || input.source === "clear") nl.resetInjected(input.session_id);
-      notes = await nl.sessionNotes(input.cwd ?? process.cwd(), undefined, input.session_id);
-      forget = (ids) => nl.forgetInjected(input.session_id, ids);
+      if (!rules.unopened) notes = await nl.sessionNotes(input.cwd ?? process.cwd(), undefined, input.session_id);
+      forget = (ids, memoryIds) => {
+        nl.forgetInjected(input.session_id, ids);
+        if (!input.session_id || !memoryIds.length) return;
+        const st = nl.readNoteState(input.session_id);
+        st.memories = st.memories.filter((id) => !memoryIds.includes(id));
+        nl.writeNoteState(input.session_id, st);
+      };
       if (input.source === "compact") {
         nl.resetPressure(input.session_id);
         compactLine = nl.COMPACT_LINE;
       }
     } catch {}
   }
+  logDir();
   const built = sessionBlocks({
+    logNote: logDirRefused() ? LOG_DIR_NOTE : "",
     crew,
     t,
     ui,
@@ -97,10 +110,11 @@ if (mode !== "off") {
     reportSession: input.session_id && SAFE_ID.test(input.session_id) ? input.session_id : null,
     compactLine,
     source: input.source,
+    rules: rules.lines,
   });
   context = joinBlocks(built.blocks);
   try {
-    forget?.((notes?.ids ?? []).slice(built.shown));
+    forget?.((notes?.ids ?? []).slice(built.shown), (notes?.memories?.shown ?? []).slice(built.memories).map((m) => m.id));
   } catch {}
 }
 
@@ -137,7 +151,7 @@ if (showStatus) {
   try {
     if (mode === "off") roles = agentCatalog().active.size;
   } catch {}
-  let summary = statusSummary({ version, roles, mode, t, ui, config, notes, backups });
+  let summary = statusSummary({ version, roles, mode, t, ui, config, notes, rulesPending, backups });
   if (syncConflicts.length) {
     const item = `fix ~/.claude/agents/${syncConflicts[0]}.md conflicts (crew agents list)`;
     summary = /\nEnable: {2}/.test(summary)
