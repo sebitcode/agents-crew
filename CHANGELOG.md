@@ -4,7 +4,7 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.9.0] - 2026-12-30
 
 ### Added
 - Assets tab in the dashboard: the images, videos, audio files and texts (`md`, `txt`, `json`, `csv`) of a
@@ -39,6 +39,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
   when every one is shown.
 - Approve, Discard and Undo in the crew panel start the local dashboard server if it is off. No browser opens.
 - Codex and OpenCode: ask in chat, "learn from this session", and approve in the dashboard Project tab.
+- Ask in the chat to open the dashboard, or to approve or edit there: the lead runs `crew server open`.
+  You press the buttons. `/agents-crew:crew-dashboard` offers it too.
+- Refresh in the dashboard also reloads the Agents tab.
+- A dashboard page opened without the key says that it is read-only and how to get the key.
+- After a plugin update, an open dashboard page asks you to reload it.
 
 ### Changed
 - Without a terminal (an agent shell), `crew memory add` and `edit` with no `--source` now count as
@@ -59,6 +64,24 @@ and this project uses [Semantic Versioning](https://semver.org/).
 - The dashboard Findings tab filters by kind. Open security findings are counted separately.
 - The crew panel shows "N serious security" (red) and "M serious non-security".
 - Existing findings have a CWE or no category, so they stay security. No database migration.
+- `crew memory rm` of an approved memory needs your own terminal, as `approve` does. It removes it for
+  good; `retire` stays free, because `restore` undoes it. An agent can still remove a pending memory.
+- On Node older than 22.13, a command that writes to `crew.db` (rules, todos, memories, notes, ideas,
+  findings) now ends with exit code 1. A command that only reads ends with 0, as before.
+- `/agents-crew:crew-roles` shows the routes in use and your own agents, not the default table.
+- The injected text says that a host without a subagent tool, such as Codex, runs the same steps in its
+  own thread.
+- `/agents-crew:crew-cli` asks before it adds `--yes` to any command, not only `db reset`.
+- A warning at chat start that names a terminal command also says that you can ask in the chat.
+
+### Fixed
+- The crew panel runs `crew` from the plugin's own folder, so a program planted in a repo cannot start.
+- One failed read no longer empties the crew panel.
+- In the crew panel, "False positive" on a finding works after you pressed "Accept risk".
+- The one-line installer no longer stops the Codex upgrade when the marketplace is already there.
+- OpenCode: the installed commands, skills and agents name commands `/agents-crew/<id>`, not
+  `/agents-crew:<id>`.
+- "Dashboard: not started" no longer says that only a Claude Code chat starts it.
 
 ## [0.8.0] - 2026-12-30
 

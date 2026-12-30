@@ -80,6 +80,23 @@ test("--only agents installs no skills", () => {
   }
 });
 
+test("in the copies, /agents-crew:<id> becomes /agents-crew/<id>", () => {
+  const t = setup();
+  try {
+    t.agent("crew-slash", "Run `/agents-crew:crew-setup` or /agents-crew:<command-id>. agents-crew:crew-scout stays.");
+    const r = t.run("--dest", t.dest);
+    assert.equal(r.status, 0, r.stderr);
+    const agent = readFileSync(join(t.agentsDir, "crew-slash.md"), "utf8");
+    assert.match(agent, /`\/agents-crew\/crew-setup` or \/agents-crew\/<command-id>\. agents-crew:crew-scout stays\./);
+    assert.match(readFileSync(join(t.dest, "commands", "agents-crew", "crew-init.md"), "utf8"), /\/agents-crew\/crew-setup/);
+    const files = ["commands", "skills", "agents"].flatMap((kind) =>
+      readdirSync(join(t.dest, kind), { recursive: true }).filter((f) => f.endsWith(".md")).map((f) => join(t.dest, kind, f)));
+    assert.deepEqual(files.filter((f) => /\/agents-crew:/.test(readFileSync(f, "utf8"))), []);
+  } finally {
+    rmSync(t.base, { recursive: true, force: true });
+  }
+});
+
 test("uninstall removes files and the record", () => {
   const t = setup();
   try {

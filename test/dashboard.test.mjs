@@ -299,6 +299,7 @@ test("dashboard server", async (t) => {
   await t.test("/api/health", async () => {
     const j = await (await fetch(base + "/api/health")).json();
     assert.deepEqual({ ok: j.ok, app: j.app, pid: j.pid }, { ok: true, app: "agents-crew-dashboard", pid: process.pid });
+    assert.equal(j.version, JSON.parse(readFileSync(new URL(repoUrl("package.json")), "utf8")).version);
   });
 
   await t.test("Sec-Fetch-Site: cross-site and same-site refused; same-origin and none allowed", async () => {
@@ -805,7 +806,7 @@ function fakeDom() {
     contains(n) { return n === this || this.childNodes.some((c) => c.contains(n)); }
     all() { return [this, ...this.childNodes.flatMap((c) => c.all())]; }
     getElementsByTagName(tag) { return this.all().slice(1).filter((n) => n.tagName === tag); }
-    querySelector() { return null; }
+    querySelector(s) { return this.all().slice(1).find((n) => n.tagName === s) ?? null; }
     querySelectorAll() { return []; }
     focus() { doc.activeElement = this; }
     scrollIntoView() {}
@@ -1110,11 +1111,13 @@ test("dashboard Findings tab: kind filter, and the open count by security and ot
 
 // The Assets tab on the fake DOM, answered by `server`.
 async function openAssetsTab(server, { key = "token", hash = "" } = {}) {
-  const { doc, create } = fakeDom();
+  const { doc, made, create } = fakeDom();
   const calls = [], copied = [];
   const reply = (status, body) => ({ ok: status < 300, status, headers: { get: () => null }, json: async () => body, text: async () => JSON.stringify(body) });
   const fetch = async (path, opts = {}) => {
     calls.push({ path, opts });
+    const own = server.handle?.(path, opts);
+    if (own) return reply(200, own);
     if (path === "/api/open-code/redeem") return reply(200, { token: "token", open: server.open });
     if (path === "/api/project") return reply(200, { repos: ["c:/x"] });
     if (path.startsWith("/api/backups")) return reply(200, { items: [] });
@@ -1150,8 +1153,97 @@ async function openAssetsTab(server, { key = "token", hash = "" } = {}) {
   const find = (root, tag) => root.all().filter((n) => n.tagName === tag);
   const button = (root, text) => find(root, "button").find((b) => b.textContent === text);
   const queries = () => calls.filter((c) => c.path.startsWith("/api/assets?")).map((c) => Object.fromEntries(new URL(c.path, "http://x").searchParams));
-  return { $, doc, create, calls, copied, cards, find, button, queries, settle, dlg, auto: async () => { tick(); await settle(); } };
+  return { $, doc, made, create, calls, copied, cards, find, button, queries, settle, dlg, auto: async () => { tick(); await settle(); } };
 }
+const paths = (ui, path) => ui.calls.filter((c) => c.path === path).length;
+const click = async (ui, id) => { ui.$(id).fire("click"); await ui.settle(); };
+
+test("dashboard: Refresh and auto-refresh reload the Agents tab, and keep an open form", async () => {
+  const ui = await openAssetsTab({ handle: (p) => (p === "/api/agents" ? [] : null) });
+  await click(ui, "tab-agents");
+  let before = paths(ui, "/api/agents");
+  await click(ui, "refresh");
+  assert.equal(paths(ui, "/api/agents"), before + 1, "Refresh");
+  await ui.auto();
+  assert.equal(paths(ui, "/api/agents"), before + 2, "auto-refresh with no form");
+  await click(ui, "a-new");
+  ui.$("a-desc-in").value = "half typed";
+  before = paths(ui, "/api/agents");
+  await ui.auto();
+  assert.equal(paths(ui, "/api/agents"), before, "auto-refresh waits while a form is open");
+  await click(ui, "refresh");
+  assert.equal(paths(ui, "/api/agents"), before + 1);
+  assert.equal(ui.$("a-form").hidden, false);
+  assert.equal(ui.$("a-desc-in").value, "half typed");
+});
+
+const projectData = {
+  repos: ["c:/x"], agents: [],
+  todos: [{ id: 1, text: "A todo", status: "open", priority: 2, scope: "repo", repo: "c:/x", keywords: [], overdue: false }],
+  memories: [{ id: 2, rule: "A memory", kind: "convention", importance: 2, scope: "repo", repo: "c:/x", triggers: [], hits: 0 }],
+  pending: [{ id: 3, rule: "A waiting memory", kind: "convention", importance: 2, scope: "repo", repo: "c:/x", triggers: [], hits: 0 }],
+  rules: [{ id: 4, rev: 1, text: "A waiting rule", status: "pending", audience: "all", scope: "global", repo: null }],
+};
+const projectServer = { handle: (p) => (p.startsWith("/api/project") ? structuredClone(projectData) : null) };
+
+test("dashboard: without the key, Project write buttons are disabled; with it they work", async () => {
+  for (const key of ["", "token"]) {
+    const ui = await openAssetsTab(projectServer, { key });
+    await click(ui, "tab-project");
+    const writes = ui.made.filter((n) => n.tagName === "button" && /^(tick|rm|ap|rj|uap|udel|ued)-/.test(n.attrs["data-k"] ?? ""));
+    assert.ok(writes.length >= 6, `${writes.length} write buttons`);
+    for (const b of writes) assert.equal(!!b.disabled, !key, b.attrs["data-k"]);
+    assert.equal(!!ui.$("r-submit").disabled, !key, "Add rule");
+    assert.equal(ui.$("p-notoken").hidden, !!key);
+    const drop = writes.filter((b) => /^(rj|udel)-/.test(b.attrs["data-k"]));
+    assert.deepEqual(drop.map((b) => b.textContent), ["Discard", "Discard"]);
+    for (const b of drop) assert.match(b.attrs["aria-label"], /^Discard /);
+  }
+});
+
+test("dashboard: without the key, Ideas write controls are disabled", async () => {
+  const idea = { id: 1, round_id: 1, name: "Idea 1", level: "dream", scene: "A scene.", breaks: "A rule.", status: "new", opinions: [] };
+  const round = { id: 1, repo: "c:/x", topic: "Round", created: "2026-01-01T10:00:00.000Z" };
+  for (const key of ["", "token"]) {
+    const ui = await openAssetsTab({ handle: (p) => (p.startsWith("/api/ideas") ? { repos: ["c:/x"], rounds: [round], ideas: [{ ...idea }] } : null) }, { key });
+    await click(ui, "tab-ideas");
+    const card = ui.made.find((n) => n.tagName === "article");
+    const controls = card.all().filter((n) => n.tagName === "button" || n.tagName === "select");
+    assert.equal(controls.length, 5);
+    for (const c of controls) assert.equal(!!c.disabled, !key, c.textContent);
+  }
+});
+
+test("dashboard: Refresh and auto-refresh on Data reload the table list", async () => {
+  let rows = 1;
+  const ui = await openAssetsTab({
+    handle: (p) => {
+      if (p === "/api/tables") return [{ name: "dispatch", rows }];
+      if (p.startsWith("/api/table?")) return { columns: [{ name: "id" }], rows: [[1]], total: rows, offset: 0, limit: 100 };
+      return null;
+    },
+  });
+  await click(ui, "tab-data");
+  const count = () => ui.$("d-table").childNodes.map((o) => o.textContent);
+  rows = 6000;
+  await click(ui, "refresh");
+  assert.deepEqual(count(), ["dispatch (6,000)"]);
+  assert.match(ui.$("d-csv-note").textContent, /first 5,000 rows/);
+  rows = 7;
+  await ui.auto();
+  assert.deepEqual(count(), ["dispatch (7)"]);
+});
+
+test("dashboard: a page older than its server asks for a reload", async () => {
+  let version = "1.0.0";
+  const ui = await openAssetsTab({ handle: (p) => (p === "/api/health" ? { ok: true, version } : null) });
+  await ui.auto();
+  assert.equal(ui.$("outdated").textContent, "");
+  version = "1.0.1";
+  await ui.auto();
+  assert.match(ui.$("outdated").textContent, /dashboard was updated\. Reload the page\./);
+});
+
 const asset = (path, type, src) => ({ path, type, size: 2048, mtime: Date.UTC(2026, 0, 2), ...(src ? { src } : {}) });
 
 test("assets: hostile names stay text, a foreign src is refused, @path is quoted", async () => {

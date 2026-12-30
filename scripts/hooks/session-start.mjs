@@ -47,7 +47,7 @@ if (input.source !== "compact") {
     const r = syncClaude();
     if (Array.isArray(r?.conflicts)) syncConflicts = r.conflicts;
     if (r?.error) warnings.push(`user agents not synced to Claude Code: ${r.error}`);
-    if (r?.invalid?.length) warnings.push(`user agents with a mistake, not copied to Claude Code: ${r.invalid.join(", ")}. Check: crew agents list`);
+    if (r?.invalid?.length) warnings.push(`user agents with a mistake, not copied to Claude Code: ${r.invalid.join(", ")}. Ask in the chat to check them, or run: crew agents list`);
   } catch (e) {
     warnings.push(`user agents not synced to Claude Code: ${e?.message ?? e}`);
   }
@@ -64,7 +64,7 @@ try {
   const cg = codegraphAuto({ t, cwd: input.cwd ?? process.cwd(), source: input.source });
   if (cg.refused) t.codegraphSkipped = cg.refused;
   else if (cg.action === "init" && (cg.started || cg.indexing)) t.codegraphIndexing = cg.root;
-  if (cg.failed !== undefined) warnings.push(`the last background \`codegraph ${cg.action}\` failed (exit ${cg.failed}). Run it yourself to see why.`);
+  if (cg.failed !== undefined) warnings.push(`the last background \`codegraph ${cg.action}\` failed (exit ${cg.failed}). Ask in the chat why, or run it in a terminal.`);
 } catch {
   // Optional.
 }
@@ -165,8 +165,8 @@ try {
       const errors = (now?.errors ?? 0) + (last?.errors ?? 0);
       const large = takeNewLarge([...(now?.large ?? []), ...(last?.large ?? [])]);
       if (last?.rebuilt) warnings.push(`session backups: ${last.rebuilt}, list rebuilt from the stored files, nothing pruned`);
-      if (errors) warnings.push(`session backups: ${errors} failed. Check: crew backup run`);
-      if (large) warnings.push(`session backups: ${large} transcript(s) over ${HOOK_BACKUP_MAX_BYTES / 1048576} MB not saved by the hooks. Save: crew backup run`);
+      if (errors) warnings.push(`session backups: ${errors} failed. Ask in the chat to check, or run: crew backup run`);
+      if (large) warnings.push(`session backups: ${large} transcript(s) over ${HOOK_BACKUP_MAX_BYTES / 1048576} MB not saved by the hooks. Ask in the chat to save them, or run: crew backup run`);
     }
   }
 } catch (e) {
@@ -185,7 +185,7 @@ if (showStatus) {
   } catch {}
   let summary = statusSummary({ version, roles, mode, t, ui, config, notes, rulesPending, backups, warnings });
   if (syncConflicts.length) {
-    const item = `fix ~/.claude/agents/${syncConflicts[0]}.md conflicts (crew agents list)`;
+    const item = `fix ~/.claude/agents/${syncConflicts[0]}.md conflicts (ask in the chat, or: crew agents list)`;
     summary = /\nEnable: {2}/.test(summary)
       ? summary.replace(/(\nEnable: {2}[^\n]*)/, (m) => `${m} · ${item}`)
       : summary.replace(/\nToggle:/, () => `\nEnable:  ${item}\nToggle:`);

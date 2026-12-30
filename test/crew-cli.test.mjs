@@ -423,3 +423,49 @@ test("crew server start --auto is auto only with a live chat", async (t) => {
     rmTemp(dir);
   }
 });
+
+// The panel starts node in its own folder and names the repo, so that the repo cannot plant a program.
+test("crew --cwd=<folder> as the first argument works from that folder", async () => {
+  const dir = tempDir();
+  try {
+    const repo = join(dir, "repo");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    const env = crewEnv(join(dir, "data"));
+    const r = await crew([`--cwd=${repo}`, "config", "path", "--repo"], env);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.stdout.trim(), join(repo, ".agents-crew.json"));
+  } finally {
+    rmTemp(dir);
+  }
+});
+
+test("crew --cwd refuses what is not an absolute existing folder", async () => {
+  const dir = tempDir();
+  try {
+    const env = crewEnv(join(dir, "data"));
+    const file = join(dir, "file");
+    writeFileSync(file, "x");
+    for (const bad of ["", ".", "sub", join(dir, "missing"), file]) {
+      const r = await crew([`--cwd=${bad}`, "version"], env);
+      assert.equal(r.code, 2, `${bad}: ${r.stdout}`);
+      assert.match(r.stderr, /--cwd needs an absolute existing folder/);
+      assert.equal(r.stdout, "");
+    }
+  } finally {
+    rmTemp(dir);
+  }
+});
+
+test("crew --cwd: a data folder inside that repo is still refused", async () => {
+  const dir = tempDir();
+  try {
+    const repo = join(dir, "repo");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    // Run from the test runner's folder, which the data folder is not inside of: only the repo can refuse it.
+    const r = await crew([`--cwd=${repo}`, "log"], crewEnv(join(repo, "data")));
+    assert.match(r.stderr, /inside this repo or the current folder/);
+    assert.equal(existsSync(join(repo, "data")), false);
+  } finally {
+    rmTemp(dir);
+  }
+});

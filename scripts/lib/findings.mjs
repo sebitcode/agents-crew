@@ -294,6 +294,7 @@ const resultLine = (r) => {
 // isTTY: whether the user is at a terminal. Only a caller in this process can set it. Returns the exit code.
 export async function runFindings(argv, { isTTY = !!process.stdin.isTTY, out = console.log, err = console.error } = {}) {
   let db;
+  let cmd;
   let code = 0;
   const fail = (msg) => {
     err(`crew-findings: ${msg}`);
@@ -305,7 +306,7 @@ export async function runFindings(argv, { isTTY = !!process.stdin.isTTY, out = c
       out(USAGE);
       return 0;
     }
-    const cmd = pos.shift() ?? "list";
+    cmd = pos.shift() ?? "list";
     if (!COMMANDS.includes(cmd)) throw new RangeError(`unknown command ${cmd} (see --help)`);
     const extra = Object.keys(flags).find((k) => k !== "cwd" && !(FLAGS_OF[cmd] ?? []).includes(k));
     if (extra) throw new RangeError(`--${extra} is not valid for ${cmd}`);
@@ -362,7 +363,8 @@ export async function runFindings(argv, { isTTY = !!process.stdin.isTTY, out = c
       }
     }
   } catch (e) {
-    if (e?.code === "NO_SQLITE") out(e.message);
+    // A read says why and stops; a write failed.
+    if (e?.code === "NO_SQLITE" && ["list", "show"].includes(cmd)) out(e.message);
     else {
       const msg = String(e?.message ?? e);
       fail(/database is locked|busy/i.test(msg) ? "crew db busy, retry" : msg);

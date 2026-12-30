@@ -218,7 +218,8 @@ try {
     }
   }
 } catch (e) {
-  if (e?.code === "NO_SQLITE") {
+  // A read says why and stops; a write failed.
+  if (e?.code === "NO_SQLITE" && ["list", "search", "categories"].includes(cmd)) {
     console.log(e.message);
     process.exit(0);
   }

@@ -150,8 +150,9 @@ No such line in the context (OpenCode has no hooks, or injection is off), for an
 - **note** (`crew-notes.mjs`): decision, command or fact. Always set `--keywords`, `--category` (reuse a listed one) and `--importance` (5 critical, 3 useful, 1 minor). Max 3 note changes per task.
 - Memory triggers decide when a memory is shown: `--session` (session start, lead only; the default), `--always` (session start and every crew subagent; only if an agent that writes or reviews code would repeat the mistake without it; with `--session` shares a max of 12 and 2400 chars), `--topic a,b` (prompt words; synonyms, both languages), `--path glob` (files named), `--role crew-ui` (that subagent starts). No matching trigger, not shown, even at importance 5.
 - A repo memory beats a global one, then newest. Approved memory corrected again: raise its importance; new text: add one, `--why` naming the old id, and ask the user to approve it and retire the old. Your own pending one: retire it, add anew.
-- `rm` what is fixed, stale or contradicted. Edit a changed todo or note, never keep both. Never store secrets, chatter, personal or off-project data, or what code or git shows.
+- `rm` a todo or note that is fixed, stale or contradicted. A memory like that: `retire` an approved one (restore undoes it); `rm` only your own pending ones. Edit a changed todo or note, never keep both. Never store secrets, chatter, personal or off-project data, or what code or git shows.
 - Manage all of them silently: mention them only if asked or to get that approval.
+- User asks to open the dashboard, or to approve or edit there: run `crew server open` (found as above; the script is `crew.mjs`). It only opens the page with its key: the user still presses the button. Never open it unasked.
 - User asks to learn from this session, or the panel sends it: read [references/learn.md](references/learn.md). For that request only, its limits replace every other save limit in context. Never start it yourself.
 
 

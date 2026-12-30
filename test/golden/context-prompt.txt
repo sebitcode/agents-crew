@@ -1,4 +1,4 @@
-Agents Crew: triage. If not trivial, follow `crew-orchestrator`: set role, tier, effort per task. Delegate; do not do it yourself. First show one line: `Triage: <size> (<signal>), <roles to dispatch, or no dispatch because ...>`. Unknown cause = Large.
+Agents Crew: triage. If not trivial, follow `crew-orchestrator`: set role, tier, effort per task. Delegate; do not do it yourself (no subagent tool: run it in your own thread, skill section 7). First show one line: `Triage: <size> (<signal>), <roles to dispatch, or no dispatch because ...>`. Unknown cause = Large.
 Memories:
 - M2 [gotcha ★3 repo] Check the dashboard at 360 px
 Relevant notes:

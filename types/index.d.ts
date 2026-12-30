@@ -4,7 +4,7 @@ export type Run = {
   role: string
   model: string
   task: string
-  status: 'running' | 'done' | 'blocked'
+  status: 'running' | 'done' | 'blocked' | 'stopped' // stopped: no end came
   startedAt: number
   ms: number | null
   tokens: number | null
@@ -15,8 +15,10 @@ export type Part = { name: string; state: 'on' | 'off' | 'missing'; note: string
 export type Block = { name: string; source: string }
 // An image of this chat: a file in the repo (path), or one kept inside the transcript (ref).
 export type ChatImage = { name: string; path?: string; ref?: string }
-export type Images = { transcript: string; list: ChatImage[] } // a ref is of this transcript only
+export type Images = { transcript: string; list: ChatImage[]; failed?: boolean } // a ref is of this transcript only
 export type Learned = { at: number; pressure: number } // the last Learn press
+export type List = 'memories' | 'rules' | 'todos' | 'notes' | 'ideas' | 'findings'
+export type FindingCounts = { total: number; serious: number; other: number } // serious: security
 export type Info = {
   version: string
   mode: string
@@ -27,7 +29,9 @@ export type Info = {
   activeMemories: Item[]
   notes: Item[]
   ideas: Item[]
-  findings: Finding[] | null // null: this crew version has no findings store
+  findings: Finding[]
+  findingsCut?: FindingCounts // of all, when the list does not hold all
+  failed: List[] // could not be loaded: these keep their last values
   system: Part[]
   blocks: Block[]
   needsBlocks: boolean

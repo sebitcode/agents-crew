@@ -1,5 +1,5 @@
 ---
-description: Run the crew CLI (config, db, server, assets, agents, update)
+description: Run the crew CLI (config, db, server, assets, agents, update, setup, init)
 argument-hint: "<command> [args]"
 ---
 
@@ -18,6 +18,6 @@ If the launcher does not exist either (the SessionStart hook writes it, and Open
 
 Show the command output to the user as is. Add no extra commentary.
 
-Do not add `--yes` to `db reset` unless the user asked for it in their message. Ask first. `db reset --include-notes` works only in the user's own terminal.
+`--yes` skips the question before a change (`db reset`, `update`, `setup`, `init`). Do not add it unless the user asked for it in their message. Ask first. `db reset --include-notes` works only in the user's own terminal.
 
 If the path above still starts with `$`, this host did not expand it. Tell the user to run `node <plugin folder>/scripts/crew.mjs` in a terminal: the CLI works there on every host.

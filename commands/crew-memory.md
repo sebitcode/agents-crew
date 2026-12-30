@@ -9,6 +9,8 @@ Run this command and show its output to the user as is, with no extra commentary
 node "${CLAUDE_PLUGIN_ROOT}/scripts/crew-memory.mjs" $ARGUMENTS
 ```
 
+`rm` removes for good, so it is refused here for an approved memory: `retire <id>` instead (restore undoes it), or the user runs `crew memory rm <id>` in their own terminal. On your own, remove only your pending memories.
+
 A user who typed this command means it themselves: when it is `add` or `edit` without `--source`, put `--source user` right after `add` or `edit`. Never add it to a command the user did not type: without a terminal the default is `lead`, and a new memory waits for their approval.
 
 `approve` and `restore` are the user's own steps and are refused here (no terminal). Tell the user to approve in the panel, in the dashboard Project tab, or with `crew memory approve <id>` in their own terminal; to restore, to use Undo in the panel or dashboard right after a discard; else `crew memory restore <id>` in their own terminal.

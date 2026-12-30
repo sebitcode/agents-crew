@@ -62,6 +62,18 @@ function convert(text, kind) {
   return `---\n${lines.join("\n")}\n---\n${body}`;
 }
 
+// OpenCode names a command <folder>/<name>, not <plugin>:<name>. "agents-crew:<role>" without "/" stays.
+const commandIds = (text) => text.replace(/\/agents-crew:(?=[a-z<*])/g, "/agents-crew/");
+
+// Plain files only: a link would be written through. (readdirSync's recursive needs Node 18.17.)
+function renameCommandIds(dir) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) renameCommandIds(path);
+    else if (entry.isFile() && entry.name.endsWith(".md")) writeFileSync(path, commandIds(readFileSync(path, "utf8")));
+  }
+}
+
 const sameDest = (a, b) => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
 
 // The same folder on disk, also through a link: Node gives ROOT as a real path.
@@ -237,7 +249,7 @@ function installAgents(target, removed) {
     if (!file) continue;
     const to = join(target, `${id}.md`);
     rmSync(to, { force: true }); // writing over a linked file would change what it links to
-    writeFileSync(to, convert(readFileSync(file, "utf8"), "agents"));
+    writeFileSync(to, commandIds(convert(readFileSync(file, "utf8"), "agents")));
     count++;
   }
   // Drop files of roles now disabled or removed (only crew-*.md).
@@ -301,11 +313,12 @@ export function installOpenCode({ dest, only, uninstall = false } = {}) {
       mkdirSync(target, { recursive: true });
       if (kind === "skills") {
         copyShipped(source, target);
+        renameCommandIds(target);
         installed[kind] = readdirSync(source).length;
       } else {
         const files = readdirSync(source).filter((name) => name.endsWith(".md"));
         for (const file of files) {
-          const text = convert(readFileSync(join(source, file), "utf8"), kind);
+          const text = commandIds(convert(readFileSync(join(source, file), "utf8"), kind));
           writeFileSync(join(target, file), text.replaceAll("${CLAUDE_PLUGIN_ROOT}", () => root));
         }
         installed[kind] = files.length;

@@ -81,7 +81,7 @@ function storeRules() {
     "Stores (manage silently; mention only if asked or for approval; no secrets or chatter):",
     `- RULE, a standing must/never the user stated (mandatory): ${cli("crew-rules.mjs")} add "<text>" [--why "<reason>"] [--audience lead|all|<role>] [--scope global]; it waits for approval; team rules go in AGENTS.md.`,
     `- TODO, pending or half-finished work: ${cli("crew-todo.mjs")} add --source lead "<text>" [--priority 1-5] [--due 7d]; start|block|done <id>; list. Mark it done when finished.`,
-    `- MEMORY, a lesson or habit (a mistake to avoid, how the user works): ${cli("crew-memory.mjs")} add --source lead "<when X, do/avoid Y>" --why "<reason>" --kind preference|complaint|convention|gotcha (--session | --always | --topic a,b | --path glob | --role crew-ui) [--importance 1-5] [--scope global]; edit <id> --source lead; supersede <old> <new>; rm <id>; search <q>.`,
+    `- MEMORY, a lesson or habit (a mistake to avoid, how the user works): ${cli("crew-memory.mjs")} add --source lead "<when X, do/avoid Y>" --why "<reason>" --kind preference|complaint|convention|gotcha (--session | --always | --topic a,b | --path glob | --role crew-ui) [--importance 1-5] [--scope global]; edit <id> --source lead; supersede <old> <new>; retire <id> (approved); rm <id> (your pending ones only); search <q>.`,
     "  Trigger: default --session (you, at start); --always only if an agent that writes or reviews code would repeat the mistake without it.",
     "  Save only if ALL hold: changes a future action; useful for this project, or how the user works everywhere; needed again; not in AGENTS.md, code or a memory. From a user correction or instruction, or a verified costly mistake; never a guess. In doubt, do not save; no trivia, personal or off-topic data. Max 2 new per task, usually 0. --scope global only if asked or clearly their habit. --source lead saves await user approval: never run approve. --source user only if asked to remember that thing.",
     "  Topic triggers: synonyms; Spanish and English for Spanish users. Approved memory corrected again: raise importance; new text: add one, --why naming the old id; ask user to approve it and retire old. Repo beats global, then newest; supersede in one scope.",
@@ -117,6 +117,7 @@ export function sessionBlocks({ crew, t, ui, notes, reportSession, compactLine =
         ...(logNote ? [logNote] : []),
         "Multi-step task: load `crew-orchestrator` skill, follow it:",
         "triage -> scout -> plan -> route -> dispatch -> integrate -> verify.",
+        "No subagent tool: run the same loop in your own thread (skill section 7).",
         "Use cheapest tier+effort that works. Trivial request: answer directly.",
         "Every crew dispatch sets `model` and `effort`. Final report has dispatch table with Model, Tokens, Time and Result columns.",
         ...(reportSession
@@ -200,7 +201,7 @@ export function promptFlags(value) {
 export const triageBlock = () =>
   block("triage", "Triage reminder", "agents-crew: prompt hook", [
     "Agents Crew: triage. If not trivial, follow `crew-orchestrator`: " +
-      "set role, tier, effort per task. Delegate; do not do it yourself. " +
+      "set role, tier, effort per task. Delegate; do not do it yourself (no subagent tool: run it in your own thread, skill section 7). " +
       "First show one line: `Triage: <size> (<signal>), <roles to dispatch, or no dispatch because ...>`. Unknown cause = Large.",
   ]);
 

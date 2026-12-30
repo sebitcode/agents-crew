@@ -26,7 +26,7 @@ function line() {
     // No busy marker.
   }
   if (startErrors()) return `Dashboard: not running; the last start wrote errors to ${stderrPath()}`;
-  return "Dashboard: not started. It starts with the next chat (SessionStart hook; Claude Code, hooks trusted). From a clone: pnpm crew:ui.";
+  return "Dashboard: not started. On hosts with hooks it starts with a chat; otherwise ask the agent to open it (`crew server open`). From a clone: pnpm crew:ui.";
 }
 
 try {

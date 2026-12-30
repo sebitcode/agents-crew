@@ -776,6 +776,7 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
   <div id="error" role="alert"></div>
   <div id="stale-note" role="status"></div>
   <div id="link-note" role="alert"></div>
+  <div id="outdated" role="status"></div>
 
   <div class="tabs" role="tablist" aria-label="Dashboard views">
     <button type="button" role="tab" id="tab-overview" aria-selected="true" aria-controls="view-overview" tabindex="0">Overview</button>
@@ -866,7 +867,7 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
       <label class="sr" for="p-q">Search rules, todos and memories</label>
       <input type="search" id="p-q" placeholder="Search everything" maxlength="200" autocomplete="off">
     </div>
-    <p class="muted p-note" id="p-notoken" hidden>To mark todos done or change rules and memories, use Open in the crew panel (SYSTEM section), or run <code>crew server open</code>.</p>
+    <p class="muted p-note" id="p-notoken" hidden>This page is read-only. To mark todos done or change rules and memories, use Open in the crew panel (SYSTEM section), or run <code>crew server open</code>.</p>
     <div class="banner" id="p-banner" hidden>
       <p style="margin:0 0 10px"><strong id="p-err-title"></strong> <span id="p-err-text"></span></p>
       <button type="button" class="primary" id="p-retry">Retry</button>
@@ -955,7 +956,7 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
       </select></label>
       <button type="button" id="idea-clash" aria-pressed="false">Only clashes</button>
     </div>
-    <p class="muted idea-note" id="idea-notoken" hidden>To like, discard, delete or give your opinion, use Open in the crew panel (SYSTEM section), or run <code>crew server open</code>.</p>
+    <p class="muted idea-note" id="idea-notoken" hidden>This page is read-only. To like, discard, delete or give your opinion, use Open in the crew panel (SYSTEM section), or run <code>crew server open</code>.</p>
     <div class="panel" id="idea-banner" role="alert" hidden>
       <p style="margin:0 0 10px"><strong id="idea-err-title"></strong> <span id="idea-err-text"></span></p>
       <button type="button" id="idea-retry">Retry</button>
@@ -1107,7 +1108,8 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
         <label for="d-size">Rows per page
           <select id="d-size"><option value="50">50</option><option value="100" selected>100</option><option value="200">200</option></select>
         </label>
-        <a class="btnlink" id="d-csv" href="#" download>Download CSV</a>
+        <a class="btnlink" id="d-csv" href="#" download aria-describedby="d-csv-note">Download CSV</a>
+        <span class="muted" id="d-csv-note"></span>
       </div>
       <div id="d-status" class="muted" role="status" aria-live="polite"></div>
       <div class="scroll" id="data-scroll" tabindex="0" role="region" aria-label="Table data"><table id="data-table"></table></div>

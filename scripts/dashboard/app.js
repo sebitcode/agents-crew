@@ -378,8 +378,23 @@
     });
   }
 
+  // A page left open while the server was updated runs old code: say so.
+  var pageVersion = null;
+  function checkVersion() {
+    fetchJson("/api/health").then(function (h) {
+      var v = h && h.version, box = $("outdated");
+      if (!v) return;
+      if (!pageVersion) pageVersion = v;
+      if (v === pageVersion || box.firstChild) return;
+      var b = el("button", { type: "button", text: "Reload" });
+      b.addEventListener("click", function () { location.reload(); });
+      box.appendChild(el("div", { class: "banner note" }, el("span", { text: "The dashboard was updated. Reload the page. " }), b));
+    }).catch(function () { /* a server that does not answer is reported by the tab */ });
+  }
+
   // Never drops a request: a call while busy sets pending, re-run once afterwards.
-  function refresh() {
+  // auto: called by the timer or on return to the page, not by the user.
+  function refresh(auto) {
     // Loading now would show the read-only notes before the editing key has arrived.
     if (agPending) return Promise.resolve();
     if (state.tab === "project") return pjLoad();
@@ -387,7 +402,9 @@
     if (state.tab === "findings") return fdLoad();
     if (state.tab === "context") return cxLoad();
     if (state.tab === "assets") return asLoad();
-    if (state.tab === "data") return loadData();
+    if (state.tab === "data") return reloadData();
+    // The form is not touched by a reload, but the timer leaves the tab alone while one is open.
+    if (state.tab === "agents") return auto && (ag.editing !== null || ag.confirmEl || ag.busy) ? Promise.resolve() : agLoad(true, auto);
     if (state.tab === "sessions") return loadSessions();
     if (state.running) { state.pending = true; return Promise.resolve(); }
     state.running = true;
@@ -403,7 +420,7 @@
 
   function setAuto(on) {
     if (state.timer) { clearInterval(state.timer); state.timer = null; }
-    if (on) state.timer = setInterval(function () { if (!document.hidden && (state.tab === "overview" || state.tab === "project" || state.tab === "ideas" || state.tab === "findings" || state.tab === "context" || state.tab === "assets" || state.tab === "sessions")) refresh(); }, 15000);
+    if (on) state.timer = setInterval(function () { if (!document.hidden) { checkVersion(); refresh(true); } }, 15000);
   }
 
   // ---- Data tab: read-only browser over the raw SQLite tables ----
@@ -431,9 +448,19 @@
   function loadTables() {
     return fetchJson("/api/tables").then(function (list) {
       data.tables = list;
-      var sel = $("d-table"); clear(sel);
-      list.forEach(function (t) { sel.appendChild(el("option", { value: t.name, text: t.name + " (" + fmtNum(t.rows) + ")" })); });
-      if (!data.name || !list.some(function (t) { return t.name === data.name; })) data.name = list.length ? list[0].name : null;
+      var sel = $("d-table"), names = JSON.stringify(list.map(function (t) { return t.name; }));
+      var label = function (t) { return t.name + " (" + fmtNum(t.rows) + ")"; };
+      // Only the counts changed: the options stay, so an open list is not closed under the user.
+      if (sel.getAttribute("data-names") === names && sel.childNodes.length === list.length) {
+        list.forEach(function (t, i) { sel.childNodes[i].textContent = label(t); });
+      } else {
+        clear(sel);
+        list.forEach(function (t) { sel.appendChild(el("option", { value: t.name, text: label(t) })); });
+        sel.setAttribute("data-names", names);
+      }
+      if (!data.name || !list.some(function (t) { return t.name === data.name; })) {
+        data.name = list.length ? list[0].name : null; data.sort = ""; data.dir = "asc"; data.offset = 0; data.q = ""; $("d-q").value = "";
+      }
       if (data.name) sel.value = data.name;
     });
   }
@@ -472,14 +499,14 @@
     $("d-next").disabled = page.offset + page.limit >= page.total;
     // The file always starts at the first row, whatever page is shown.
     $("d-csv").setAttribute("href", "/api/table.csv?" + dataParams({ limit: 5000, offset: 0 }).toString());
-    $("d-csv").textContent = page.total > 5000 ? "Download CSV (first 5000 of " + fmtNum(page.total) + ")" : "Download CSV";
+    $("d-csv-note").textContent = page.total > 5000 ? "first 5,000 rows of " + fmtNum(page.total) : "";
     $("d-status").textContent = page.total ? "" : "No rows" + (data.q ? " match this search." : ".");
   }
 
   // Reloads the current page, keeping table, sort, search and offset. focusCol re-focuses a sort button.
-  function loadData(focusCol) {
+  function loadData(focusCol, reload) {
     var sn = ++data.seq;
-    var chain = data.tables.length && data.name ? Promise.resolve() : loadTables();
+    var chain = !reload && data.tables.length && data.name ? Promise.resolve() : loadTables();
     return chain.then(function () {
       if (!data.name) { $("d-status").textContent = "No tables yet."; clear($("data-table")); return; }
       var p = dataParams({ limit: data.limit, offset: data.offset });
@@ -498,6 +525,12 @@
     });
   }
 
+  // Reads the table list and the page again. A focused sort button keeps the focus.
+  function reloadData() {
+    var act = document.activeElement;
+    var col = act && act.tagName && $("data-table").contains(act) && act.firstChild ? act.firstChild.textContent : undefined;
+    return loadData(col, true);
+  }
   $("d-table").addEventListener("change", function (e) {
     data.name = e.target.value; data.sort = ""; data.dir = "asc"; data.offset = 0; data.q = ""; $("d-q").value = ""; loadData();
   });
@@ -675,7 +708,7 @@
     var count = !sx.total ? (sx.q ? "No chat matches this search." : sx.off ? "" : "No saved chats yet. A copy is saved when a chat ends.")
       : shown < sx.total ? "Showing " + fmtNum(shown) + " of " + fmtNum(sx.total) + ". Narrow the search to see others."
       : plural(sx.total, "chat");
-    if (sx.off) count = (count ? count.replace(/\.?$/, ". ") : "") + "Backups are off: new chats are not saved. To turn them on, remove `AGENTS_CREW_BACKUP=off` from your environment, or set `backup.enabled` to true in the crew config.";
+    if (sx.off) count = (count ? count.replace(/\.?$/, ". ") : "") + "Backups are off: new chats are not saved. To turn them on, ask in the chat: \"turn on the chat backups\". By hand: remove `AGENTS_CREW_BACKUP=off` from your environment, or set `backup.enabled` to true in the crew config.";
     // Rewritten only when it changes: it is a live region.
     if ($("s-count").getAttribute("data-raw") !== count) pjRich($("s-count"), count).setAttribute("data-raw", count);
     if (key === sx.listKey) return;
@@ -2247,10 +2280,10 @@
     });
     if (!config.changed.length) {
       box.appendChild(el("p", { text: "Everything is at its default." }));
-      box.appendChild(el("div", { class: "cx-how" }, el("span", { text: "To change a setting for this repo, run a command like this in its folder:" }),
+      box.appendChild(el("div", { class: "cx-how" }, el("span", { text: "To change a setting for this repo, ask in the chat: \"keep chat backups for 30 days in this repo\". Or run a command like this in its folder:" }),
         cxCommand("crew config set backup.keep_days 30 --repo", "example")));
     } else {
-      box.appendChild(el("p", { class: "sx-muted", text: "To change one for this repo, run its command in the repo folder with the new value. Without --repo it changes your setting for every repo." }));
+      box.appendChild(el("p", { class: "sx-muted", text: "To change one for this repo, ask in the chat: \"change this setting for this repo\", with its name and new value. Or run its command in the repo folder with the new value. Without --repo it changes your setting for every repo." }));
       var ul = el("ul", { class: "cx-rows" });
       var show = function (v) { return v === null || v === undefined ? "not set" : typeof v === "object" ? JSON.stringify(v) : String(v); };
       config.changed.forEach(function (c, i) {
@@ -2655,7 +2688,7 @@
   }
 
   // ---- Agents tab. Agent ids, descriptions and bodies are user-controlled: textContent only.
-  var ag = { items: [], loaded: false, loading: false, busy: false, editing: null, opener: null, confirmEl: null, confirmOpener: null, baseline: "" };
+  var ag = { items: [], sig: "", failed: false, loaded: false, loading: false, busy: false, editing: null, opener: null, confirmEl: null, confirmOpener: null, baseline: "" };
   var AG_ID = /^crew-[a-z0-9]+(?:-[a-z0-9]+)*$/;
   var AG_SRC = { plugin: "Plugin", user: "Custom", override: "Edited" };
   var AG_NEW_TOOLS = "Read, Grep, Glob";
@@ -2739,6 +2772,9 @@
   }
   agUseCode(agTakeCode());
   function agToken() { return agTokenValue; }
+  function agLock(control) { control.disabled = !agToken(); return control; }
+  var AG_GET_KEY = "use Open in the crew panel (SYSTEM section), or run `crew server open`.";
+  function agReadOnly(action) { return "This page is read-only. To " + action + ", " + AG_GET_KEY; }
   // Resolves parsed JSON; rejects with an Error that carries .status and .code from the server.
   function agApi(method, path, body) {
     var opts = { method: method, headers: { Accept: "application/json" } };
@@ -2753,9 +2789,11 @@
         var j = null;
         try { j = t ? JSON.parse(t) : null; } catch (e) { j = null; }
         if (res.ok) return j;
-        var err = new Error(res.status === 403 ? "The dashboard token was rejected. Copy your text first, then use Open in the crew panel (SYSTEM section), or run `crew server open`."
+        var keyless = !opts.headers["X-Crew-Token"];
+        var err = new Error(res.status === 403 ? (keyless ? agReadOnly("change anything here") : "The dashboard token was rejected. Copy your text first, then " + AG_GET_KEY)
           : (j && j.error) || ("Request failed (" + res.status + ")"));
-        err.status = res.status; err.code = j && j.code;
+        err.status = res.status;
+        err.keyless = keyless; err.code = j && j.code;
         throw err;
       });
     });
@@ -2785,7 +2823,7 @@
   function agMsgBox(box, text, retry) {
     clear(box);
     if (!text) return;
-    box.appendChild(el("span", { text: text }));
+    box.appendChild(pjRich(el("span"), text));
     if (retry) {
       var b = el("button", { type: "button", class: "a-retry", text: "Retry" });
       b.addEventListener("click", retry);
@@ -2810,16 +2848,28 @@
   }
   function agBusy(on) { ag.busy = on; agRowState(); }
 
-  function agLoad() {
-    ag.loading = true;
+  // quiet: a refresh, which redraws only when the list changed. auto: by the timer.
+  function agLoad(quiet, auto) {
+    ag.loading = !quiet;
     if (!ag.loaded) { $("a-state").textContent = "Loading agents\u2026"; $("a-state").hidden = false; $("a-scroll").hidden = true; }
     agRowState();
     return agApi("GET", "/api/agents").then(function (rows) {
-      ag.items = Array.isArray(rows) ? rows : []; ag.loaded = true;
-      agError(""); agRender();
-      if (!agToken()) { var nb = $("a-status"); clear(nb); nb.appendChild(el("div", { text: "To edit agents, use Open in the crew panel (SYSTEM section), or run `crew server open`." })); }
+      // A form or a question opened while the timer's answer was on its way.
+      if (auto && (ag.editing !== null || ag.confirmEl || ag.busy)) return;
+      var sig = JSON.stringify(rows);
+      if (quiet && !ag.failed && sig === ag.sig) return;
+      var act = document.activeElement, was = quiet && act && act.getAttribute && $("a-body").contains(act) ? [act.getAttribute("data-agent"), act.getAttribute("data-act")] : null;
+      ag.items = Array.isArray(rows) ? rows : []; ag.loaded = true; ag.sig = sig;
+      if (!quiet || ag.failed) agError("");
+      ag.failed = false;
+      agRender();
+      if (was) Array.prototype.forEach.call(agRowButtons(), function (b) { if (b.getAttribute("data-agent") === was[0] && b.getAttribute("data-act") === was[1]) b.focus(); });
+      if (!agToken()) { var nb = $("a-status"); clear(nb); nb.appendChild(pjRich(el("div"), agReadOnly("edit agents"))); }
     }).catch(function (e) {
       if (!ag.loaded) $("a-state").hidden = true;
+      // A message already on screen is not announced again by each tick of the timer.
+      if (auto && ag.failed) return;
+      ag.failed = true;
       agError("Could not load agents. " + (e && e.message ? e.message : ""), function () { agLoad(); });
     }).then(function () { ag.loading = false; agRowState(); });
   }
@@ -3266,7 +3316,7 @@
     var b = el("button", { type: "button", class: done ? "p-tick on" : "p-tick", "data-k": "tick-" + t.id,
       "aria-label": (done ? "Reopen" : "Mark done") + " T" + t.id + ": " + t.text });
     if (pj.pending["T" + t.id]) b.setAttribute("aria-disabled", "true");
-    b.appendChild(icon);
+    agLock(b).appendChild(icon);
     b.addEventListener("click", function () { pjSetStatus(t.id, t.status, done ? "open" : "done", false); });
     return b;
   }
@@ -3289,7 +3339,7 @@
         var b = el("button", { type: "button", class: "p-sm", "data-k": "st-" + s + "-" + t.id, "aria-pressed": s === t.status ? "true" : "false", text: PJ_STATUS[s] });
         if (pj.pending[key]) b.setAttribute("aria-disabled", "true");
         b.addEventListener("click", function () { pjSetStatus(t.id, t.status, s, false); });
-        set.appendChild(b);
+        set.appendChild(agLock(b));
       });
       var dates = [];
       [["Created", t.created], ["updated", t.updated], ["due", t.due], ["done", t.done_at]].forEach(function (d) {
@@ -3310,7 +3360,7 @@
     (m.triggers || []).forEach(function (t) { chips.appendChild(el("span", { class: "p-trig", text: pjTrigger(t) })); });
     var rm = el("button", { type: "button", class: "danger p-sm", "data-k": "rm-" + m.id, "aria-label": "Remove " + key + ": " + m.rule, text: "Remove" });
     if (pj.pending[key]) rm.setAttribute("aria-disabled", "true");
-    rm.addEventListener("click", function () { pjRetire(m); });
+    agLock(rm).addEventListener("click", function () { pjRetire(m); });
     var li = el("li", { class: "p-item p-rule" },
       el("div", null, pjOpenButton(key, m.rule),
         pjSub(m, (PJ_KIND[m.kind] || m.kind) + " \u00B7 importance " + m.importance + " \u00B7 " + uses), chips),
@@ -3333,8 +3383,9 @@
     var chips = el("div", { class: "p-trigs" });
     (m.triggers || []).forEach(function (t) { chips.appendChild(el("span", { class: "p-trig", text: pjTrigger(t) })); });
     var ok = el("button", { type: "button", class: "primary p-sm", "data-k": "ap-" + m.id, "aria-label": "Approve " + key + ": " + m.rule, text: "Approve" });
-    var no = el("button", { type: "button", class: "danger p-sm", "data-k": "rj-" + m.id, "aria-label": "Reject " + key + ": " + m.rule, text: "Reject" });
+    var no = el("button", { type: "button", class: "danger p-sm", "data-k": "rj-" + m.id, "aria-label": "Discard " + key + ": " + m.rule, text: "Discard" });
     if (pj.pending[key]) { ok.setAttribute("aria-disabled", "true"); no.setAttribute("aria-disabled", "true"); }
+    agLock(ok); agLock(no);
     ok.addEventListener("click", function () { pjApprove(m); });
     no.addEventListener("click", function () { pjRetire(m, true); });
     var li = el("li", { class: "p-item p-wait" },
@@ -3411,7 +3462,7 @@
     box.appendChild(un);
     if (!open.length) {
       if (pj.q) pjEmpty(box, done.length ? "No unfinished todo matches the search." : "No todo matches the search.");
-      else pjEmpty(box, "Nothing pending.", 'Add one with `crew todo add "..."`');
+      else pjEmpty(box, "Nothing pending.", 'Ask in the chat: "add a todo to ...". Or run `crew todo add "..."`.');
     }
     if (done.length) {
       var summary = el("summary", { "data-k": "det-done", text: "Done (" + done.length + "), removed after 30 days" });
@@ -3448,7 +3499,7 @@
     if (!shown.length) {
       if (pj.q) pjEmpty(box, waiting.length && !pj.unused ? "No approved memory matches the search." : "No memory matches the search.");
       else if (pj.unused) pjEmpty(box, "Every memory has been used recently, or is new.");
-      else pjEmpty(box, "Agents follow no saved memory.", 'Save one with `crew memory add "..." --why "..." --kind convention --topic ...`');
+      else pjEmpty(box, "Agents follow no saved memory.", 'Ask in the chat: "remember that ...". Or run `crew memory add "..." --why "..." --kind convention --topic ...`.');
     }
 
     $("p-unused").textContent = "Not used recently (" + idle.length + ")";
@@ -3556,7 +3607,7 @@
   }
   function rlItem(r) {
     var key = "R" + r.id, status = rlBadge(r), warning = rlWarning(r);
-    var drop = r.status === "pending" ? "Reject" : "Delete";
+    var drop = r.status === "pending" ? "Discard" : "Delete";
     var li = el("li", { class: "p-item r-item" },
       el("div", { class: "r-top" }, el("span", { class: "mono", text: key }), el("span", { class: "badge " + status[1], text: status[0] }),
         el("span", { class: "p-trig", text: pjAudience(r.audience) }),
@@ -3569,7 +3620,7 @@
     if (pj.confirm && pj.confirm.id === r.id) {
       var rev = pj.confirm.rev;
       li.appendChild(el("div", { class: "a-confirm", role: "group", "aria-label": drop + " " + key },
-        el("p", { text: (drop === "Reject" ? "Reject " + key + "? It is deleted permanently." : "Delete " + key + " permanently?") + " This cannot be undone." }),
+        el("p", { text: (drop === "Discard" ? "Discard " + key + "? It is deleted permanently." : "Delete " + key + " permanently?") + " This cannot be undone." }),
         el("div", { class: "a-row" },
           rlButton("uyes-" + r.id, drop, "danger", drop + " " + key + " permanently", function () { rlDelete(r.id, rev, drop); }),
           rlButton("uno-" + r.id, "Cancel", "", "Cancel, keep " + key, rlCloseConfirm))));
@@ -3587,6 +3638,7 @@
       pjSay(drop + " " + key + "? Confirm or cancel.");
     }));
     if (pj.pending[key]) Array.prototype.forEach.call(acts.children, function (b) { b.setAttribute("aria-disabled", "true"); });
+    Array.prototype.forEach.call(acts.childNodes, agLock);
     li.appendChild(acts);
     return li;
   }
@@ -3685,7 +3737,7 @@
       done: function () {
         if (pj.data) pj.data.rules = pj.data.rules.filter(function (x) { return x.id !== id; });
         rlWrote();
-        pj.toast = { text: "Rule " + key + (verb === "Reject" ? " rejected." : " deleted.") };
+        pj.toast = { text: "Rule " + key + (verb === "Discard" ? " discarded." : " deleted.") };
       },
       failText: "Could not " + verb.toLowerCase() + " " + key + "."
     });
@@ -3774,8 +3826,9 @@
       idle();
       pj.epoch++; pj.sig = "";
       var failed = function () {
-        e.err.textContent = key + " was not saved: " + pjWriteError(x);
-        pjSay(e.err.textContent, true);
+        var text = key + " was not saved: " + pjWriteError(x);
+        pjRich(e.err, text);
+        pjSay(text, true);
       };
       if (x.code !== "CONFLICT") {
         failed();
@@ -3798,7 +3851,7 @@
   }
 
   function rlAddError(text, field) {
-    $("r-form-err").textContent = field ? "" : text;
+    pjRich($("r-form-err"), field ? "" : text);
     $("r-text-err").textContent = field ? text : "";
     if (field) { $("r-text").setAttribute("aria-invalid", "true"); $("r-text").focus(); } else $("r-text").removeAttribute("aria-invalid");
     if (text) pjSay(text, true);
@@ -3890,6 +3943,7 @@
     var act = document.activeElement;
     var key = focusKey || (act && $("p-content").contains(act) ? act.getAttribute("data-k") : null);
     $("p-notoken").hidden = !!agToken();
+    agLock($("r-submit"));
     // On a rule, the page stays where it is: scroll anchoring would move it when the lists are rebuilt.
     var y = key && /^(o-R|rg-|det-r)/.test(key) ? window.scrollY : null;
     pjRenderRepos();
@@ -3930,7 +3984,7 @@
     });
   }
   function pjWriteError(e) {
-    if (e && e.status === 403) return "The dashboard token was rejected. Use Open in the crew panel (SYSTEM section), or run `crew server open`.";
+    if (e && e.status === 403) return e.keyless ? e.message : "The dashboard token was rejected. Use Open in the crew panel (SYSTEM section), or run `crew server open`.";
     if (!e || !e.status) return "The dashboard server did not answer.";
     if (e.code === "LIMIT") return RL_FULL;
     return e.message;
@@ -4012,9 +4066,9 @@
       send: function () { return agApi("POST", "/api/memories/" + m.id + "/retire", {}); },
       done: function () {
         pjDrop(waiting ? "pending" : "memories", m.id);
-        pj.toast = { text: "Memory " + key + (waiting ? " rejected." : " removed."), undo: function () { pjRestore(m, waiting); } };
+        pj.toast = { text: "Memory " + key + (waiting ? " discarded." : " removed."), undo: function () { pjRestore(m, waiting); } };
       },
-      failText: "Could not " + (waiting ? "reject " : "remove ") + key + "."
+      failText: "Could not " + (waiting ? "discard " : "remove ") + key + "."
     });
   }
   function pjRestore(m, waiting) {
@@ -4432,6 +4486,7 @@
     var names = baseCounts(idea.data.rounds.map(function (r) { return r.repo; })), sections = [], lists = [];
     open.forEach(function (c) {
       idFill(c);
+      [c.like, c.opBtn, c.select, c.discard, c.del].forEach(agLock);
       var s = idRound(c.round, names), at = sections.indexOf(s);
       if (at === -1) { at = sections.push(s) - 1; lists.push([]); }
       lists[at].push(c.node);
@@ -5378,14 +5433,19 @@
     });
   });
 
-  $("refresh").addEventListener("click", refresh);
+  $("refresh").addEventListener("click", function () { checkVersion(); refresh(); });
   $("auto").addEventListener("change", function (e) { setAuto(e.target.checked); });
   $("repo").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
   $("since").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
   $("more").addEventListener("click", function () { state.limit = Math.min(MAX_LIMIT, state.limit + STEP); refresh(); });
-  document.addEventListener("visibilitychange", function () { if (!document.hidden && state.timer && (state.tab === "overview" || state.tab === "project" || state.tab === "ideas" || state.tab === "findings" || state.tab === "context" || state.tab === "assets" || state.tab === "sessions")) refresh(); });
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) return;
+    checkVersion();
+    if (state.timer) refresh(true);
+  });
   setAuto($("auto").checked);
   // A link pasted into an open tab changes only the fragment: no new page load.
   window.addEventListener("hashchange", function () { agUseCode(agTakeCode()); });
+  checkVersion();
   if (!agPending) refresh(); // otherwise the redeem loads the tab
 })();

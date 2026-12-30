@@ -291,6 +291,7 @@ function parseArgv(argv) {
 // isTTY: whether the user is at a terminal. Only a caller in this process can set it. Returns the exit code.
 export async function runRules(argv, { isTTY = !!process.stdin.isTTY, out = console.log, err = console.error } = {}) {
   let db;
+  let cmd;
   let code = 0;
   const fail = (msg) => {
     err(`crew-rules: ${msg}`);
@@ -303,7 +304,7 @@ export async function runRules(argv, { isTTY = !!process.stdin.isTTY, out = cons
       return 0;
     }
     const { opts, pos } = parseArgv(argv);
-    const cmd = pos.shift() ?? "list";
+    cmd = pos.shift() ?? "list";
     if (!COMMANDS.includes(cmd)) throw new RangeError(`unknown command ${cmd} (see --help)`);
     if (!NO_TERMINAL.includes(cmd) && !isTTY) {
       throw new RangeError(`"${cmd}" needs a terminal (this shell has none, e.g. an agent shell). Use the dashboard Project tab.`);
@@ -362,7 +363,8 @@ export async function runRules(argv, { isTTY = !!process.stdin.isTTY, out = cons
       }
     }
   } catch (e) {
-    if (e?.code === "NO_SQLITE") out(e.message);
+    // A read says why and stops; a write failed.
+    if (e?.code === "NO_SQLITE" && ["list", "show"].includes(cmd)) out(e.message);
     else {
       const msg = String(e?.message ?? e);
       fail(/database is locked|busy/i.test(msg) ? "crew db busy, retry" : msg);

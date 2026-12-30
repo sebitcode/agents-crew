@@ -31,7 +31,7 @@ Commands:
   add <rule...>         add a memory; needs --why, --kind and at least one trigger
   edit <id> [rule...]   change rule and/or flags; trigger flags replace ALL triggers
   supersede <old> <new> old memory is retired in favour of new (same scope and repo)
-  rm <id...>            remove
+  rm <id...>            remove for good; an approved memory needs your own terminal (else retire it)
   retire <id...>        stop injecting, keep the row (no replacement)
   restore <id...>       bring back a retired memory (not one replaced by another); needs your own
                         terminal (Undo in the panel or dashboard covers only a discard just made there)
@@ -221,18 +221,24 @@ try {
     supersede(db, a, b);
     console.log(`memory M${a} superseded by M${b}`);
   } else if (cmd === "rm") {
-    let missing = 0;
+    let failed = 0;
     for (const id of ids(pos)) {
+      // Permanent, so an approved one is the user's to remove. Retiring it can be undone.
+      if (!process.stdin.isTTY && getMemory(db, id)?.pending === 0) {
+        console.error(`crew-memory: memory M${id} is approved: "rm" needs a terminal (this shell has none, e.g. an agent shell). Use "retire M${id}": restore undoes it.`);
+        failed++;
+        continue;
+      }
       const r = removeMemoryResult(db, id);
       if (!r.found) {
         console.error(`crew-memory: memory M${id} not found`);
-        missing++;
+        failed++;
         continue;
       }
       console.log(`memory M${id} removed`);
       if (r.orphaned.length) console.log(`${r.orphaned.map((n) => `M${n}`).join(", ")} stay retired (their replacement was removed)`);
     }
-    if (missing) process.exitCode = 1;
+    if (failed) process.exitCode = 1;
   } else if (cmd === "retire" || cmd === "restore" || cmd === "approve") {
     for (const id of ids(pos)) {
       try {
@@ -278,7 +284,8 @@ try {
     }
   }
 } catch (e) {
-  if (e?.code === "NO_SQLITE") {
+  // A read says why and stops; a write failed.
+  if (e?.code === "NO_SQLITE" && ["show", "search", "list"].includes(cmd)) {
     console.log(e.message);
     process.exit(0);
   }

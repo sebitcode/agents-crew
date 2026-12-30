@@ -861,7 +861,7 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
       return;
     }
 
-    if (url.pathname === "/api/health") return sendJson(res, 200, { ok: true, app: "agents-crew-dashboard", pid: process.pid });
+    if (url.pathname === "/api/health") return sendJson(res, 200, { ok: true, app: "agents-crew-dashboard", pid: process.pid, version: VERSION });
 
     if (url.pathname === "/api/open-code" || url.pathname === REDEEM_PATH) return fail(res, 405, "method not allowed", { Allow: "POST" });
 

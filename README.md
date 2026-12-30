@@ -88,10 +88,14 @@ Uninstall:
 - Claude Code: `claude plugin uninstall agents-crew@agents-crew-marketplace`
 - Codex: `codex plugin remove agents-crew@agents-crew-marketplace`
 - OpenCode: after the one-line installer, `node ~/.config/opencode/agents-crew/scripts/install-opencode.mjs --uninstall --global`
-  (use your `$XDG_CONFIG_HOME` if you set it); from a clone, `pnpm opencode:uninstall --global`, see [OpenCode](#opencode)
+  (use your `$XDG_CONFIG_HOME` if you set it); from a clone, `pnpm opencode:uninstall --global`, see [OpenCode](#opencode).
+  In PowerShell: `node "$HOME\.config\opencode\agents-crew\scripts\install-opencode.mjs" --uninstall --global`
 - `PATH` entry: on Windows, remove `.agents-crew\bin` from your user `Path` (Start > "Edit environment
   variables for your account"). On macOS and Linux, delete the lines from `# >>> agents-crew PATH >>>`
   to `# <<< agents-crew PATH <<<` in your shell profile (with fish, delete `conf.d/agents-crew.fish`).
+- Your own crew agents: Claude Code keeps the copies in `~/.claude/agents/` (`$CLAUDE_CONFIG_DIR/agents`
+  if set) after the uninstall. To remove them, delete the files there that have the same names as those
+  in `~/.agents-crew/agents/`.
 
 Manual steps: [Claude Code](#claude-code), [Codex](#codex), [OpenCode](#opencode).
 
@@ -261,7 +265,7 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
 - `agents/crew-*.md` — one file per role (Claude Code; converted for OpenCode).
 - `commands/` — `crew` (run a task with the crew), `crew-plan` (show the
   dispatch plan only), `crew-roles` (list roles), `crew-log` (what the crew did), `crew-stats` (stats),
-  `crew-dashboard` (dashboard URL), `crew-config` (effective routes),
+  `crew-dashboard` (dashboard URL, open it), `crew-config` (effective routes),
   `crew-setup` (companion tools), `crew-init` (set up the current repo),
   `crew-note` (context notes), `crew-todo` (todos), `crew-memory` (memories), `crew-rules` (rules), `crew-ideas` (ideas),
   `crew-design` (design UI variants before building), `crew-cli` (run the `crew` CLI), `crew-findings` (findings).
@@ -292,7 +296,7 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
 - `scripts/install-opencode.mjs` — installer for OpenCode.
 - `scripts/validate.mjs` — `pnpm validate`: checks manifests, versions and docs against `agents/`.
 - `test/` — `node:test` suites (`pnpm test`).
-- `.github/workflows/ci.yml` — CI matrix on Ubuntu and Windows.
+- `.github/workflows/ci.yml` — CI matrix on Ubuntu and Windows. macOS is not covered by CI.
 - `CHANGELOG.md` — release notes.
 
 ## Compatibility
@@ -316,7 +320,7 @@ PATH comes from the SessionStart hook, so it needs hooks. Without hooks, run
 The hooks inject the protocol and the full role roster at the start of every
 chat, resume, `/clear` and compaction: each role with what it does, when to use
 it, its default tier and effort, and whether it edits files, plus the tier to
-model mapping (about 950 tokens). The roster is built at run time from
+model mapping (about 2,000 tokens). The roster is built at run time from
 `agents/*.md` and the skill's `routing.md` and `platforms.md`, so it always
 matches them. A short reminder is also added on each prompt, so the lead keeps
 delegating after long sessions. In Claude Code a
@@ -493,7 +497,8 @@ Open it with `/crew-panel`, or with **Open crew** in the band above the prompt.
   terminal cannot show images, such as Windows Terminal. It does not change how Claude Code shows
   `[Image #1]`.
 - Codex and OpenCode have no panel. Ask in chat, "learn from this session". Approve the rows in the
-  dashboard Project tab.
+  dashboard Project tab: ask in the chat to open the dashboard (`crew server open`), then press the
+  button yourself.
 - It needs Claude Code 2.1.287 or newer. Without the panel, the `crew` CLI and the dashboard do the same.
 - Set `AGENTS_CREW_PANEL=off` to turn it off.
 
@@ -541,7 +546,7 @@ Budget (optional, advisory): warn when a chat or a day gets expensive. Never blo
 Commands (from a clone, `pnpm crew:config`, `pnpm crew:stats`, `pnpm crew:dashboard-status`):
 
 - `/agents-crew:crew-stats [--since ISO] [--repo PATH]` - stats per role and model.
-- `/agents-crew:crew-dashboard` - dashboard URL, or why it is not running. It never starts a server.
+- `/agents-crew:crew-dashboard` - dashboard URL, or why it is not running. When you ask, it opens it with its key (`crew server open`).
 - `/agents-crew:crew-config [--json]` - effective routes table, config files and warnings.
 - `/agents-crew:crew-note [add <text> | rm <id> | edit <id> | search <query> | categories | list | prune]` - context notes (see Notes, todos and memories).
 - `/agents-crew:crew-todo [add <text> | done <id> | start <id> | block <id> | reopen <id> | edit <id> | rm <id> | search <query> | list]` - todos.
@@ -549,7 +554,7 @@ Commands (from a clone, `pnpm crew:config`, `pnpm crew:stats`, `pnpm crew:dashbo
 - `/agents-crew:crew-memory [add <rule> --why <reason> --kind K --topic a,b | edit <id> | supersede <old> <new> | retire <id> | rm <id> | show <id> | search <query> | list [--pending]]` - memories. Approve them in the panel, the dashboard or your own terminal.
 - `/agents-crew:crew-rules [add <rule> --why <reason> --audience lead|all|<role> | list [--all] | show <id>]` - rules (see [Rules](#rules)).
 - `/agents-crew:crew-ideas [list | show <id> | names | status <id> <status>]` - the dreamer's ideas and the opinions on them (see [Ideas](#ideas)).
-- `/agents-crew:crew-findings [list [--kind K] | show <id> | status <id> <status> | save --file <path>]` - findings of every kind (see [Findings](#findings)).
+- `/agents-crew:crew-findings [list [--status S] [--kind K] [--all] | show <id> | status <id> <status> | save --file <path>]` - findings of every kind (see [Findings](#findings)).
 
 ### Stats database and dashboard
 
@@ -621,7 +626,8 @@ with Approve and Reject buttons. Mark a todo done or change its status, and remo
 longer need. Everything except Approve has undo; use Remove for an approved rule. A removed or rejected rule is retired, not deleted:
 `crew memory restore <id>`, in your own terminal, brings it back (a rejected one goes back to waiting).
 It is also where you add, approve, turn off and remove your [rules](#rules).
-Changes need the same token as the Agents tab, so open the dashboard with `crew server open`.
+Changes need the same token as the Agents tab. Ask in the chat to open the dashboard: the agent runs
+`crew server open`, which only opens the page, and you press the button. You can also run it yourself.
 
 The **Agents** tab lists the plugin agents and your custom agents. You can edit
 an agent's description, tools and prompt, add an agent, disable or remove one,
@@ -690,7 +696,7 @@ Security:
 - It refuses cross-site requests. Writes (agents, todos, memories, rules, ideas, your opinions on
   ideas, findings and stopping the server) need a per-server token (see the Agents tab above).
 - It has no login. On a shared machine, other local users can read it, including
-  your notes, todos and memories. Findings and Assets are the exception: reading them needs the token.
+  your notes, todos, memories and backed-up chats. Findings and Assets are the exception: reading them needs the token.
 - The Assets tab does not show files that look like secrets, or files with a hard link. It only counts
   them. The secret check goes by name and is a best effort, not a safe list: a secret inside `notes.txt`
   is shown.
@@ -1042,6 +1048,8 @@ approve it.
 - Approve it in the crew panel, in the dashboard Project tab, or run `crew memory approve <id>` in your own
   terminal. Approving needs a terminal, as rules do. `approve` is refused in an agent shell and in
   `/agents-crew:crew-memory`.
+- `crew memory rm <id>` removes a memory for good. For an approved one it needs your own terminal, as
+  `approve` does; an agent retires it instead. A pending one needs no terminal.
 - Reject it with `crew memory retire <id>` (or Reject in the dashboard, Discard in the panel). Use Undo
   in the panel or dashboard right after a discard; else `crew memory restore <id>` in your own
   terminal; it goes back to waiting. `restore` needs your own terminal: it is refused
@@ -1175,7 +1183,6 @@ transcripts already recorded, or `*.jsonl` files in a `--dir` you give.
   backups go first. `keep_days` and `max_mb` go only in your own `config.json`, because the store is
   shared by every project: `{ "backup": { "enabled": true, "keep_days": 90, "max_mb": 500 } }`.
   A repo's `.agents-crew.json` can only set `backup.enabled` to `false`.
-$&
 - `AGENTS_CREW_BACKUP=off` turns it off. The status summary shows `[on] backups N (X MB)`.
 - Dashboard: the **Sessions** tab lists the backups by day, with search by title or repo, and
   downloads the raw JSONL. Each chat has two views: **Conversation** reads like a chat (tool calls
@@ -1204,8 +1211,8 @@ pnpm crew:backup prune               # apply keep_days and max_mb now
 - Node.js 18+ on `PATH`. Hooks and the scripts in `scripts/` run with `node`.
 - Node.js 22.13+ is needed for what uses `crew.db` through the built-in `node:sqlite`: notes,
   todos, memories, rules, ideas, findings, `crew db`, `pnpm crew:stats` and the dashboard
-  (`pnpm crew:ui` and the auto start). On older Node the scripts print a message and stop, and the
-  hooks skip the dashboard.
+  (`pnpm crew:ui` and the auto start). On older Node the scripts print a message and stop (a command
+  that writes ends with exit code 1), and the hooks skip the dashboard.
 - [pnpm](https://pnpm.io) for scripts. Do not use npm or yarn.
 
 Check the plugin with:
@@ -1267,7 +1274,8 @@ pnpm opencode:install --global                            # all projects ($XDG_C
 pnpm opencode:uninstall --global                          # remove
 ```
 
-Items are namespaced under `agents-crew/`, for example `/agents-crew/crew`.
+Items are namespaced under `agents-crew/`, for example `/agents-crew/crew`. The installer writes
+`/agents-crew/<id>` where the files say `/agents-crew:<id>`.
 
 OpenCode does not expand `${CLAUDE_PLUGIN_ROOT}`, so the installer writes into each command the
 absolute path of the folder it runs from, such as your clone. If you move or delete that folder,

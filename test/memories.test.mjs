@@ -421,8 +421,59 @@ test("memories: cli add, edit, supersede, rm, search, list and errors", { skip }
     assert.equal(r.status, 1, args.join(" "));
     assert.match(r.stderr, /crew-memory:/, args.join(" "));
   }
-  assert.match(cli(dir, ["rm", "M2", ...at]).stdout, /M1 stay retired/);
+  assert.match(ttyCli(dir, ["rm", "M2", ...at]).stdout, /M1 stay retired/);
   assert.equal(cli(dir, ["--help"]).status, 0);
+});
+
+test("memories: cli rm of an approved memory needs a terminal; pending ones and retire do not", { skip }, async () => {
+  const dir = tmp("mem-rm-");
+  const repo = mkRepo();
+  const at = ["--cwd", repo];
+  const add = (source, rule, topics) => assert.equal(cli(dir, ["add", ...at, "--why", "w", "--kind", "gotcha", "--topic", topics, "--source", source, rule]).status, 0);
+  add("user", "use pnpm not npm", "pnpm");
+  add("lead", "name files in kebab case", "naming");
+  const refused = cli(dir, ["rm", "M1", "M2", ...at]);
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stderr, /M1 is approved.*needs a terminal.*retire M1/);
+  assert.match(refused.stdout, /memory M2 removed/);
+  assert.equal(cli(dir, ["retire", "M1", ...at]).status, 0);
+  assert.equal(cli(dir, ["rm", "M1", ...at]).status, 1); // retired: restore could still undo it
+  assert.match(ttyCli(dir, ["rm", "M1", ...at]).stdout, /memory M1 removed/);
+});
+
+// ---- without node:sqlite ----
+
+test("stores: without node:sqlite a write exits 1 and a read exits 0", () => {
+  const dir = tmp("nosql-");
+  const at = ["--cwd", mkRepo()];
+  const file = join(dir, "in.json");
+  writeFileSync(file, "{}");
+  // Node 18 has no node:sqlite and does not know the flag.
+  const off = HAS ? ["--no-experimental-sqlite"] : [];
+  const tty = ["--import", "data:text/javascript,process.stdin.isTTY=true"];
+  const stores = {
+    rules: { reads: [["list"], ["show", "1"]], writes: [["add", "x"], ["edit", "1", "y"], ["approve", "1"], ["off", "1"], ["rm", "1"]] },
+    todo: { reads: [["list"], ["search", "x"]], writes: [["add", "x"], ["done", "1"], ["start", "1"], ["block", "1"], ["reopen", "1"], ["edit", "1", "y"], ["rm", "1"]] },
+    memory: {
+      reads: [["list"], ["show", "1"], ["search", "x"]],
+      writes: [["add", "x", "--why", "w", "--kind", "gotcha", "--always"], ["edit", "1", "y"], ["supersede", "1", "2"], ["rm", "1"], ["retire", "1"], ["restore", "1"], ["approve", "1"]],
+    },
+    notes: { reads: [["list"], ["search", "x"], ["categories"]], writes: [["add", "x"], ["add", "--kind", "todo", "x"], ["edit", "1", "y"], ["rm", "1"], ["prune"]] },
+    ideas: { reads: [["list"], ["show", "1"], ["names"], ["brief", "1"]], writes: [["save", "--file", file], ["opine", "--file", file], ["status", "1", "liked"], ["rm", "1"]] },
+    findings: { reads: [["list"], ["show", "1"]], writes: [["save", "--file", file], ["status", "1", "fixed"], ["rm", "1"]] },
+  };
+  const wrong = [];
+  for (const [name, { reads, writes }] of Object.entries(stores)) {
+    const script = join(REPO, "scripts", `crew-${name}.mjs`);
+    for (const [want, list] of [[0, reads], [1, writes]]) {
+      for (const args of list) {
+        const r = spawnSync(process.execPath, [...off, ...tty, script, ...args, ...at], { env: crewEnv(dir), encoding: "utf8", timeout: 20000 });
+        const said = /Needs Node 22\.13|needs Node 22\.13/.test(r.stdout + r.stderr);
+        if (r.status !== want || !said) wrong.push(`${name} ${args[0]}: exit ${r.status}, want ${want}; ${r.stderr.trim()}`);
+      }
+    }
+  }
+  assert.deepEqual(wrong, []);
 });
 
 test("crew-notes: moved kinds still work on add and point to the new CLIs elsewhere", { skip }, async () => {

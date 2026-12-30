@@ -2,8 +2,8 @@
 // crew: one command for logs, stats, notes, todos, memories, rules, ideas, findings, backups, dashboard, assets, database, config, agents, setup and updates.
 // Subcommands load lazily so `crew log` stays fast.
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { ROOT } from "./hooks/lib.mjs";
 
 const USAGE = `Usage: crew <command> [args]
@@ -62,7 +62,22 @@ function version() {
   }
 }
 
-async function main(argv) {
+// The panel starts node in the plugin's folder (Windows looks for a program in the current folder first)
+// and names the repo here. First argument only, and applied before anything reads the current folder.
+function enterCwd(argv) {
+  if (!argv[0]?.startsWith("--cwd=")) return argv;
+  const dir = argv[0].slice("--cwd=".length);
+  if (!isAbsolute(dir) || !statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return null;
+  process.chdir(dir);
+  return argv.slice(1);
+}
+
+async function main(args) {
+  const argv = enterCwd(args);
+  if (argv === null) {
+    process.stderr.write(`crew: --cwd needs an absolute existing folder, got ${JSON.stringify(args[0].slice("--cwd=".length))}\n`);
+    return 2;
+  }
   const [cmd, ...rest] = argv;
   if (cmd === undefined || cmd === "help" || cmd === "--help" || cmd === "-h") {
     process.stdout.write(`${USAGE}\n`);

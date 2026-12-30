@@ -131,13 +131,29 @@ describe("scripts/install.mjs", () => {
     assert.deepEqual(box.called(), [...CODEX, ...CODEX]);
   });
 
+  test("codex: a marketplace that is there already does not stop the upgrade", () => {
+    const box = sandbox(["codex"], { FAKE_FAIL: "marketplace add" });
+    const r = box.run();
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /codex: ok - installed/);
+    assert.deepEqual(box.called(), CODEX);
+  });
+
+  test("codex: a marketplace that cannot be added ends with an error", () => {
+    const box = sandbox(["codex"], { FAKE_FAIL: "codex plugin marketplace" });
+    const r = box.run();
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /codex: FAILED - marketplace add failed/);
+    assert.deepEqual(box.called(), CODEX.slice(0, 2));
+  });
+
   test("codex: a failing step is reported, not claimed as installed", () => {
-    for (const [fail, steps] of [["marketplace add", 1], ["marketplace upgrade", 2], ["plugin add", 3]]) {
+    for (const [fail, steps] of [["marketplace upgrade", 2], ["plugin add", 3]]) {
       const box = sandbox(["codex"], { FAKE_FAIL: fail });
       const r = box.run();
       assert.equal(r.status, 1);
       assert.match(r.stdout, /codex: FAILED/);
-      if (steps > 1) assert.match(r.stdout, /from the Codex plugin directory/);
+      assert.match(r.stdout, /from the Codex plugin directory/);
       assert.deepEqual(box.called(), CODEX.slice(0, steps));
     }
   });

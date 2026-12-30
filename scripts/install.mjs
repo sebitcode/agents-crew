@@ -71,10 +71,19 @@ function installCodex(dry) {
     return failed("codex CLI not found on PATH");
   }
   const run = { dry, log, run: "codex" };
-  if (!runSteps(bin, [["plugin", "marketplace", "add", REPO]], run)) return failed("marketplace add failed, see above");
-  if (!runSteps(bin, codexUpdateSteps(), run)) {
-    return failed(`plugin not installed, see above. Install or update ${SLUG} from the Codex plugin directory.`);
+  // `marketplace add` fails when the marketplace is there already: the upgrade that follows decides.
+  const add = ["plugin", "marketplace", "add", REPO];
+  log(showCommand(bin, add));
+  let added = true;
+  if (!dry) {
+    const res = runBin(bin, add);
+    added = !res.error && res.status === 0;
+    if (!added) log("marketplace add failed; trying to upgrade an existing marketplace");
   }
+  const notInstalled = `plugin not installed, see above. Install or update ${SLUG} from the Codex plugin directory.`;
+  const [upgrade, install] = codexUpdateSteps();
+  if (!runSteps(bin, [upgrade], run)) return failed(added ? notInstalled : "marketplace add failed, see above");
+  if (!runSteps(bin, [install], run)) return failed(notInstalled);
   if (dry) return done("would install the plugin");
   return done("installed. Restart Codex, and trust the plugin's hooks when Codex asks.");
 }
