@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, describe, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { REPO, crewEnv, repoUrl, rmTemp, tempDir } from "./helpers.mjs";
 
 const { runSetup, CODEGRAPH_SHA256 } = await import(repoUrl("scripts/lib/toolchain.mjs"));
@@ -689,6 +689,11 @@ function pyContext(platform, { python3 = null, python = null, managed = null, br
 
 describe("python.mjs", () => {
   const plan = async (box) => planPython(box.ctx, box.run, await checkPython(box.ctx, box.run));
+
+  // pyContext drops the drive letter, and the temp folder can be on another drive than the repo (GitHub runners).
+  const cwd = process.cwd();
+  before(() => process.chdir(tmpdir()));
+  after(() => process.chdir(cwd));
 
   test("shadowed: PATH only, then the managed python3 is first", { skip: !win && "needs Windows" }, async () => {
     for (const first of ["broken", "Python 3.9.0"]) {
