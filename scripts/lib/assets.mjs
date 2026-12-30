@@ -6,8 +6,9 @@ import { createHash } from "node:crypto";
 import { constants, createReadStream, lstatSync } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
-import { findOnPath, gitRoot } from "../hooks/lib.mjs";
+import { findOnPath, gitRoot, unsafeRoot } from "../hooks/lib.mjs";
 import { IMAGE_REF_RE, extractImage, foldText, validTranscript } from "./backup.mjs";
 import { isNetworkPath } from "./preview.mjs";
 import { groupOptions, killTree } from "./child-tree.mjs";
@@ -216,7 +217,7 @@ function gitFiles(git, root, env) {
   });
 }
 
-function assertRepo(root) {
+export function assertRepo(root) {
   let link;
   try {
     link = lstatSync(join(root, ".git")).isSymbolicLink();
@@ -448,22 +449,31 @@ const accepted = async (root, path) => {
 };
 
 // The git root of the first cwd of these transcripts that has one, or null.
+// Each distinct cwd is looked up once: a transcript can switch between two of them on every line.
+const MAX_CWDS = 50;
+const LINES_PER_TURN = 500;
+
 async function firstRoot(files) {
+  const seen = new Set();
+  let lines = 0;
   let bytes = MAX_CHAT_BYTES;
   for (const { path, size } of files) {
     if (bytes <= 0) break;
-    let cwd = null;
     for await (const line of fileLines(path, Math.min(size, bytes))) {
+      if (++lines % LINES_PER_TURN === 0) await nextTurn();
       let entry;
       try {
         entry = JSON.parse(line.toString("utf8"));
       } catch {
         continue;
       }
-      if (entry?.cwd === cwd || !workFolder(entry?.cwd)) continue;
-      cwd = entry.cwd;
+      const cwd = entry?.cwd;
+      if (seen.has(cwd) || !workFolder(cwd)) continue;
+      seen.add(cwd);
       const root = gitRoot(cwd);
-      if (root) return root;
+      // A home folder or drive that is a repo (dotfiles) is never the repo of a chat.
+      if (root && !unsafeRoot(root)) return root;
+      if (seen.size === MAX_CWDS) return null;
     }
     bytes -= Math.min(size, bytes);
   }

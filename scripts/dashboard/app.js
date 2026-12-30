@@ -2666,7 +2666,7 @@
   // from the address bar and redeemed for the write token, which is kept in sessionStorage for this tab.
   // The server never puts the token in the page or in a URL.
   var agTokenValue = "", agPending = null, agWas = ""; // agPending: the redeem, while it runs
-  var agOpen = null; // what the redeemed link asked to show
+  var linkTarget = null; // what the redeemed link asked to show
   try { agTokenValue = sessionStorage.getItem("crew-token") || ""; } catch (e) { agTokenValue = ""; }
 
   // Takes the code out of the address bar.
@@ -2699,7 +2699,7 @@
         var j = JSON.parse(r.text);
         if (!j || typeof j.token !== "string" || !j.token) throw new Error("no token");
         agTokenValue = j.token;
-        if (j.open && typeof j.open === "object") agOpen = j.open;
+        if (j.open && typeof j.open === "object") linkTarget = j.open;
         try { sessionStorage.setItem("crew-token", agTokenValue); } catch (e) { /* storage blocked: token lasts until reload */ }
       })
       .catch(function (e) {
@@ -2733,8 +2733,8 @@
     find.rejected = false; find.error = null; find.sig = ""; idea.sig = ""; pj.sig = "";
     assets.rejected = false; assets.error = null;
     clear($("a-status"));
-    var open = agOpen;
-    agOpen = null;
+    var open = linkTarget;
+    linkTarget = null;
     if (open) asOpenLink(open); else selectTab(state.tab, false);
   }
   agUseCode(agTakeCode());

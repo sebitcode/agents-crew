@@ -1,6 +1,7 @@
 // Assets of an untrusted repo and images of a chat. Real git and temporary folders only.
 import assert from "node:assert/strict";
 import childProcess, { execFileSync } from "node:child_process";
+import fs from "node:fs";
 import { existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -487,6 +488,68 @@ describe("chatImages", () => {
     const file = chat(root, Array.from({ length: 230 }, (_, i) => [image(`n${i}`)]));
     const found = await chatImages(file);
     assert.deepEqual([found.length, found[0].name, found.at(-1).name], [A.MAX_CHAT_IMAGES, "Pasted 230", "Pasted 31"]);
+  });
+
+  test("a home folder that is a repo is never the chat's repo", async () => {
+    const home = repo({ "a.png": "x", "loose/b.png": "x" });
+    const saved = [process.env.HOME, process.env.USERPROFILE];
+    process.env.HOME = process.env.USERPROFILE = home;
+    try {
+      const only = chat(join(home, "loose"), [[use("1", "Bash", { command: "ls b.png ../a.png" })]]);
+      assert.equal(await A.chatRoot(only), null);
+      assert.deepEqual(await chatImages(only), []);
+      // The next cwd counts.
+      const file = chat(home, [[text("hi")]]);
+      writeFileSync(file, `${readFileSync(file, "utf8")}${JSON.stringify({ cwd: root, message: { content: [use("1", "Bash", { command: "ls shot.png" })] } })}\n`);
+      assert.equal(await A.chatRoot(file), root);
+      assert.deepEqual((await chatImages(file)).map((i) => i.path), ["shot.png"]);
+    } finally {
+      [process.env.HOME, process.env.USERPROFILE] = saved;
+    }
+  });
+
+  // Lines that only change the cwd, between folders without a repo.
+  const cwdLines = (folders, count) => {
+    const file = join(base, "chats", `s${++chats}.jsonl`);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, Array.from({ length: count }, (_, i) => `${JSON.stringify({ cwd: folders[i % folders.length] })}\n`).join(""));
+    return file;
+  };
+  // How often the folders were looked at for a .git.
+  async function lookups(folders, run) {
+    const wanted = new Set(folders.map((f) => join(f, ".git")));
+    const { lstatSync } = fs;
+    let count = 0;
+    await patched(fs, { lstatSync: (path, ...rest) => (wanted.has(path) && count++, lstatSync(path, ...rest)) }, run);
+    return count;
+  }
+
+  test("each cwd is looked up once, and at most 50 of them", async () => {
+    const two = [join(base, "none-a"), join(base, "none-b")];
+    const file = cwdLines(two, 200);
+    assert.equal(await lookups(two, async () => assert.equal(await A.chatRoot(file), null)), 2);
+    const many = Array.from({ length: 80 }, (_, i) => join(base, `none${i}`));
+    const long = cwdLines(many, 80);
+    assert.equal(await lookups(many, async () => assert.equal(await A.chatRoot(long), null)), 50);
+  });
+
+  test("the event loop runs while the cwd of a long transcript is looked for", async () => {
+    const two = [join(base, "none-a"), join(base, "none-b")];
+    const wanted = new Set(two.map((f) => join(f, ".git")));
+    const file = join(base, "chats", "short-lines.jsonl");
+    mkdirSync(dirname(file), { recursive: true });
+    // Short lines between the two cwds, all in one read of the file: only a yield of our own gives turns.
+    const cwd = (at) => `${JSON.stringify({ cwd: at })}\n`;
+    writeFileSync(file, cwd(two[0]) + "{}\n".repeat(20_000) + cwd(two[1]));
+    let turns = 0;
+    let running = true;
+    const tick = () => running && (turns++, setImmediate(tick));
+    setImmediate(tick);
+    const at = [];
+    const { lstatSync } = fs;
+    await patched(fs, { lstatSync: (path, ...rest) => (wanted.has(path) && at.push(turns), lstatSync(path, ...rest)) }, () => A.chatRoot(file));
+    running = false;
+    assert.ok(at[1] - at[0] >= 30, `${at[1] - at[0]} turns`);
   });
 
   test("a transcript that is not there", async () => {

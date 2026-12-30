@@ -9,7 +9,7 @@ import { createReadStream } from "node:fs";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { gitRoot, unsafeRoot } from "../hooks/lib.mjs";
-import { ASSET_SORTS, ASSET_TYPES, DEFAULT_LIMIT, MAX_ASSETS, chatRoot, listAssets, openAsset, resolveFolder } from "../lib/assets.mjs";
+import { ASSET_SORTS, ASSET_TYPES, DEFAULT_LIMIT, MAX_ASSETS, assertRepo, chatRoot, listAssets, openAsset, resolveFolder } from "../lib/assets.mjs";
 import { IMAGE_REF_RE, extractImage, validTranscript } from "../lib/backup.mjs";
 import { canonRepo } from "../lib/notes.mjs";
 import { isNetworkPath } from "../lib/preview.mjs";
@@ -36,9 +36,9 @@ const DESTS = { image: ["image"], video: ["video", "audio"], audio: ["video", "a
 const STATUS = {
   BAD_INPUT: 400, BAD_PATH: 400, HIDDEN: 400, NOT_ASSET: 400, BAD_FOLDER: 400,
   UNKNOWN_REPO: 404, NOT_FOUND: 404, NO_GIT: 409, GIT_REFUSED: 409, TOO_LARGE: 413, TOO_SOON: 429,
-  GIT_FAILED: 500, OPEN_FAILED: 500, STARTING: 503,
+  GIT_FAILED: 500, OPEN_FAILED: 500, STARTING: 503, BUSY: 503,
 };
-const RETRY = new Set(["TOO_SOON", "STARTING"]);
+const RETRY = new Set(["TOO_SOON", "STARTING", "BUSY"]);
 const IMAGE_ERRORS = { ENOENT: "NOT_FOUND", EINVAL: "BAD_INPUT", EMEDIA: "NOT_ASSET", E2BIG: "TOO_LARGE" };
 
 const error = (code, message) => Object.assign(new Error(message), { code });
@@ -121,13 +121,17 @@ async function repoOfChat(repo, transcript) {
   return root && isAbsolute(repo) && canonRepo(root) === canonRepo(repo) ? { root } : null;
 }
 
+// Each read holds one line of up to MAX_LINE_BYTES.
+const MAX_TRANSCRIPT_READS = 2;
+let transcriptReads = 0;
+
 // Line `wanted` of a transcript, counted from 0 and split at "\n" only; empty when there is none.
-async function transcriptLine(path, wanted) {
+async function transcriptLine(path, wanted, signal) {
   const parts = [];
   let line = 0;
   let size = 0;
   // No limit on the way there: a ref counts from the start of the file.
-  for await (const chunk of createReadStream(path, { highWaterMark: MB })) {
+  for await (const chunk of createReadStream(path, { highWaterMark: MB, signal })) {
     let start = 0;
     while (line < wanted) {
       const nl = chunk.indexOf(10, start);
@@ -147,22 +151,27 @@ async function transcriptLine(path, wanted) {
 }
 
 // The image block that `ref` names. Nothing else of the transcript leaves this function.
-async function transcriptImage({ transcript, ref }) {
+async function transcriptImage({ transcript, ref }, signal) {
   if (!IMAGE_REF_RE.test(ref)) throw error("BAD_INPUT", "ref must look like 12.0 or 12.0.1");
   const file = localTranscript(transcript);
+  if (transcriptReads >= MAX_TRANSCRIPT_READS) throw error("BUSY", "too many images of a chat are being read");
+  transcriptReads++;
   try {
-    const line = await transcriptLine(file.path, Number(ref.split(".")[0]));
+    const line = await transcriptLine(file.path, Number(ref.split(".")[0]), signal);
     const { media_type: mime, data } = extractImage(line, ref.replace(/^\d+/, "0"));
     return { type: "image", mime, size: data.length, read: async (at, length) => data.subarray(at, at + length), close: async () => {} };
   } catch (e) {
     if (e.code === "TOO_LARGE") throw e;
     throw error(IMAGE_ERRORS[e.code] ?? "NOT_FOUND", IMAGE_ERRORS[e.code] ? e.message : "the transcript cannot be read");
+  } finally {
+    transcriptReads--;
   }
 }
 
 // What a ticket or a link points at, opened: { type, mime, size, read(at, length), close() }.
-async function openTarget(target) {
-  if (target.transcript !== undefined) return transcriptImage(target);
+async function openTarget(target, signal) {
+  if (target.transcript !== undefined) return transcriptImage(target, signal);
+  assertRepo(target.repo);
   const { handle, ...info } = await openAsset(target.repo, target.path);
   const read = async (at, length) => {
     const { buffer, bytesRead } = await handle.read(Buffer.allocUnsafe(length), 0, length, at);
@@ -245,7 +254,8 @@ export function createAssetRoutes({
     const key = canonRepo(given);
     const known = knownRepos();
     const listed = known.find((r) => canonRepo(r) === key) ?? known.find((r) => canonRepo(rootOf(r)) === key);
-    return listed === undefined ? null : { root: rootOf(listed), listed };
+    // A listed home folder or drive is refused, whatever it holds.
+    return listed === undefined || unsafeRoot(listed) ? null : { root: rootOf(listed), listed };
   }
 
   const unknownRepo = () => error("UNKNOWN_REPO", "repo must be one of the repos the dashboard lists");
@@ -296,7 +306,9 @@ export function createAssetRoutes({
   }
 
   async function text(res, params) {
-    const { handle, type } = await openAsset(findRepo(params.get("repo") ?? ""), params.get("path") ?? "");
+    const repo = findRepo(params.get("repo") ?? "");
+    assertRepo(repo);
+    const { handle, type } = await openAsset(repo, params.get("path") ?? "");
     try {
       if (type !== "text") throw error("NOT_ASSET", "not a text file");
       return sendJson(res, 200, await readText(handle));
@@ -310,6 +322,7 @@ export function createAssetRoutes({
     if (body === null) return;
     const { repo: given, path } = strings(body, ["repo", "path"]);
     const repo = findRepo(given);
+    assertRepo(repo);
     const dir = await resolveFolder(repo, path);
     if (!PLAIN_FOLDER.test(dir)) {
       throw error("BAD_FOLDER", "This folder is not opened: a folder name on the way to it has a character other than letters, digits, spaces and _ - . ( )");
@@ -335,10 +348,17 @@ export function createAssetRoutes({
     if (streams >= MAX_STREAMS) return coded(res, 503, "BUSY", "too many files are being sent", { "Retry-After": "1" });
     streams++;
     let source;
+    // Ends the read of a transcript when the client leaves.
+    const left = new AbortController();
+    const leave = () => left.abort();
+    res.on("close", leave);
+    if (req.socket.destroyed) leave();
     try {
       try {
-        source = await openTarget(entry.target);
-      } catch {
+        source = await openTarget(entry.target, left.signal);
+      } catch (e) {
+        if (left.signal.aborted) return;
+        if (e.code === "BUSY") return refuse(res, e);
         return coded(res, 404, "NOT_FOUND", "the file is gone, or it is another one by now");
       }
       const { type, mime, size } = source;
@@ -368,14 +388,14 @@ export function createAssetRoutes({
     }
   }
 
-  // Answers for a coded error; any other one is ours. status: one for all codes but UNKNOWN_REPO.
+  // Answers for a coded error; any other one is ours. status: one for all codes but UNKNOWN_REPO and BUSY.
   function refuse(res, e, status) {
     if (res.headersSent) return void res.destroy();
     if (!Object.hasOwn(STATUS, e?.code ?? "")) {
       console.error("assets failed: " + (e?.message ?? String(e)));
       return coded(res, 500, "INTERNAL", "assets operation failed");
     }
-    const answer = status && e.code !== "UNKNOWN_REPO" ? status : STATUS[e.code];
+    const answer = status && e.code !== "UNKNOWN_REPO" && e.code !== "BUSY" ? status : STATUS[e.code];
     return coded(res, answer, e.code, publicMessage(e), RETRY.has(e.code) ? { "Retry-After": "1" } : undefined);
   }
 

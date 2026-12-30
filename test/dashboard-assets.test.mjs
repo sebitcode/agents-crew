@@ -2,6 +2,7 @@
 // Real git and temporary folders only; no program is started for "open folder".
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
 import { EventEmitter } from "node:events";
 import http from "node:http";
 import { appendFileSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
@@ -537,6 +538,39 @@ describe("dashboard assets API", { skip }, async () => {
     await until("handles closed", () => openHandles === 0);
   });
 
+  test("a folder that is no git repo gives no text, folder or link; an ignored file of a repo stays reachable", async () => {
+    const plain = repo({ "a.png": "x", "doc.md": "d" }, { init: false });
+    const calls = [];
+    const s = await start({ spawn: fakeSpawn(calls), platform: "linux", env: {} });
+    refusedAs(await s.get("/api/assets/text", { repo: plain, path: "doc.md" }), 409, "NO_GIT", "text");
+    refusedAs(await s.post("/api/assets/folder", { repo: plain, path: "a.png" }), 409, "NO_GIT", "folder");
+    refusedAs(await s.post("/api/open-code", { open: { repo: plain, path: "a.png" } }), 400, "NO_GIT", "link");
+    assert.equal(calls.length, 0);
+    const root = repo({ ".gitignore": "out/\n", "out/a.png": "x", "out/n.md": "note" });
+    assert.equal((await s.get("/api/assets/text", { repo: root, path: "out/n.md" })).json?.text, "note");
+    assert.equal((await redeemed(s, { repo: root, path: "out/a.png" })).path, "out/a.png");
+  });
+
+  test("a listed home folder is refused everywhere", async () => {
+    const home = homedir();
+    assert.equal(home, base, "never the real home");
+    execFileSync("git", ["init", "-q"], { cwd: home, stdio: "pipe" });
+    try {
+      put(home, "private.png");
+      put(home, "private.md");
+      addTodo(db, { text: `todo ${++count}`, scope: "repo", repo: home });
+      const calls = [];
+      const s = await start({ spawn: fakeSpawn(calls), platform: "linux", env: {} });
+      refusedAs(await s.get("/api/assets", { repo: home }), 404, "UNKNOWN_REPO", "list");
+      refusedAs(await s.get("/api/assets/text", { repo: home, path: "private.md" }), 404, "UNKNOWN_REPO", "text");
+      refusedAs(await s.post("/api/assets/folder", { repo: home, path: "private.png" }), 404, "UNKNOWN_REPO", "folder");
+      refusedAs(await s.post("/api/open-code", { open: { repo: home, path: "private.png" } }), 404, "UNKNOWN_REPO", "link");
+      assert.equal(calls.length, 0);
+    } finally {
+      for (const name of [".git", "private.png", "private.md"]) rmSync(join(home, name), { recursive: true, force: true });
+    }
+  });
+
   // A git repo that the dashboard knows only by a folder below its top, with a repo nested in it.
   function known() {
     const root = join(base, `r${++count}`);
@@ -648,5 +682,82 @@ describe("dashboard assets API", { skip }, async () => {
     assert.match(csp, /default-src 'self'/);
     assert.match(csp, /img-src 'self'/);
     assert.doesNotMatch(csp, /media-src/); // video and audio fall back to default-src
+  });
+});
+
+// ---- Reads of a transcript line ----
+
+describe("image blocks of a transcript", () => {
+  // Filler before the image, so that the line takes several reads.
+  const file = join(base, "chats", "long.jsonl");
+  const block = { type: "image", source: { type: "base64", media_type: "image/png", data: Buffer.from("PNG!").toString("base64") } };
+  const setup = async () => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${`${"x".repeat(1024 * 1024)}\n`.repeat(8)}${JSON.stringify({ message: { content: [block] } })}\n`);
+    const { createAssetRoutes } = await import(repoUrl("scripts/dashboard/assets-routes.mjs"));
+    const answers = [];
+    const coded = (res, status, code) => {
+      answers.push([status, code]);
+      res.emit("answered");
+    };
+    const routes = createAssetRoutes({ origin: () => null, guard: () => null, coded, headers: {} });
+    // Asks for the ticket with a response of our own.
+    const ask = (ref) => {
+      const src = routes.openOut({ transcript: file, ref, name: "x" }).src;
+      const res = Object.assign(new EventEmitter(), {
+        headersSent: false,
+        status: null,
+        setTimeout() {},
+        writeHead(status) {
+          this.status = status;
+        },
+        write: () => true,
+        end() {
+          answers.push([this.status, "OK"]);
+          this.emit("answered");
+          this.emit("close");
+        },
+      });
+      const req = { method: "GET", headers: {}, socket: Object.assign(new EventEmitter(), { destroyed: false }) };
+      const answered = new Promise((done) => res.once("answered", done));
+      routes.handle(req, res, new URL(src, "http://x"));
+      return { req, res, answered };
+    };
+    return { routes, answers, ask };
+  };
+
+  test("the read stops when the client leaves", async () => {
+    const { answers, ask } = await setup();
+    const streams = [];
+    const { createReadStream } = fs;
+    fs.createReadStream = (...args) => (streams.push(createReadStream(...args)), streams.at(-1));
+    syncBuiltinESMExports();
+    try {
+      const { req, res } = ask("8.0");
+      res.emit("close");
+      await until("the stream is closed", () => streams.length === 1 && streams[0].closed);
+      await sleep(50);
+      assert.ok(streams[0].bytesRead < 4 * 1024 * 1024, `${streams[0].bytesRead} bytes read`);
+      assert.equal(res.status, null);
+      assert.deepEqual(answers, []);
+      assert.equal(req.socket.listenerCount("close"), 0);
+    } finally {
+      fs.createReadStream = createReadStream;
+      syncBuiltinESMExports();
+    }
+  });
+
+  test("at most 2 reads at a time, and every one frees its place", async () => {
+    const { routes, answers, ask } = await setup();
+    await Promise.all(["8.0", "8.0", "8.0"].map((ref) => ask(ref).answered));
+    assert.deepEqual(answers.sort(), [[200, "OK"], [200, "OK"], [503, "BUSY"]]);
+    for (const ref of ["99.0", "99.0", "99.0"]) await ask(ref).answered;
+    assert.deepEqual(answers.slice(3), [[404, "NOT_FOUND"], [404, "NOT_FOUND"], [404, "NOT_FOUND"]]);
+    const open = () => routes.checkOpen({ transcript: file, ref: "8.0" });
+    const results = await Promise.allSettled([open(), open(), open()]);
+    assert.deepEqual(results.map((r) => r.status === "fulfilled" || r.reason.code).sort(), ["BUSY", true, true]);
+    routes.refuse(new EventEmitter(), results.find((r) => r.status === "rejected").reason, 400);
+    assert.deepEqual(answers.at(-1), [503, "BUSY"]);
+    assert.equal((await open()).transcript, file);
   });
 });

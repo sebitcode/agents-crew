@@ -11,7 +11,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
   git repo that the dashboard knows. Filter by type and folder, search, sort, full-size view, Copy path,
   Copy `@path` and Open folder. It is read-only, follows `.gitignore`, lists the first 5,000 files and
   counts, but does not show, files that look like secrets and files with a hard link. The secret check
-  goes by name and is a best effort, not a safe list. It needs the dashboard token.
+  goes by name and is a best effort, not a safe list. It needs the dashboard token. Only a git repo is read,
+  never a home folder or drive. A file that git ignores is not listed, but opens by its exact path.
 - Crew panel IMAGES section: the images of this chat, newest first. It is closed by default. View opens
   one at full size in the dashboard, for terminals that cannot show images. An image of the chat's own
   repo opens without setup, also when the dashboard does not know the repo yet.

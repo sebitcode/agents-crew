@@ -1308,3 +1308,11 @@ test("assets: a link without a repo shows the image and only the buttons that ca
   for (const id of ["as-dlg-copy", "as-dlg-ref", "as-dlg-folder"]) assert.equal(pasted.$(id).hidden, true);
   assert.equal(pasted.doc.activeElement, pasted.$("as-close"));
 });
+
+test("app.js declares each top-level name once", () => {
+  // A second `var` or `function` of a name replaces the first without an error.
+  const js = readFileSync(new URL(repoUrl("scripts/dashboard/app.js")), "utf8");
+  const names = [...js.matchAll(/^ {2}(?:async )?(?:function|var) (\w+)/gm)].map((m) => m[1]);
+  assert.ok(names.length > 100, "the names are found");
+  assert.deepEqual(names.filter((name, i) => names.indexOf(name) !== i), []);
+});

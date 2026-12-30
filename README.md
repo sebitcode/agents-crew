@@ -911,6 +911,10 @@ videos, audio files, and texts (`md`, `txt`, `json` and `csv`). It is read-only.
 `.gitignore` and lists the first 5,000 files. A chat that ran in a folder of a repo stands for the whole
 repo. A nested repo is a repo of its own.
 
+- `.gitignore` decides what is listed, not what can be opened: an ignored file is still read by its exact
+  path, because the images of a chat are often in ignored folders.
+- Only a git repo is read. A home folder or a drive that is a repo (dotfiles) is left out, also as the
+  repo of a chat.
 - Filter by type and folder, search by name, and sort by date or size.
 - Open a file at full size. Copy its path, Copy `@path`, or open its folder.
 - Files that look like secrets are counted, not shown. The check goes by name: `.env` files, keys and

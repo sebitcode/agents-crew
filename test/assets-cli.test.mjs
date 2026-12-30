@@ -227,6 +227,23 @@ test("crew assets open: when the target stays ignored, an error and no browser",
   }, ["stubborn"]);
 });
 
+test("crew server open: a server that replaced the one seen at the start is used, not stopped", { timeout: 60000 }, async () => {
+  await withStandIn(VERSION, async ({ child, url }) => {
+    const { openDashboard } = await import("../scripts/cli/server.mjs");
+    const calls = [];
+    const log = console.log;
+    console.log = () => {};
+    try {
+      // Seen at the start: another process, whose key the server on the port does not take.
+      await openDashboard({ url, pid: 999999 }, (cmd, args) => (calls.push([cmd, ...args]), { on() {}, unref() {} }));
+    } finally {
+      console.log = log;
+    }
+    assert.ok(child.exitCode === null && child.signalCode === null, "not stopped");
+    assert.equal(calls[0].at(-1), `${url}#c=${CODE}`);
+  });
+});
+
 test("crew assets open: the real server takes the target, also of a repo it does not know", { skip: noSqlite, timeout: 60000 }, async () => {
   const dir = tempDir();
   process.env.AGENTS_CREW_LOG_DIR = dir;

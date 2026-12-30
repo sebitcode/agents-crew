@@ -81,8 +81,9 @@ const noKey = (port) => `port ${port} is held by a server this account has no ke
 // gives no code, such as an older version, is restarted here: the user runs nothing first.
 // spawnFn: tests pass their own. wanted: --port, for when the server found cannot be used. target: what
 // the page shows first, {repo, path, transcript?} or {transcript, ref}. A running server older than the
-// plugin, or one whose answer does not say that it took the target, is restarted too.
-export async function openDashboard({ url, token, started, version }, spawnFn = spawn, wanted, target) {
+// plugin, or one whose answer does not say that it took the target, is restarted too. Not one that another
+// process has replaced since pid was seen: that one is used.
+export async function openDashboard({ url, token, started, version, pid }, spawnFn = spawn, wanted, target) {
   const own = target && !started ? (await lifecycle()).VERSION : undefined;
   const isOld = !!own && cmpVersion(own, version) > 0;
   let code = token && !isOld ? await openCode(url, token, target) : null;
@@ -90,15 +91,22 @@ export async function openDashboard({ url, token, started, version }, spawnFn = 
     const lc = await lifecycle();
     const port = Number(new URL(url).port);
     let server;
-    try {
-      // Only a server on this port that stopServer verifies as our dashboard, and no forced kill here.
-      server = await restart(lc, port, async () => (await lc.stopServer({ timeoutMs: 5000, match: (info) => info.port === port, kill: false })).stopped);
-    } catch (e) {
-      throw new Error(`the old dashboard server was stopped and the new one did not start (${e.message}): run \`crew server restart\``);
+    const next = pid && lc.readServerInfo((i) => i.port === port && i.pid !== pid && lc.ownPid(i.pid));
+    const replaced = !!next && (await lc.probeHealth(port))?.pid === next.pid;
+    if (replaced) server = { url: urlOf(next, port), token: next.token };
+    else {
+      try {
+        // Only a server on this port that stopServer verifies as our dashboard, and no forced kill here.
+        const match = (info) => info.port === port && (!pid || info.pid === pid);
+        server = await restart(lc, port, async () => (await lc.stopServer({ timeoutMs: 5000, match, kill: false })).stopped);
+      } catch (e) {
+        throw new Error(`the old dashboard server was stopped and the new one did not start (${e.message}): run \`crew server restart\``);
+      }
     }
     const why = isOld ? "was older than the plugin" : code === "" ? "could not show this file" : "gave no one-time code";
-    if (server) out(`Restarted the dashboard server: the running one ${why}.`);
-    else if (isOld) throw new Error(`the dashboard server on port ${port} is older than the plugin and did not stop: run \`crew server restart\``);
+    if (server) {
+      if (!replaced) out(`Restarted the dashboard server: the running one ${why}.`);
+    } else if (isOld) throw new Error(`the dashboard server on port ${port} is older than the plugin and did not stop: run \`crew server restart\``);
     else if (wanted && wanted !== port) server = await startOn(lc, wanted);
     if (server) {
       ({ url, token } = server);
@@ -127,7 +135,7 @@ async function liveInfo(lc) {
 export async function ensureStarted(port, { auto = false } = {}) {
   const lc = await lifecycle();
   const running = await liveInfo(lc);
-  if (running) return { url: urlOf(running, port), started: false, token: running.token, version: running.version };
+  if (running) return { url: urlOf(running, port), started: false, token: running.token, version: running.version, pid: running.pid };
   return startOn(lc, port, auto);
 }
 
@@ -136,7 +144,7 @@ async function startOn(lc, port, auto = false) {
   if (res?.state !== "running") throw new Error(`could not start the server${res?.reason ? `: ${res.reason}` : ""}`);
   // The file of this server: a leftover file of another one must not hide its key.
   const info = lc.readServerInfo((i) => res.url.includes(`:${i.port}/`) && lc.ownPid(i.pid));
-  return { url: res.url, started: true, token: info?.token };
+  return { url: res.url, started: true, token: info?.token, pid: info?.pid };
 }
 
 async function stop() {
