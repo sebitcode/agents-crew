@@ -488,6 +488,10 @@ Open it with `/crew-panel`, or with **Open crew** in the band above the prompt.
 - Learn never changes an approved memory or a rule. It names the ones that look stale, and you decide.
 - In a new project, Learn reads `README.md`, `AGENTS.md` and the last 50 commit subjects. What it takes
   from them is only ever a memory waiting for your approval.
+- **IMAGES N** lists the images of this chat: images it made or read, and images you pasted, newest
+  first. It is closed by default. **View** opens one at full size in the dashboard. Use it when your
+  terminal cannot show images, such as Windows Terminal. It does not change how Claude Code shows
+  `[Image #1]`.
 - Codex and OpenCode have no panel. Ask in chat, "learn from this session". Approve the rows in the
   dashboard Project tab.
 - It needs Claude Code 2.1.287 or newer. Without the panel, the `crew` CLI and the dashboard do the same.
@@ -655,6 +659,9 @@ while this tab is open; Refresh reloads the current page.
 
 The **Sessions** tab reads the transcript backups (see [Session backups](#session-backups)).
 
+The **Assets** tab lists the images, videos, audio files and texts of a git repo that the dashboard
+knows. It is read-only. It needs the token, so open it with `crew server open`. See [Assets](#assets).
+
 The dashboard can show what Agents Crew would add to a new chat of a listed repo (the **Context**
 tab): the blocks, the memories, todos and notes in them and why, what was left out, and the settings in
 use with the command that changes each one. It reads only: nothing is counted, pruned or started. It uses the dashboard's own environment, so
@@ -683,7 +690,10 @@ Security:
 - It refuses cross-site requests. Writes (agents, todos, memories, rules, ideas, your opinions on
   ideas, findings and stopping the server) need a per-server token (see the Agents tab above).
 - It has no login. On a shared machine, other local users can read it, including
-  your notes, todos and memories. Findings are the exception: reading them needs the token.
+  your notes, todos and memories. Findings and Assets are the exception: reading them needs the token.
+- The Assets tab does not show files that look like secrets, or files with a hard link. It only counts
+  them. The secret check goes by name and is a best effort, not a safe list: a secret inside `notes.txt`
+  is shown.
 
 ## crew CLI
 
@@ -725,6 +735,9 @@ node <plugin-folder>/scripts/crew.mjs help
 | `crew rules` | Add, list, approve, turn off and remove your rules (see [Rules](#rules)) |
 | `crew ideas` | List the dreamer's ideas, set their status, remove them (see [Ideas](#ideas)) |
 | `crew findings` | List (by `--kind` too), show, save and remove findings of every kind and set their status (see [Findings](#findings)) |
+| `crew assets chat --transcript <file> [--json]` | List the images of a chat, newest first (see [Assets](#assets)) |
+| `crew assets open --path=<p> [--repo=<root>] [--transcript=<file>]` | Open an image of a repo in the dashboard (see [Assets](#assets)) |
+| `crew assets open --transcript=<file> --ref=<r>` | Open a pasted image of a chat in the dashboard (see [Assets](#assets)) |
 | `crew log`, `crew stats`, `crew notes`, `crew todo`, `crew memory`, `crew backup` | Same as the older `scripts/crew-*.mjs` scripts. Those paths still work. |
 | `crew dashboard` | Show the dashboard URL, or why it is not running |
 | `crew setup [--check] [--yes] [--dry-run] [--only LIST]` | Install and check caveman, caveman-blocks (with Python) and CodeGraph. See [crew setup](#crew-setup) |
@@ -890,6 +903,37 @@ crew ideas rm 1                 # needs your own terminal
 - `crew ideas save` and `crew ideas opine` read their text only from `--file` (UTF-8 JSON).
 - The dashboard **Ideas** tab shows them. There you can like, discard or delete an idea and give
   your own opinion (open it with `crew server open`).
+
+## Assets
+
+The **Assets** tab of the dashboard lists the files of a git repo that the dashboard knows: images,
+videos, audio files, and texts (`md`, `txt`, `json` and `csv`). It is read-only. It follows the repo's
+`.gitignore` and lists the first 5,000 files. A chat that ran in a folder of a repo stands for the whole
+repo. A nested repo is a repo of its own.
+
+- Filter by type and folder, search by name, and sort by date or size.
+- Open a file at full size. Copy its path, Copy `@path`, or open its folder.
+- Files that look like secrets are counted, not shown. The check goes by name: `.env` files, keys and
+  certificates (`.pem`, `.key`, `.p12` and similar), and names with words such as `secret`, `token`,
+  `password` or `credential`. For `json`, `txt` and `csv` files also words such as `key`, `auth`,
+  `cookie`, `wallet`, `recovery` or `service account`. It is a best effort, not a safe list: a file it
+  lets through can still hold a secret.
+- Links are never followed, and HTML is not an asset. A file with a hard link is left out too (counted,
+  not shown), because it can be a file from outside the repo.
+- **Open folder** starts Explorer on Windows, `open -R` on macOS, or `xdg-open` on Linux. Explorer can
+  load icons that a hostile folder names, so use it only on repos you trust. Folder names with unusual
+  characters are refused. **Copy path** always works.
+- The tab needs the dashboard token. Open the dashboard with `crew server open`.
+
+The CLI shows the images of a chat, and opens one image in the dashboard. An image of the chat's own repo
+opens without any setup, also when the dashboard does not know that repo yet. This is what **View** in
+the crew panel does. Of more than 200 MB of transcripts, only the newest part is read:
+
+```bash
+crew assets chat --transcript <file> [--json]
+crew assets open --path=<p> [--repo=<root>] [--transcript=<file>]
+crew assets open --transcript=<file> --ref=<r>
+```
 
 ## Findings
 

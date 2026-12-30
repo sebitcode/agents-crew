@@ -1107,3 +1107,204 @@ test("dashboard Findings tab: kind filter, and the open count by security and ot
   $("find-clear").fire("click");
   assert.equal(shown().length, 3);
 });
+
+// The Assets tab on the fake DOM, answered by `server`.
+async function openAssetsTab(server, { key = "token", hash = "" } = {}) {
+  const { doc, create } = fakeDom();
+  const calls = [], copied = [];
+  const reply = (status, body) => ({ ok: status < 300, status, headers: { get: () => null }, json: async () => body, text: async () => JSON.stringify(body) });
+  const fetch = async (path, opts = {}) => {
+    calls.push({ path, opts });
+    if (path === "/api/open-code/redeem") return reply(200, { token: "token", open: server.open });
+    if (path === "/api/project") return reply(200, { repos: ["c:/x"] });
+    if (path.startsWith("/api/backups")) return reply(200, { items: [] });
+    if (path === "/api/assets/folder") return reply(400, { error: "That folder name is not allowed." });
+    if (path.startsWith("/api/assets/text")) return reply(200, { text: "<b>hi</b>", cut: true });
+    if (path.startsWith("/api/assets?")) {
+      if (server.error) return reply(400, server.error);
+      const items = server.items ?? [];
+      const q = new URL(path, "http://x").searchParams, from = Number(q.get("offset"));
+      return reply(200, { items: structuredClone(items.slice(from, from + Number(q.get("limit")))), folders: ["docs"], total: items.length, hidden: server.hidden ?? 0, truncated: !!server.truncated });
+    }
+    return reply(200, []);
+  };
+  let tick = () => {};
+  runInNewContext(readFileSync(new URL(repoUrl("scripts/dashboard/app.js")), "utf8"), {
+    document: doc, window: { isSecureContext: true, matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener() {}, scrollTo() {} },
+    fetch, console, URL, URLSearchParams, Intl, structuredClone, AbortController,
+    location: { hash, pathname: "/", search: "" }, history: { replaceState() {} },
+    sessionStorage: { getItem: () => key, setItem() {} }, localStorage: { getItem: () => null, setItem() {} },
+    navigator: { clipboard: { writeText: async (t) => { copied.push(t); } } },
+    setTimeout, clearTimeout, setInterval: (fn) => { tick = fn; return 1; }, clearInterval() {},
+  });
+  const $ = (id) => doc.getElementById(id);
+  const settle = () => new Promise((r) => setTimeout(r, 30));
+  const dlg = $("as-dialog");
+  dlg.showModal = () => { dlg.open = true; };
+  dlg.close = () => { dlg.open = false; dlg.fire("close"); };
+  $("auto").checked = true;
+  $("auto").fire("change", { target: { checked: true } });
+  await settle();
+  if (!hash) { $("tab-assets").fire("click"); await settle(); }
+  const cards = () => $("as-list").childNodes;
+  const find = (root, tag) => root.all().filter((n) => n.tagName === tag);
+  const button = (root, text) => find(root, "button").find((b) => b.textContent === text);
+  const queries = () => calls.filter((c) => c.path.startsWith("/api/assets?")).map((c) => Object.fromEntries(new URL(c.path, "http://x").searchParams));
+  return { $, doc, create, calls, copied, cards, find, button, queries, settle, dlg, auto: async () => { tick(); await settle(); } };
+}
+const asset = (path, type, src) => ({ path, type, size: 2048, mtime: Date.UTC(2026, 0, 2), ...(src ? { src } : {}) });
+
+test("assets: hostile names stay text, a foreign src is refused, @path is quoted", async () => {
+  const hostile = "docs/<img src=x onerror=alert(1)> a.png";
+  const ui = await openAssetsTab({ items: [asset(hostile, "image", "/api/assets/file/t1"), asset("b.png", "image", "https://evil.example/b.png"), asset("n.md", "text")], hidden: 2, truncated: true });
+  const [first, second, third] = ui.cards();
+  const [img] = ui.find(first, "img");
+  assert.equal(img.src, "/api/assets/file/t1");
+  assert.equal(img.getAttribute("alt"), "<img src=x onerror=alert(1)> a.png");
+  assert.equal(ui.find(second, "img").length, 0);
+  assert.match(second.textContent, /No preview/);
+  ui.button(first, "Copy @path").fire("click");
+  await ui.settle();
+  ui.button(second, "Copy @path").fire("click");
+  await ui.settle();
+  assert.deepEqual(ui.copied, [`@"${hostile}"`, "@b.png"]);
+  assert.equal(ui.calls.find((c) => c.path.startsWith("/api/assets?")).opts.headers["X-Crew-Token"], "token");
+  assert.equal(ui.$("as-hidden").textContent, "2 hidden: possible secrets or linked files.");
+  assert.match(ui.$("as-truncated").textContent, /first 5,000/);
+  const [tile] = ui.find(third, "button");
+  assert.equal(tile.textContent, "mdShow text");
+  assert.equal(tile.getAttribute("aria-label"), "Show text: n.md");
+  assert.equal(tile.getAttribute("aria-expanded"), "false");
+  tile.fire("click");
+  await ui.settle();
+  assert.equal(tile.textContent, "mdHide text");
+  assert.equal(tile.getAttribute("aria-label"), "Hide text: n.md");
+  assert.equal(tile.getAttribute("aria-expanded"), "true");
+  assert.equal(ui.find(third, "pre")[0].textContent, "<b>hi</b>");
+  assert.match(third.textContent, /Cut: only the beginning/);
+  const acts = ui.find(third, "button").slice(1);
+  assert.deepEqual(acts.map((b) => [b.textContent, b.getAttribute("aria-label"), b.className]), [
+    ["Copy @path", "Copy @path: n.md", ""], ["Copy path", "Copy path: n.md", "as-quiet"], ["Folder", "Open folder: n.md", "as-quiet"]]);
+  ui.button(first, "Folder").fire("click");
+  await ui.settle();
+  assert.match(ui.$("as-status").textContent, /That folder name is not allowed/);
+});
+
+test("assets: filters make the query, and the empty, no-match, no-git and no-key states show", async () => {
+  const server = { items: [] };
+  const ui = await openAssetsTab(server);
+  assert.deepEqual(ui.queries().at(-1), { repo: "c:/x", sort: "date", offset: "0", limit: "60" });
+  assert.match(ui.$("as-none").textContent, /No images, video/);
+  for (const [id, value] of [["as-type", "audio"], ["as-folder", "docs"], ["as-sort", "size"]]) { ui.$(id).value = value; ui.$(id).fire("change"); }
+  ui.$("as-q").value = " song ";
+  ui.$("as-q").fire("input");
+  await new Promise((r) => setTimeout(r, 300));
+  assert.deepEqual(ui.queries().at(-1), { repo: "c:/x", type: "audio", folder: "docs", q: "song", sort: "size", offset: "0", limit: "60" });
+  assert.equal(ui.$("as-nomatch").hidden, false);
+  ui.$("as-clear").fire("click");
+  await ui.settle();
+  assert.deepEqual(ui.queries().at(-1), { repo: "c:/x", sort: "size", offset: "0", limit: "60" });
+  server.error = { error: "no", code: "NO_GIT" };
+  await ui.auto();
+  assert.match(ui.$("as-nogit").textContent, /needs a git repository/);
+  assert.equal(ui.$("as-banner").hidden, true);
+  const locked = await openAssetsTab({ items: [] }, { key: "" });
+  assert.equal(locked.$("as-locked").hidden, false);
+  assert.equal(locked.$("as-main").hidden, true);
+  assert.equal(locked.queries().length, 0);
+});
+
+test("assets: refresh keeps the cards, a playing video stays put and Show more pages survive", async () => {
+  const items = Array.from({ length: 70 }, (_, i) => asset(`v${i}.mp4`, "video", `/api/assets/file/t${i}`));
+  const server = { items: items.slice(0, 2) };
+  const ui = await openAssetsTab(server);
+  const [first, second] = ui.cards();
+  const [video] = ui.find(second, "video");
+  video.paused = false;
+  await ui.auto();
+  assert.deepEqual([...ui.cards()], [first, second]);
+  const list = ui.$("as-list"), moved = [], insert = list.insertBefore.bind(list);
+  list.insertBefore = (n, ref) => { moved.push(n); return insert(n, ref); };
+  server.items = [items[5], items[1], items[0]];
+  await ui.auto();
+  assert.equal(ui.cards()[1], second);
+  assert.equal(ui.cards()[2], first);
+  assert.ok(!moved.includes(second));
+  // A load error reads the list once for a new ticket.
+  server.items = [{ ...items[1], src: "/api/assets/file/new" }];
+  video.fire("error");
+  await ui.settle();
+  assert.equal(video.src, "/api/assets/file/new");
+  const n = ui.queries().length;
+  video.fire("error");
+  await ui.settle();
+  assert.equal(ui.queries().length, n);
+  server.items = items;
+  ui.$("as-more").fire("click");
+  await ui.settle();
+  assert.equal(ui.queries().at(-1).offset, "60");
+  assert.equal(ui.cards().length, 70);
+  await ui.auto();
+  assert.equal(ui.cards().length, 70);
+});
+
+test("assets: the full-size dialog steps through the images and gives focus back; a link opens it", async () => {
+  const items = [asset("a.svg", "image", "/api/assets/file/a"), asset("b.png", "image", "/api/assets/file/b")];
+  const ui = await openAssetsTab({ items });
+  const thumb = ui.find(ui.cards()[0], "button")[0];
+  thumb.fire("click");
+  assert.equal(ui.dlg.open, true);
+  assert.equal(ui.find(ui.$("as-dlg-box"), "img")[0].src, "/api/assets/file/a");
+  ui.$("as-next").fire("click");
+  assert.equal(ui.$("as-dlg-title").textContent, "b.png");
+  await ui.auto();
+  assert.equal(ui.dlg.open, true);
+  ui.$("as-close").fire("click");
+  assert.equal(ui.doc.activeElement, thumb);
+
+  const linked = await openAssetsTab({ items, open: { repo: "c:/x", path: "b.png", name: "b.png", src: "/api/assets/file/b" } }, { hash: "#c=code" });
+  assert.equal(linked.$("view-assets").hidden, false);
+  assert.equal(linked.$("as-dlg-title").textContent, "b.png");
+  assert.equal(linked.find(linked.$("as-dlg-box"), "img")[0].src, "/api/assets/file/b");
+  assert.equal(linked.$("as-prev").hidden, false);
+});
+
+test("assets: video loads its frame, and a failed image is tried once per refresh", async () => {
+  const ui = await openAssetsTab({ items: [asset("v.mp4", "video", "/api/assets/file/v"), asset("a.png", "image", "/api/assets/file/a")] });
+  const [first, card] = ui.cards();
+  assert.equal(ui.find(first, "video")[0].getAttribute("preload"), "metadata");
+  const [img] = ui.find(card, "img"), [thumb] = ui.find(card, "button");
+  const sets = [];
+  let src = img.src;
+  Object.defineProperty(img, "src", { get: () => src, set: (v) => { src = v; sets.push(v); } });
+  img.fire("error");
+  await ui.settle();
+  img.fire("error");
+  assert.equal(thumb.hidden, true);
+  assert.match(card.textContent, /Could not load this file/);
+  const lists = ui.queries().length;
+  sets.length = 0;
+  await ui.auto();
+  assert.equal(ui.cards()[1], card);
+  assert.equal(sets.length, 1);
+  img.fire("error");
+  assert.equal(ui.queries().length, lists + 1);
+  assert.equal(thumb.hidden, true);
+  await ui.auto();
+  img.fire("load");
+  assert.equal(thumb.hidden, false);
+  assert.doesNotMatch(card.textContent, /Could not load/);
+});
+
+test("assets: a link without a repo shows the image and only the buttons that can work", async () => {
+  const ui = await openAssetsTab({ items: [asset("b.png", "image", "/api/assets/file/b")], open: { path: "b.png", name: "b.png", src: "/api/assets/file/x" } }, { hash: "#c=code" });
+  assert.equal(ui.dlg.open, true);
+  assert.equal(ui.find(ui.$("as-dlg-box"), "img")[0].src, "/api/assets/file/x");
+  assert.equal(ui.$("as-dlg-folder").hidden, true);
+  assert.equal(ui.$("as-dlg-ref").hidden, false);
+  assert.equal(ui.doc.activeElement, ui.$("as-dlg-ref"));
+  assert.equal(ui.$("as-prev").hidden, true);
+  const pasted = await openAssetsTab({ items: [], open: { name: "clip.png", src: "/api/assets/file/y" } }, { hash: "#c=code" });
+  for (const id of ["as-dlg-copy", "as-dlg-ref", "as-dlg-folder"]) assert.equal(pasted.$(id).hidden, true);
+  assert.equal(pasted.doc.activeElement, pasted.$("as-close"));
+});

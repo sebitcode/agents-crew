@@ -386,6 +386,7 @@
     if (state.tab === "ideas") return idLoad();
     if (state.tab === "findings") return fdLoad();
     if (state.tab === "context") return cxLoad();
+    if (state.tab === "assets") return asLoad();
     if (state.tab === "data") return loadData();
     if (state.tab === "sessions") return loadSessions();
     if (state.running) { state.pending = true; return Promise.resolve(); }
@@ -402,7 +403,7 @@
 
   function setAuto(on) {
     if (state.timer) { clearInterval(state.timer); state.timer = null; }
-    if (on) state.timer = setInterval(function () { if (!document.hidden && (state.tab === "overview" || state.tab === "project" || state.tab === "ideas" || state.tab === "findings" || state.tab === "context" || state.tab === "sessions")) refresh(); }, 15000);
+    if (on) state.timer = setInterval(function () { if (!document.hidden && (state.tab === "overview" || state.tab === "project" || state.tab === "ideas" || state.tab === "findings" || state.tab === "context" || state.tab === "assets" || state.tab === "sessions")) refresh(); }, 15000);
   }
 
   // ---- Data tab: read-only browser over the raw SQLite tables ----
@@ -2665,6 +2666,7 @@
   // from the address bar and redeemed for the write token, which is kept in sessionStorage for this tab.
   // The server never puts the token in the page or in a URL.
   var agTokenValue = "", agPending = null, agWas = ""; // agPending: the redeem, while it runs
+  var agOpen = null; // what the redeemed link asked to show
   try { agTokenValue = sessionStorage.getItem("crew-token") || ""; } catch (e) { agTokenValue = ""; }
 
   // Takes the code out of the address bar.
@@ -2697,6 +2699,7 @@
         var j = JSON.parse(r.text);
         if (!j || typeof j.token !== "string" || !j.token) throw new Error("no token");
         agTokenValue = j.token;
+        if (j.open && typeof j.open === "object") agOpen = j.open;
         try { sessionStorage.setItem("crew-token", agTokenValue); } catch (e) { /* storage blocked: token lasts until reload */ }
       })
       .catch(function (e) {
@@ -2728,16 +2731,19 @@
   function agKeyChanged() {
     $("updated").textContent = agWas;
     find.rejected = false; find.error = null; find.sig = ""; idea.sig = ""; pj.sig = "";
+    assets.rejected = false; assets.error = null;
     clear($("a-status"));
-    selectTab(state.tab, false);
+    var open = agOpen;
+    agOpen = null;
+    if (open) asOpenLink(open); else selectTab(state.tab, false);
   }
   agUseCode(agTakeCode());
   function agToken() { return agTokenValue; }
   // Resolves parsed JSON; rejects with an Error that carries .status and .code from the server.
   function agApi(method, path, body) {
     var opts = { method: method, headers: { Accept: "application/json" } };
-    // Findings need the token to be read too.
-    if (method !== "GET" || path.indexOf("/api/findings") === 0) opts.headers["X-Crew-Token"] = agToken();
+    // Findings and assets need the token to be read too.
+    if (method !== "GET" || path.indexOf("/api/findings") === 0 || path.indexOf("/api/assets") === 0) opts.headers["X-Crew-Token"] = agToken();
     if (method !== "GET") {
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(body || {});
@@ -4988,10 +4994,367 @@
     });
   });
 
+  // ---- Assets tab: the images, video, audio and texts of one repo ----
+  // Paths, names and texts come from the repo and are untrusted: textContent and property setters only.
+  var AS_PAGE = 60, AS_FILE = "/api/assets/file/";
+  var assets = { repo: "", type: "", folder: "", q: "", sort: "date", data: null, error: null, rejected: false, pages: 1, seq: 0, cards: {}, view: null, opener: null, timer: null, renew: null, reposError: null, ready: false };
+  function asSrc(s) { return typeof s === "string" && s.indexOf(AS_FILE) === 0 ? s : ""; }
+  function asName(path) { return String(path).split("/").pop(); }
+  function asFolder(path) { var i = String(path).lastIndexOf("/"); return i < 0 ? "(root)" : String(path).slice(0, i); }
+  function asRef(path) { return "@" + (/\s/.test(path) ? '"' + path + '"' : path); }
+  // Only set when it changes, so that a live region does not repeat itself on auto refresh.
+  function asText(id, text) { var n = $(id); if (n.textContent !== text) n.textContent = text; n.hidden = !text; }
+  function asSay(text) { $(assets.view ? "as-dlg-status" : "as-status").textContent = text; }
+
+  function asCopy(path, ref, button) {
+    var text = ref ? asRef(path) : path;
+    cxCopyText(text, button, $(assets.view ? "as-dlg-status" : "as-status"), "Could not copy. Copy it by hand: " + text, "Copied " + text);
+  }
+  function asOpenFolder(repo, path) {
+    asSay("Opening the folder\u2026");
+    agApi("POST", "/api/assets/folder", { repo: repo, path: path }).then(function () { asSay("Opened the folder of " + asName(path) + "."); }, function (e) {
+      if (e.status === 403) { assets.rejected = true; asRender(); }
+      asSay("Could not open the folder: " + e.message);
+    });
+  }
+
+  // The pages loaded so far, read again in order: "Show more" survives a refresh.
+  function asPages() {
+    var q = { repo: assets.repo, type: assets.type, folder: assets.folder, q: assets.q, sort: assets.sort }, items = [], seen = {}, left = assets.pages;
+    function page(offset) {
+      var p = new URLSearchParams();
+      Object.keys(q).forEach(function (k) { if (q[k]) p.set(k, q[k]); });
+      p.set("offset", offset); p.set("limit", AS_PAGE);
+      return agApi("GET", "/api/assets?" + p.toString()).then(function (d) {
+        var got = (d && d.items) || [];
+        got.forEach(function (i) { if (i && typeof i.path === "string" && !seen["/" + i.path]) { seen["/" + i.path] = true; items.push(i); } });
+        if (--left > 0 && got.length && offset + got.length < d.total) return page(offset + got.length);
+        return { items: items, folders: (d && d.folders) || [], total: (d && d.total) || 0, hidden: (d && d.hidden) || 0, truncated: !!(d && d.truncated) };
+      });
+    }
+    return page(0);
+  }
+  function asFetch() {
+    if (!agToken() || assets.rejected || !assets.repo) { asRender(); return Promise.resolve(); }
+    var seq = ++assets.seq;
+    asRender();
+    return asPages().then(function (d) {
+      if (seq !== assets.seq) return;
+      assets.data = d; assets.error = null;
+      $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+      var failed = Object.keys(assets.cards).map(function (k) { return assets.cards[k]; }).filter(function (c) { return c.failed; });
+      asRender();
+      // A card that just got rebuilt loads by itself.
+      failed.forEach(function (c) { if (assets.cards["/" + c.path] === c && !asPlaying(c)) c.retry(); });
+    }, function (e) {
+      if (seq !== assets.seq) return;
+      assets.error = e || new Error("Unknown error");
+      if (assets.error.status === 403) assets.rejected = true;
+      asRender();
+    });
+  }
+  function asLoad() {
+    if (!agToken() || assets.rejected) { asRender(); return Promise.resolve(); }
+    asRender();
+    return cxRepos().then(function () {
+      assets.reposError = null; assets.ready = true;
+      if (!assets.repo) assets.repo = cxMatch(cx.repos, $("repo").value) || cxMatch(cx.repos, pj.repo) || cxMatch(cx.repos, cx.recent) || cx.repos[0] || "";
+      asRepoSelect();
+      return asFetch();
+    }, function (e) {
+      assets.reposError = e;
+      if (assets.repo) return asFetch();
+      asRender();
+    });
+  }
+  function asRepoSelect() {
+    var sel = $("as-repo"), repos = cx.repos.slice();
+    if (assets.repo && !cxMatch(repos, assets.repo)) repos.push(assets.repo);
+    if (assets.repo) assets.repo = cxMatch(repos, assets.repo);
+    var names = baseCounts(repos), sig = JSON.stringify(repos);
+    if (sel.getAttribute("data-sig") !== sig) {
+      sel.setAttribute("data-sig", sig);
+      clear(sel);
+      repos.forEach(function (r) { sel.appendChild(el("option", { value: r, text: repoName(r, names), title: r })); });
+    }
+    sel.value = assets.repo;
+    sel.title = assets.repo;
+  }
+  function asFolders(folders) {
+    var sel = $("as-folder"), list = folders.filter(Boolean);
+    if (assets.folder && list.indexOf(assets.folder) < 0) list = list.concat(assets.folder);
+    var sig = JSON.stringify(list);
+    if (sel.getAttribute("data-sig") !== sig) {
+      sel.setAttribute("data-sig", sig);
+      clear(sel);
+      sel.appendChild(el("option", { value: "", text: "All folders" }));
+      list.forEach(function (f) { sel.appendChild(el("option", { value: f, text: f === "." ? "(root)" : f, title: f })); });
+    }
+    sel.value = assets.folder;
+  }
+
+  // An expired ticket makes a media element fail: the list is read once more for a new one.
+  function asRenew() {
+    if (!assets.renew) {
+      var seq = assets.seq;
+      assets.renew = asPages().then(function (d) {
+        assets.renew = null;
+        if (seq !== assets.seq) return;
+        assets.data = d; asRender();
+      }, function () { assets.renew = null; });
+    }
+    return assets.renew;
+  }
+  // Calls renewed() with a new src once; fail() when that one does not load either.
+  function asWatch(media, path, renewed, fail) {
+    var tried = false;
+    function ok() { tried = false; }
+    media.addEventListener("load", ok);
+    media.addEventListener("loadedmetadata", ok);
+    media.addEventListener("error", function () {
+      if (tried) return fail();
+      tried = true;
+      asRenew().then(function () {
+        var src = asSrc((asItem(path) || {}).src);
+        if (src) renewed(src); else fail();
+      });
+    });
+  }
+  function asItem(path) {
+    var items = assets.data ? assets.data.items : [];
+    for (var i = 0; i < items.length; i++) if (items[i].path === path) return items[i];
+    return null;
+  }
+
+  function asTextCard(c, box, rest) {
+    var path = c.path, note = el("p", { class: "muted as-note", role: "status" }), pre = el("pre", { class: "as-pre", tabindex: "0", "aria-label": "Text of " + asName(path) });
+    var name = asName(path), dot = name.lastIndexOf("."), label = el("span", { text: "Show text" });
+    var button = el("button", { type: "button", class: "as-tile", "aria-expanded": "false", "aria-label": "Show text: " + name },
+      el("span", { class: "as-ext", text: dot > 0 ? name.slice(dot + 1) : "txt", "aria-hidden": "true" }), label);
+    pre.hidden = true; note.hidden = true;
+    c.toggle = function () {
+      c.open = !c.open;
+      label.textContent = c.open ? "Hide text" : "Show text";
+      button.setAttribute("aria-label", label.textContent + ": " + name);
+      button.setAttribute("aria-expanded", c.open ? "true" : "false");
+      pre.hidden = true; note.hidden = !c.open;
+      if (!c.open) return;
+      note.textContent = "Loading\u2026";
+      agApi("GET", "/api/assets/text?repo=" + encodeURIComponent(assets.repo) + "&path=" + encodeURIComponent(path)).then(function (d) {
+        if (!c.open) return;
+        var text = String((d && d.text) || "");
+        pre.textContent = text; pre.hidden = !text;
+        note.textContent = d && d.cut ? "Cut: only the beginning of the file is shown." : text ? "" : "This file is empty.";
+        note.hidden = !note.textContent;
+      }, function (e) { if (c.open) note.textContent = "Could not load the text: " + e.message; });
+    };
+    button.addEventListener("click", function () { c.toggle(); });
+    box.appendChild(button); rest.appendChild(note); rest.appendChild(pre);
+  }
+  function asCard(item) {
+    var path = item.path, name = asName(path), src = asSrc(item.src), box = el("div", { class: "as-preview" });
+    var c = { path: path, open: false, media: null, thumb: null, toggle: null, failed: false, retry: null }, rest = el("div", { class: "as-text" });
+    var none = el("p", { class: "muted as-note", text: "No preview." });
+    if (item.type === "text") asTextCard(c, box, rest);
+    else if (!src || (item.type !== "image" && item.type !== "video" && item.type !== "audio")) box.appendChild(none);
+    else {
+      var media = c.media = item.type === "image" ? el("img", { alt: name, loading: "lazy", decoding: "async" })
+        : el(item.type, { controls: "", preload: item.type === "video" ? "metadata" : "none", "aria-label": name });
+      // A failed file leaves the message in its place, and stays hidden until a later try loads it.
+      var show = function (ok) {
+        c.failed = !ok;
+        (c.thumb || media).hidden = !ok;
+        none.textContent = ok ? "" : "Could not load this file.";
+        none.hidden = ok;
+      };
+      asWatch(media, path, function (next) { media.src = next; }, function () { show(false); });
+      media.addEventListener("load", function () { show(true); });
+      media.addEventListener("loadedmetadata", function () { show(true); });
+      c.retry = function () {
+        var next = asSrc((asItem(path) || {}).src);
+        if (!next) return;
+        // A hidden element that loads lazily or not at all would never say that it works again.
+        media.setAttribute(item.type === "image" ? "loading" : "preload", item.type === "image" ? "eager" : "metadata");
+        media.src = next;
+      };
+      media.src = src;
+      if (item.type === "image") {
+        c.thumb = el("button", { type: "button", class: "as-thumb as-checker", "aria-label": "View full size: " + name }, media);
+        c.thumb.addEventListener("click", function () { asShow(asItem(path) || item, c.thumb, assets.repo); });
+        box.appendChild(c.thumb);
+      } else box.appendChild(media);
+      none.hidden = true;
+      box.appendChild(none);
+    }
+    function act(label, spoken, cls, run) {
+      var b = el("button", { type: "button", class: cls, text: label, "aria-label": spoken + ": " + name });
+      b.addEventListener("click", function () { run(b); });
+      return b;
+    }
+    var date = new Date(item.mtime);
+    c.li = el("li", { class: "as-card panel" }, box,
+      el("h3", { class: "as-name", text: name, title: path }),
+      el("p", { class: "muted as-meta", text: [asFolder(path), fmtBytes(item.size), isNaN(date.getTime()) ? "" : date.toLocaleDateString()].filter(Boolean).join(" \u00b7 ") }),
+      rest,
+      el("div", { class: "as-acts" },
+        act("Copy @path", "Copy @path", "", function (b) { asCopy(path, true, b); }),
+        act("Copy path", "Copy path", "as-quiet", function (b) { asCopy(path, false, b); }),
+        act("Folder", "Open folder", "as-quiet", function () { asOpenFolder(assets.repo, path); })));
+    return c;
+  }
+  function asPlaying(c) { return !!c.media && c.media.paused === false && !c.media.ended; }
+  // Taking a media element out of the page stops it, so the one that plays stays put and the others move around it.
+  function asPlace(list, cards) {
+    var nodes = cards.map(function (c) { return c.li; }), pin = null;
+    cards.forEach(function (c) { if (!pin && asPlaying(c) && c.li.parentNode === list) pin = c.li; });
+    if (pin) {
+      Array.prototype.slice.call(list.childNodes).forEach(function (n) { if (nodes.indexOf(n) === -1) list.removeChild(n); });
+      var at = nodes.indexOf(pin);
+      for (var i = 0; i < at; i++) if (list.childNodes[i] !== nodes[i]) list.insertBefore(nodes[i], list.childNodes[i]);
+      while (list.childNodes[at] !== pin) list.appendChild(list.childNodes[at]);
+    }
+    idPlace(list, nodes);
+  }
+  function asRenderList(items) {
+    var list = $("as-list"), had = document.activeElement, inside = !!had && list.contains(had), next = {};
+    var cards = items.map(function (item) {
+      var key = "/" + item.path, sig = [item.type, item.size, item.mtime, !!asSrc(item.src)].join("|"), old = assets.cards[key];
+      var c = old && (old.sig === sig || asPlaying(old)) ? old : asCard(item);
+      if (c !== old) { c.sig = sig; if (old && old.open && c.toggle) c.toggle(); }
+      next[key] = c;
+      return c;
+    });
+    assets.cards = next;
+    asPlace(list, cards);
+    if (inside && document.activeElement !== had) {
+      if (list.contains(had)) had.focus({ preventScroll: true }); else $("as-q").focus();
+    }
+  }
+  function asRender() {
+    var key = !!agToken() && !assets.rejected;
+    $("as-locked").hidden = key;
+    $("as-main").hidden = !key;
+    if (!key) return;
+    var e = assets.error || (assets.repo ? null : assets.reposError), noGit = !!e && e.code === "NO_GIT";
+    var d = noGit ? null : assets.data, failed = !!e && !noGit, filtered = !!(assets.type || assets.folder || assets.q);
+    $("as-banner").hidden = !failed;
+    asText("as-err-title", failed ? (d ? "Could not refresh the assets." : "Could not load the assets.") : "");
+    asText("as-err-text", failed ? (e.status ? e.message : "The dashboard server did not answer.") + (d ? " The list below may be out of date." : "") : "");
+    asText("as-nogit", noGit ? "This folder needs a git repository: assets are listed from git." : "");
+    asText("as-loading", !d && !e && (assets.repo || !assets.ready) ? "Loading assets\u2026" : "");
+    asText("as-none", !assets.repo && assets.ready && !e ? "No repository to show yet." : d && !d.total && !filtered ? "No images, video, audio or texts in this repo." : "");
+    $("as-nomatch").hidden = !(d && !d.total && filtered);
+    asText("as-truncated", d && d.truncated ? "This list is incomplete: only the first 5,000 files are listed." : "");
+    asText("as-hidden", d && d.hidden ? fmtNum(d.hidden) + " hidden: possible secrets or linked files." : "");
+    asText("as-count", d && d.total ? "Showing " + fmtNum(d.items.length) + " of " + fmtNum(d.total) : "");
+    $("as-more").hidden = !(d && d.items.length < d.total);
+    if (d) asFolders(d.folders);
+    asRenderList(d ? d.items : []);
+    if (assets.view) asNav();
+  }
+
+  // A change of repo or filter starts at the first page again.
+  function asQuery(change) {
+    Object.keys(change).forEach(function (k) { assets[k] = change[k]; });
+    assets.pages = 1; assets.error = null;
+    if ("repo" in change) { assets.data = null; assets.folder = ""; $("as-folder").value = ""; $("as-status").textContent = ""; }
+    return asFetch();
+  }
+
+  // Full-size dialog: the images of the list, or the one image a link asked for.
+  function asImages() { return (assets.data ? assets.data.items : []).filter(function (i) { return i.type === "image" && asSrc(i.src); }); }
+  function asViewIndex() {
+    var images = asImages();
+    for (var i = 0; i < images.length; i++) if (images[i].path === assets.view.path && assets.view.repo && sxNorm(assets.view.repo) === sxNorm(assets.repo)) return i;
+    return -1;
+  }
+  function asDraw(item, repo) {
+    var path = typeof item.path === "string" ? item.path : "", name = String(item.name || asName(path)), src = asSrc(item.src);
+    assets.view = { path: path, repo: repo, name: name };
+    $("as-dlg-title").textContent = name;
+    $("as-dlg-status").textContent = "";
+    var box = $("as-dlg-box");
+    clear(box);
+    if (src) {
+      var img = el("img", { alt: name, class: "as-full" }), view = assets.view;
+      asWatch(img, path, function (next) { if (assets.view === view) img.src = next; }, function () { if (assets.view === view) { img.hidden = true; $("as-dlg-status").textContent = "Could not load this image."; } });
+      img.src = src;
+      box.appendChild(img);
+    } else box.appendChild(el("p", { class: "muted", text: "No preview." }));
+    $("as-dlg-copy").hidden = $("as-dlg-ref").hidden = !path;
+    $("as-dlg-folder").hidden = !path || !repo;
+    asNav();
+  }
+  function asNav() {
+    var i = asViewIndex(), n = asImages().length;
+    ["as-prev", "as-next"].forEach(function (id, k) {
+      var b = $(id);
+      b.hidden = i < 0 || n < 2;
+      b.setAttribute("aria-disabled", (k ? i >= n - 1 : i <= 0) ? "true" : "false");
+    });
+  }
+  function asStep(by) {
+    var i = asViewIndex(), next = i < 0 ? null : asImages()[i + by];
+    if (next) asDraw(next, assets.repo);
+  }
+  function asShow(item, opener, repo) {
+    assets.opener = { path: item.path, node: opener };
+    asDraw(item, repo);
+    var dlg = $("as-dialog");
+    if (!dlg.open) dlg.showModal();
+    $($("as-dlg-ref").hidden ? "as-close" : "as-dlg-ref").focus();
+  }
+  $("as-dialog").addEventListener("close", function () {
+    if (!assets.view) return;
+    // Back to what opened it; its card may have been rebuilt since.
+    var card = assets.opener && assets.cards["/" + assets.opener.path], back = card && card.thumb && !card.failed ? card.thumb : assets.opener && assets.opener.node;
+    assets.view = null;
+    clear($("as-dlg-box"));
+    if (back) back.focus();
+  });
+  $("as-dialog").addEventListener("keydown", function (e) {
+    if (e.key === "ArrowLeft") asStep(-1); else if (e.key === "ArrowRight") asStep(1); else return;
+    e.preventDefault();
+  });
+  $("as-close").addEventListener("click", function () { $("as-dialog").close(); });
+  $("as-prev").addEventListener("click", function () { asStep(-1); });
+  $("as-next").addEventListener("click", function () { asStep(1); });
+  $("as-dlg-copy").addEventListener("click", function () { asCopy(assets.view.path, false, $("as-dlg-copy")); });
+  $("as-dlg-ref").addEventListener("click", function () { asCopy(assets.view.path, true, $("as-dlg-ref")); });
+  $("as-dlg-folder").addEventListener("click", function () { asOpenFolder(assets.view.repo, assets.view.path); });
+
+  $("as-repo").addEventListener("change", function () { asQuery({ repo: $("as-repo").value }); });
+  $("as-type").addEventListener("change", function () { asQuery({ type: $("as-type").value }); });
+  $("as-folder").addEventListener("change", function () { asQuery({ folder: $("as-folder").value }); });
+  $("as-sort").addEventListener("change", function () { asQuery({ sort: $("as-sort").value }); });
+  $("as-q").addEventListener("input", function () {
+    clearTimeout(assets.timer);
+    assets.timer = setTimeout(function () { asQuery({ q: $("as-q").value.trim() }); }, 250);
+  });
+  $("as-clear").addEventListener("click", function () {
+    clearTimeout(assets.timer);
+    $("as-type").value = ""; $("as-folder").value = ""; $("as-q").value = "";
+    $("as-q").focus();
+    asQuery({ type: "", folder: "", q: "" });
+  });
+  $("as-more").addEventListener("click", function () { assets.pages++; asFetch(); });
+  $("as-retry").addEventListener("click", function () { assets.error = null; asLoad(); });
+
+  // What a one-time link asked to see.
+  function asOpenLink(open) {
+    // No repo: one the page does not list, so only the image itself can be shown.
+    var repo = typeof open.repo === "string" ? open.repo : "";
+    if (repo) { assets.repo = repo; assets.folder = ""; assets.data = null; assets.pages = 1; }
+    selectTab("assets", false);
+    asShow(open, $("tab-assets"), repo);
+  }
+
   // WAI-ARIA tabs: roving tabindex, arrow keys, Home/End. Activation follows focus.
-  var TABS = ["overview", "project", "ideas", "findings", "context", "data", "sessions", "agents"];
+  var TABS = ["overview", "project", "ideas", "findings", "context", "assets", "data", "sessions", "agents"];
   function selectTab(name, focus) {
     state.tab = name;
+    // A player left behind on a hidden tab has no control to stop it.
+    if (name !== "assets") Object.keys(assets.cards).forEach(function (k) { var m = assets.cards[k].media; if (m && m.pause) m.pause(); });
     TABS.forEach(function (n) {
       var on = n === name, tab = $("tab-" + n);
       tab.setAttribute("aria-selected", on ? "true" : "false");
@@ -5000,7 +5363,7 @@
     });
     if (focus) $("tab-" + name).focus();
     if (agPending) return; // loaded when the editing key has arrived
-    if (name === "data") { data.tables = []; loadData(); } else if (name === "sessions") loadSessions(); else if (name === "agents") agLoad(); else if (name === "project") pjLoad(); else if (name === "context") cxLoad(); else if (name === "ideas") idLoad(); else if (name === "findings") fdLoad(); else refresh();
+    if (name === "data") { data.tables = []; loadData(); } else if (name === "sessions") loadSessions(); else if (name === "agents") agLoad(); else if (name === "project") pjLoad(); else if (name === "context") cxLoad(); else if (name === "ideas") idLoad(); else if (name === "findings") fdLoad(); else if (name === "assets") asLoad(); else refresh();
   }
   TABS.forEach(function (n, i) {
     $("tab-" + n).addEventListener("click", function () { if (state.tab !== n) selectTab(n, false); });
@@ -5020,7 +5383,7 @@
   $("repo").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
   $("since").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
   $("more").addEventListener("click", function () { state.limit = Math.min(MAX_LIMIT, state.limit + STEP); refresh(); });
-  document.addEventListener("visibilitychange", function () { if (!document.hidden && state.timer && (state.tab === "overview" || state.tab === "project" || state.tab === "ideas" || state.tab === "findings" || state.tab === "context" || state.tab === "sessions")) refresh(); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && state.timer && (state.tab === "overview" || state.tab === "project" || state.tab === "ideas" || state.tab === "findings" || state.tab === "context" || state.tab === "assets" || state.tab === "sessions")) refresh(); });
   setAuto($("auto").checked);
   // A link pasted into an open tab changes only the fragment: no new page load.
   window.addEventListener("hashchange", function () { agUseCode(agTakeCode()); });

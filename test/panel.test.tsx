@@ -738,3 +738,185 @@ for (const [status, error, isKept] of [
     await ui.unmount()
   })
 }
+
+const TRANSCRIPT = 'C:/home/.claude/projects/p/s1.jsonl'
+const HOSTILE = '-shots/a "b" & \'c\'/--help.png'
+// A chat with images. `list` is what `crew assets chat` prints; `stat` is the transcript's size and time.
+const chat = (on: On, list: unknown[], options: { openError?: string; chatError?: string; isHeld?: boolean } = {}) => {
+  const state = { list, stat: { size: 1, mtimeMs: 1 }, chatError: options.chatError }
+  const argv: string[][] = []
+  const toasts: string[] = []
+  let release = () => {}
+  const held = new Promise<void>(done => (release = done))
+  const clock = mock.clock(on, { now: NOW })
+  mock.env(on, {})
+  on('session.start', () => ({ cwd: '/repo' }) as never)
+  on('turn.complete', () => ({ text: '' }) as never)
+  on('command.register', () => ({ value: undefined }) as never)
+  on('session.root', () => ({ value: '/repo' }) as never)
+  on('session.info', () => ({ value: { transcriptPath: TRANSCRIPT } }) as never)
+  on('fs.stat', () => ({ value: state.stat }) as never)
+  on('fs.list', () => ({ value: [] }) as never)
+  on('fs.read', () => ({ value: JSON.stringify({ plugins: { 'agents-crew@m': [{ installPath: '/crew', version: '0.7.0' }] } }) }) as never)
+  on('ui.toast', (_, e) => {
+    toasts.push((e as unknown as { text: string }).text ?? JSON.stringify(e))
+    return { value: undefined } as never
+  })
+  on('process.run', async (_, e) => {
+    const all = (e as unknown as { argv: string[] }).argv
+    if (all[2] !== 'assets') return { value: { exitCode: 0, stdout: all[2] === 'ideas' ? '{"ideas":[]}' : all[2] === 'findings' ? '{"findings":[]}' : '[]', stderr: '' } } as never
+    argv.push(all)
+    const isOpenCall = all[3] === 'open'
+    if (isOpenCall && options.isHeld) await held
+    const error = isOpenCall ? options.openError : state.chatError
+    return { value: { exitCode: error ? 1 : 0, stdout: error ? '' : JSON.stringify(state.list), stderr: error ?? '' } } as never
+  })
+  const reads = () => argv.filter(a => a[3] === 'chat').length
+  const opens = () => argv.filter(a => a[3] === 'open')
+  return { state, argv, toasts, clock, reads, opens, release: () => release() }
+}
+const start = ($: { session: { start: (e: never) => unknown } }) => $.session.start({ isInteractive: true, cwd: '/repo' } as never)
+const shot = (n: number) => ({ name: `shot${n}.png`, path: `out/shots/shot${n}.png` })
+
+test('images: no section with none', async ($, on) => {
+  const c = chat(on, [])
+  await start($)
+  await c.clock.advance(0)
+  const ui = await $.ui.mount(PANE)
+  expect(c.argv).toEqual([['node', '/crew/scripts/crew.mjs', 'assets', 'chat', '--transcript', TRANSCRIPT, '--json']])
+  expect(await ui.find({ key: 'IMAGES' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('images: closed with the count, then 10 rows and Show more; bad items are dropped', async ($, on) => {
+  const bad = [null, 'x', { name: 5, path: 'a.png' }, { name: 'none.png' }, { name: 'badref', ref: '1;rm' }, { name: 'numpath', path: 3 }, { name: 'ctl', path: 'a\u001b.png' }]
+  const c = chat(on, [{ name: 'Pasted\u001b 1', ref: '12.0' }, ...bad, ...Array.from({ length: 11 }, (_, n) => shot(n))])
+  await start($)
+  await c.clock.advance(0)
+  const ui = await $.ui.mount(PANE)
+  expect((await ui.find({ key: 'IMAGES' }))?.text).toMatch(/\+ IMAGES 12$/)
+  expect(await ui.find({ type: 'Text', text: /shot0\.png/ })).toBeUndefined()
+  await ui.press({ key: 'IMAGES' })
+  expect(await ui.find({ type: 'Text', text: /^Pasted 1$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^shot0\.png$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^out\/shots$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /none\.png|badref|numpath|ctl/ })).toBeUndefined()
+  expect(await ui.find({ key: 'view-out/shots/shot10.png' })).toBeUndefined()
+  expect((await ui.find({ key: 'all-IMAGES' }))?.text).toMatch(/Show 2 more/)
+  await ui.press({ key: 'all-IMAGES' })
+  expect(await ui.find({ key: 'view-out/shots/shot10.png' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('images: View passes a path, a ref and a hostile path as separate arguments', async ($, on) => {
+  const c = chat(on, [shot(1), { name: 'Pasted 1', ref: '12.0.1' }, { name: '--help.png', path: HOSTILE, ref: '3.0' }])
+  await start($)
+  await c.clock.advance(0)
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'IMAGES' })
+  await ui.press({ key: 'view-out/shots/shot1.png' })
+  await ui.press({ key: 'view-#12.0.1' })
+  await ui.press({ key: `view-${HOSTILE}` })
+  const head = ['node', '/crew/scripts/crew.mjs', 'assets', 'open']
+  expect(c.opens()).toEqual([
+    [...head, '--path=out/shots/shot1.png', `--transcript=${TRANSCRIPT}`],
+    [...head, '--ref=12.0.1', `--transcript=${TRANSCRIPT}`],
+    [...head, `--path=${HOSTILE}`, `--transcript=${TRANSCRIPT}`],
+  ])
+  expect(c.toasts).toEqual([])
+  await ui.unmount()
+})
+
+test('images: a second press while one is opening does nothing', async ($, on) => {
+  const c = chat(on, [shot(1)], { isHeld: true })
+  await start($)
+  await c.clock.advance(0)
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'IMAGES' })
+  const first = ui.press({ key: 'view-out/shots/shot1.png' })
+  const second = ui.press({ key: 'view-out/shots/shot1.png' })
+  c.release()
+  await Promise.all([first, second])
+  expect(c.opens().length).toBe(1)
+  await ui.press({ key: 'view-out/shots/shot1.png' })
+  expect(c.opens().length).toBe(2)
+  await ui.unmount()
+})
+
+test('images: a failed View names the image and the first line of the error', async ($, on) => {
+  const c = chat(on, [shot(1)], { openError: 'crew assets: no such\u001b file\nstack' })
+  await start($)
+  await c.clock.advance(0)
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'IMAGES' })
+  await ui.press({ key: 'view-out/shots/shot1.png' })
+  expect(c.toasts.length).toBe(1)
+  expect(c.toasts[0]).toMatch(/Could not open shot1\.png: crew assets: no such file/)
+  expect(c.toasts[0]).not.toMatch(/stack/)
+  await ui.unmount()
+})
+
+test('images: read after a main turn and when the transcript changed, else not again', async ($, on) => {
+  const c = chat(on, [shot(1)])
+  await start($)
+  await c.clock.advance(0)
+  const ui = await $.ui.mount(PANE)
+  expect(c.reads()).toBe(1)
+  await c.clock.advance(60000)
+  expect(c.reads()).toBe(1)
+  c.state.stat = { size: 2, mtimeMs: 2 }
+  c.state.list = [shot(2), shot(1)]
+  await c.clock.advance(60000)
+  expect(c.reads()).toBe(2)
+  expect((await ui.find({ key: 'IMAGES' }))?.text).toMatch(/IMAGES 2$/)
+  c.state.list = [shot(3), shot(2), shot(1)]
+  await $.turn.complete({ agentId: 'x', answer: '' } as never)
+  await c.clock.advance(0)
+  expect(c.reads()).toBe(2)
+  await $.turn.complete({ answer: '' } as never)
+  await c.clock.advance(0)
+  expect(c.reads()).toBe(3)
+  expect((await ui.find({ key: 'IMAGES' }))?.text).toMatch(/IMAGES 3$/)
+  // A failed read keeps the last list.
+  c.state.chatError = 'boom'
+  await $.turn.complete({ answer: '' } as never)
+  await c.clock.advance(0)
+  expect(c.reads()).toBe(4)
+  expect((await ui.find({ key: 'IMAGES' }))?.text).toMatch(/IMAGES 3$/)
+  expect(c.toasts).toEqual([])
+  await ui.unmount()
+})
+
+test('images: a failed read is tried again at the next tick only, until one succeeds', async ($, on) => {
+  const c = chat(on, [shot(1)])
+  await start($)
+  await c.clock.advance(0)
+  const ui = await $.ui.mount(PANE)
+  expect(c.reads()).toBe(1)
+  // The transcript changes and the read of it fails.
+  c.state.stat = { size: 2, mtimeMs: 2 }
+  c.state.list = [shot(2), shot(1)]
+  c.state.chatError = 'boom'
+  await c.clock.advance(60000)
+  expect(c.reads()).toBe(2)
+  await c.clock.advance(59000)
+  expect(c.reads()).toBe(2)
+  c.state.chatError = undefined
+  await c.clock.advance(1000)
+  expect(c.reads()).toBe(3)
+  expect((await ui.find({ key: 'IMAGES' }))?.text).toMatch(/IMAGES 2$/)
+  await c.clock.advance(60000)
+  expect(c.reads()).toBe(3)
+  await ui.unmount()
+})
+
+test('images: a crew with no assets command shows no section and no toast', async ($, on) => {
+  const c = chat(on, [shot(1)], { chatError: 'crew: unknown command assets' })
+  await start($)
+  await c.clock.advance(0)
+  const ui = await $.ui.mount(PANE)
+  expect(c.reads()).toBe(1)
+  expect(await ui.find({ key: 'IMAGES' })).toBeUndefined()
+  expect(c.toasts).toEqual([])
+  await ui.unmount()
+})

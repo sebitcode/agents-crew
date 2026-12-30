@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Block, Finding, Info, Item, Part, Run } from '../types'
+import type { Block, ChatImage, Finding, Images, Info, Item, Part, Run } from '../types'
 
 const PANE = 'crew-panel'
 const LIMIT = 10 // rows of an open section before "Show N more"
@@ -32,6 +32,10 @@ const pressure = atom({ plugin: 'agents-crew', key: 'pressure' } as const, 0)
 const learned = atom({ plugin: 'agents-crew', key: 'learned' } as const, { at: 0, pressure: 0 }, { shape: 'learned-1' })
 // The last memory discarded here, for its Undo; 0: none.
 const discarded = atom({ plugin: 'agents-crew', key: 'discarded' } as const, 0)
+
+const NO_IMAGES: Images = { transcript: '', list: [] }
+const images = atom({ plugin: 'agents-crew', key: 'images' } as const, NO_IMAGES, { shape: 'images-1' })
+const MAX_IMAGES = 200
 
 type Row = Record<string, unknown>
 // Text from files and the store. The host refuses a whole pane for one control character.
@@ -309,6 +313,88 @@ async function runCrew($: EngineInterface, args: string[], timeoutMs = 15000): P
   return r.stdout
 }
 
+const imageId = (x: ChatImage): string => x.path ?? `#${x.ref}`
+
+// Names and paths are untrusted. A path is passed on only as it is: one that cleaning would change is dropped.
+export function parseImages(value: unknown): ChatImage[] {
+  if (!Array.isArray(value)) throw new Error('not a list')
+  const found = new Map<string, ChatImage>()
+  for (const r of value as (Row | null)[]) {
+    const name = str(r?.name).replace(/\s+/g, ' ').trim()
+    const path = typeof r?.path === 'string' && r.path !== '' && clean(r.path) === r.path ? r.path : undefined
+    const ref = typeof r?.ref === 'string' && /^\d+\.\d+(\.\d+)?$/.test(r.ref) ? r.ref : undefined
+    if (!name || (path === undefined && ref === undefined)) continue
+    const image = { name, ...(path === undefined ? {} : { path }), ...(ref === undefined ? {} : { ref }) }
+    if (!found.has(imageId(image))) found.set(imageId(image), image)
+  }
+  return [...found.values()].slice(0, MAX_IMAGES)
+}
+
+let seenImages = '' // the transcript, its size and time at the last read
+let loadingImages: Promise<void> | null = null
+let isImagesAsked = false
+let isImagesForced = false
+
+async function readImages($: EngineInterface, isForced: boolean): Promise<void> {
+  let transcript = ''
+  try {
+    transcript = (await $.session.info()).transcriptPath
+  } catch {
+    // A host that does not tell it: no section.
+  }
+  // Another chat's list, or none to be had.
+  const shown = await read($, images)
+  if (shown.transcript !== transcript) {
+    seenImages = ''
+    if (shown.list.length > 0) await update($, images, () => NO_IMAGES)
+  }
+  if (!transcript) return
+  const { size, mtimeMs } = await $.fs.stat(transcript)
+  const stamp = `${transcript}:${size}:${mtimeMs}`
+  if (!isForced && stamp === seenImages) return
+  const list = parseImages(JSON.parse(await runCrew($, ['assets', 'chat', '--transcript', transcript, '--json'], 30000)))
+  await update($, images, () => ({ transcript, list }))
+  seenImages = stamp // only now: a failed read is tried again at the next tick
+}
+
+// Apart from loadInfo, so that it slows nothing. One at a time; asked for during a read: one more follows it.
+// A failure keeps the last list.
+function loadImages($: EngineInterface, isForced: boolean): Promise<void> {
+  isImagesAsked = true
+  isImagesForced ||= isForced
+  loadingImages ??= (async () => {
+    try {
+      while (isImagesAsked) {
+        const force = isImagesForced
+        isImagesAsked = isImagesForced = false
+        await readImages($, force).catch(() => {})
+      }
+    } finally {
+      loadingImages = null
+    }
+  })()
+  return loadingImages
+}
+
+const viewing = new Set<string>() // images being opened: a second press does nothing
+
+// Each value is one process argument, written --name=value so that a leading "-" is not read as a flag.
+async function viewImage($: EngineInterface, transcript: string, x: ChatImage): Promise<void> {
+  const id = imageId(x)
+  if (viewing.has(id)) return
+  viewing.add(id)
+  // The transcript also tells which repo a path is in.
+  const which = [x.path !== undefined ? `--path=${x.path}` : `--ref=${x.ref}`, `--transcript=${transcript}`]
+  try {
+    await runCrew($, ['assets', 'open', ...which], 45000) // it may have to start the dashboard
+  } catch (e) {
+    const why = clean((e instanceof Error ? e.message : String(e)).split('\n')[0] ?? '')
+    $.ui.toast(`Could not open ${cut(x.name, 60)}: ${why}`)
+  } finally {
+    viewing.delete(id)
+  }
+}
+
 // Only two version numbers are compared: anything unknown is not older.
 const isOlder = (running: string, installed: string): boolean =>
   /^\d+\.\d+/.test(running) && /^\d+\.\d+/.test(installed) && installed.localeCompare(running, 'en', { numeric: true }) > 0
@@ -540,8 +626,12 @@ export const register: Register = on => {
     await $.command.register({ name: 'crew-panel', description: 'Open the live Agents Crew panel' })
     void refresh($)
     void poll($)
+    void loadImages($, false)
     $.clock.every(2000, () => void poll($))
-    $.clock.every(60000, () => void refresh($))
+    $.clock.every(60000, () => {
+      void refresh($)
+      void loadImages($, false)
+    })
     return started
   })
 
@@ -555,6 +645,7 @@ export const register: Register = on => {
       isBusy = false
       if (left > 0) left--
       void refresh($)
+      void loadImages($, true)
     }
     return next(e)
   })
@@ -596,6 +687,7 @@ export const register: Register = on => {
     const isOpen = await read($, opened)
     const reason = await learnReason($)
     const undoId = await read($, discarded)
+    const shots = await read($, images)
     const width = Math.max(20, e.props.bodyColumns - 4)
     if (!i) return <Text dimColor>Loading crew data...</Text>
     const isCalm = !i.memories.length && !i.rules.length && !i.needsBlocks && !i.error
@@ -645,6 +737,22 @@ export const register: Register = on => {
         )}
       </Box>
     )
+    const imageRow = (x: ChatImage) => {
+      // The name is shown once: the folder is what the path has before it.
+      const parts = x.path?.split('/') ?? []
+      const base = parts.pop() ?? ''
+      const room = width - 2 - 10 // the indent, and the View button with its gaps
+      const name = cut(x.name === x.path ? base : x.name, room)
+      const folder = parts.join('/').replace(/\s+/g, ' ')
+      const left = room - name.length - 1
+      return (
+        <Box gap={1}>
+          <Text>{name}</Text>
+          {folder !== '' && left >= 6 && <Text dimColor>{cut(folder, left)}</Text>}
+          <Button key={`view-${imageId(x)}`} label="View" onPress={() => viewImage($, shots.transcript, x)} />
+        </Box>
+      )
+    }
     const grave = (i.findings ?? []).filter(f => f.status === 'open' && (f.severity === 'critical' || f.severity === 'high'))
     const serious = grave.filter(f => f.kind === 'security').length
     const finding = (f: Finding) => {
@@ -773,6 +881,19 @@ export const register: Register = on => {
         {section('NOTES', 'N', loadedFirst('N', i.notes), 'No notes.', true)}
         {section('MEMORIES', 'M', loadedFirst('M', i.activeMemories), 'No active memories.', true)}
         {section('IDEAS', 'I', i.ideas, 'No ideas.')}
+        {shots.list.length > 0 && (
+          <Box flexDirection="column">
+            <Button key="IMAGES" plain onPress={() => toggle($, 'IMAGES')}>
+              <Text bold color="claude">{isOpen.includes('IMAGES') ? '-' : '+'} IMAGES {shots.list.length}</Text>
+            </Button>
+            {isOpen.includes('IMAGES') && (
+              <Box flexDirection="column" paddingLeft={2}>
+                {shots.list.slice(0, isOpen.includes('all-IMAGES') ? undefined : LIMIT).map(imageRow)}
+                {more('all-IMAGES', shots.list.length, LIMIT)}
+              </Box>
+            )}
+          </Box>
+        )}
         <Box flexDirection="column">
           <Button key="BLOCKS" plain onPress={() => toggle($, 'BLOCKS')}>
             <Text bold color="claude">{isOpen.includes('BLOCKS') ? '-' : '+'} BLOCKS {i.blocks.length}</Text>
@@ -803,7 +924,10 @@ export const register: Register = on => {
           ))}
         </Box>
         </Box>
-        <Button key="refresh" label="Refresh" onPress={() => refresh($)} />
+        <Button key="refresh" label="Refresh" onPress={() => {
+          void loadImages($, true)
+          return refresh($)
+        }} />
       </Box>
     )
   })

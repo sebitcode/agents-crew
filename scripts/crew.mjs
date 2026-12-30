@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// crew: one command for logs, stats, notes, todos, memories, rules, ideas, findings, backups, dashboard, database, config, agents, setup and updates.
+// crew: one command for logs, stats, notes, todos, memories, rules, ideas, findings, backups, dashboard, assets, database, config, agents, setup and updates.
 // Subcommands load lazily so `crew log` stays fast.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -18,6 +18,7 @@ const USAGE = `Usage: crew <command> [args]
   findings   defects the crew found in this project (security, bug, ui and more)
   backup     back up and read session transcripts
   dashboard  print the dashboard URL or why it is off
+  assets     list the images of a chat, or open one in the dashboard
   server     start | stop | restart | status | open the dashboard server
   db         info | reindex | backup | vacuum | reset the crew database
   config     get | set | edit the crew configuration
@@ -43,6 +44,7 @@ const SCRIPTS = {
   dashboard: join("dashboard", "status.mjs"),
 };
 const MODULES = {
+  assets: "./cli/assets.mjs",
   db: "./cli/db.mjs",
   config: "./cli/config.mjs",
   agents: "./cli/agents.mjs",

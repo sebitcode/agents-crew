@@ -7,6 +7,16 @@ and this project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Assets tab in the dashboard: the images, videos, audio files and texts (`md`, `txt`, `json`, `csv`) of a
+  git repo that the dashboard knows. Filter by type and folder, search, sort, full-size view, Copy path,
+  Copy `@path` and Open folder. It is read-only, follows `.gitignore`, lists the first 5,000 files and
+  counts, but does not show, files that look like secrets and files with a hard link. The secret check
+  goes by name and is a best effort, not a safe list. It needs the dashboard token.
+- Crew panel IMAGES section: the images of this chat, newest first. It is closed by default. View opens
+  one at full size in the dashboard, for terminals that cannot show images. An image of the chat's own
+  repo opens without setup, also when the dashboard does not know the repo yet.
+- `crew assets chat` lists the images of a chat. `crew assets open` opens one image of a repo or a chat
+  in the dashboard.
 - Findings store for every auditing role, not only security. Each finding has a `category`: `CWE-<n>`
   for security, or `bug`, `ui`, `a11y`, `performance`, `quality`, `docs` or `test`. A finding with no
   category counts as security. Each finding has a `kind` (`security` or its category).

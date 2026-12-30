@@ -1,5 +1,5 @@
 ---
-description: Run the crew CLI (config, db, server, agents, update)
+description: Run the crew CLI (config, db, server, assets, agents, update)
 argument-hint: "<command> [args]"
 ---
 

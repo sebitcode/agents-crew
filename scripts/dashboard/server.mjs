@@ -4,7 +4,7 @@
 // Manual mode writes server-manual.json instead. Both files hold {pid, port, startedAt, auto, token, version}.
 // An --auto server first replaces an older auto server on its port, once its own db opens.
 // Reads are GET. Writes (agents, todos, memories, rules, ideas and findings APIs, shutdown) need the per-server token
-// in X-Crew-Token, and so does reading findings. The token is never put in the page or in a URL: `crew server open`
+// in X-Crew-Token, and so does reading findings and assets (assets-routes.mjs). The token is never put in the page or in a URL: `crew server open`
 // asks for a one-time code, puts that in the fragment (#c=<code>), and the page redeems it for the token.
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -24,6 +24,7 @@ import { addRule, listRules, removeRule, updateRule } from "../lib/rules.mjs";
 import { listIdeas, removeIdea, removeOpinion, setOpinion, setStatus } from "../lib/ideas.mjs";
 import { STATUSES as FINDING_STATUSES, listFindings, removeFinding, setStatus as setFindingStatus } from "../lib/findings.mjs";
 import { MOMENTS, NETWORK_PATH_ERROR, PREVIEW_PROMPT_MAX, isNetworkPath, previewContext } from "../lib/preview.mjs";
+import { createAssetRoutes } from "./assets-routes.mjs";
 import { VERSION, dashboardDir, liveLeaseCount, manualServerInfoPath, portBusyPath, replaceOutdated, serverInfoPath } from "./lifecycle.mjs";
 
 const { byModel, byRole, chains, daily, dispatches, ingest, listTables, openDb, repos, sessions, summary, tableCsv, tablePage } = crewDb;
@@ -328,13 +329,18 @@ function writeRule(db, res, rp, method, body) {
   }
 }
 
-// The listed repo that `given` names, or null: those of the Project tab, of the dispatches and of the
-// backed up chats. The request only selects one of them; it is never used as a path of its own.
+// The listed repos: those of the Project tab, of the dispatches and of the backed up chats.
+function listedRepos(db) {
+  const listed = [...repos(db, { limit: 1000 }).map((r) => r.repo), ...[...readIndex().values()].map((e) => e.cwd), ...storeRepos(db)];
+  return listed.filter((r) => typeof r === "string" && isAbsolute(r) && !isNetworkPath(r));
+}
+
+// The listed repo that `given` names, or null. The request only selects one of them; it is never used as a
+// path of its own.
 function listedRepo(db, given) {
   if (given.length > 1000 || !isAbsolute(given) || isNetworkPath(given)) return null;
   const key = canonRepo(given);
-  const listed = [...repos(db, { limit: 1000 }).map((r) => r.repo), ...[...readIndex().values()].map((e) => e.cwd), ...storeRepos(db)];
-  return listed.find((r) => typeof r === "string" && isAbsolute(r) && !isNetworkPath(r) && canonRepo(r) === key) ?? null;
+  return listedRepos(db).find((r) => canonRepo(r) === key) ?? null;
 }
 
 // GET /api/context: what a new chat of a repo would be given (lib/preview.mjs). Reads only: no ingest.
@@ -424,13 +430,14 @@ function parseQuery(params) {
 // token: secret for write requests (X-Crew-Token); generated when absent, exposed as server.token.
 // onShutdown: called after POST /api/shutdown has answered; default closes the server.
 // codeTtlMs: how long a code of POST /api/open-code works; tests lower it.
-export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, token, onShutdown, codeTtlMs = CODE_TTL_MS } = {}) {
+// assetOptions: clock, spawn, platform, env and idle time of assets-routes.mjs; for tests.
+export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, token, onShutdown, codeTtlMs = CODE_TTL_MS, assetOptions = {} } = {}) {
   let currentDb = db ?? null;
   const secret = typeof token === "string" && token.length >= 16 ? token : randomBytes(32).toString("base64url");
   const secretBuf = Buffer.from(secret, "utf8");
   let viewCache = null; // last parsed backup: { key, entries, counts, entry }
   let rawCache = null; // last inflated backup, for images: { key, raw }
-  let codes = []; // live one-time codes, oldest first: { buf, expires }
+  let codes = []; // live one-time codes, oldest first: { buf, expires, open }
   const server = createServer((req, res) => {
     try {
       handle(req, res);
@@ -444,6 +451,20 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
     currentDb = d;
   };
   server.token = secret;
+
+  const assetRoutes = createAssetRoutes({
+    knownRepos() {
+      if (!currentDb) throw Object.assign(new Error("starting"), { code: "STARTING" });
+      return listedRepos(currentDb);
+    },
+    guard: writeRefusal,
+    origin: originRefusal,
+    readBody: readJsonBody,
+    coded,
+    sendJson,
+    headers: SECURITY_HEADERS,
+    ...assetOptions,
+  });
 
   function hostAllowed(req) {
     const port = server.address()?.port;
@@ -694,9 +715,10 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
     }
   }
 
-  function newCode() {
+  // open: what the page shows first (assetRoutes.checkOpen), or null.
+  function newCode(open) {
     const code = randomBytes(32).toString("base64url");
-    codes.push({ buf: Buffer.from(code, "utf8"), expires: Date.now() + codeTtlMs });
+    codes.push({ buf: Buffer.from(code, "utf8"), expires: Date.now() + codeTtlMs, open });
     codes = codes.slice(-MAX_CODES);
     return code;
   }
@@ -710,8 +732,8 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
     codes = codes.filter((c) => c.expires > now);
     const at = codes.findIndex((c) => c.buf.length === given.length && timingSafeEqual(c.buf, given));
     if (at < 0) return fail(res, 403, "unknown, used or expired code");
-    codes.splice(at, 1);
-    return sendJson(res, 200, { token: secret });
+    const [{ open }] = codes.splice(at, 1);
+    return sendJson(res, 200, { token: secret, ...(open ? { open: assetRoutes.openOut(open) } : {}) });
   }
 
   // Non-GET requests. The guard has passed. Async: reads the body.
@@ -733,8 +755,19 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
     }
     if (url.pathname === "/api/open-code") {
       if (method !== "POST") return fail(res, 405, "method not allowed", { Allow: "POST" });
-      if ((await readJsonBody(req, res)) === null) return;
-      return sendJson(res, 200, { code: newCode() });
+      const input = await readJsonBody(req, res);
+      if (input === null) return;
+      let open = null;
+      if (input.open !== undefined) {
+        if (!currentDb) return fail(res, 503, "starting", { "Retry-After": "1" });
+        try {
+          open = await assetRoutes.checkOpen(input.open);
+        } catch (e) {
+          return assetRoutes.refuse(res, e, 400);
+        }
+      }
+      // target: tells the CLI that what it asked to show was taken: an older server ignores it.
+      return sendJson(res, 200, { code: newCode(open), ...(open ? { target: true } : {}) });
     }
     const pp = projectPath(url.pathname);
     if (pp) {
@@ -807,6 +840,8 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
     } catch {
       return fail(res, 400, "bad request");
     }
+
+    if (assetRoutes.handle(req, res, url)) return;
 
     if (req.method !== "GET") {
       // Read-only paths: 405 without touching the body or the token.

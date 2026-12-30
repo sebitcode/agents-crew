@@ -716,6 +716,48 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
   .find-dl dd{margin-bottom:8px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+/* Assets tab */
+.as [hidden]{display:none!important}
+.as-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:12px}
+.as-bar label{max-width:100%;min-width:0}
+.as-bar select{max-width:min(100%,260px);min-width:0}
+.as-bar input[type=search]{font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--line-control);border-radius:var(--r);min-height:36px;padding:4px 10px;min-width:0}
+.as-line{margin:0 0 8px;font-size:12px}
+.as-grid{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:12px;align-items:stretch}
+.as-card{display:flex;flex-direction:column;gap:6px;min-width:0;margin:0;padding:10px}
+.as-preview{display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;width:100%;aspect-ratio:16/10;min-width:0;overflow:hidden;background:var(--raised);border-radius:var(--r-sm)}
+.as-preview video{display:block;width:100%;height:100%;min-height:0}
+.as-preview audio{display:block;width:calc(100% - 16px)}
+.as-preview .as-note{margin:0;padding:8px;text-align:center}
+.as button.as-thumb{display:block;width:100%;height:100%;min-height:0;padding:0;overflow:hidden}
+.as button.as-tile{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:100%;height:100%;background:var(--raised)}
+.as-ext{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:600 28px/1.2 var(--mono);color:var(--muted)}
+.as-thumb img{display:block;width:100%;height:100%;object-fit:contain}
+.as-checker,.as button.as-checker:active{background:repeating-conic-gradient(color-mix(in srgb,var(--fg) 14%,var(--panel)) 0 25%,color-mix(in srgb,var(--fg) 28%,var(--panel)) 0 50%) 0 0/16px 16px}
+.as-pre{margin:6px 0 0;max-height:240px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--mono);font-size:12px;background:var(--raised);border:1px solid var(--line);border-radius:var(--r);padding:8px}
+.as-note{margin:6px 0 0;font-size:12px}
+.as-name{margin:0;font-size:13px;font-weight:600;overflow-wrap:anywhere}
+.as-meta{margin:0;font-size:12px;overflow-wrap:anywhere}
+.as-acts{display:flex;flex-wrap:wrap;gap:6px}
+.as .as-card .as-acts{gap:4px;margin-top:auto}
+.as .as-card .as-acts button{font-size:12px;padding:2px 8px;min-height:30px}
+.as .as-card .as-acts button.as-quiet{background:transparent;border-color:transparent}
+.as .as-card .as-acts button.as-quiet:hover{border-color:var(--accent)}
+.as-acts button[aria-disabled=true]{opacity:.6;cursor:not-allowed}
+.as-status{position:sticky;bottom:12px;margin:12px 0 0;border:1px solid var(--line-control);border-radius:var(--r);background:var(--raised);padding:10px 14px;overflow-wrap:anywhere}
+.as-status:empty{border:0;padding:0;margin:0}
+.as-dialog{width:min(1100px,calc(100vw - 16px));max-width:none;max-height:calc(100dvh - 16px);overflow:auto;padding:12px;color:var(--fg);background:var(--panel);border:1px solid var(--line-control);border-radius:var(--r)}
+.as-dialog::backdrop{background:rgba(0,0,0,.7)}
+.as-dialog h2{overflow-wrap:anywhere;text-transform:none}
+.as-stage{display:grid;place-items:center;margin-bottom:12px;min-height:120px}
+.as-full{display:block;max-width:100%;max-height:70dvh}
+@media (max-width:480px){
+  .as-bar{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:end}
+  .as-bar label{display:flex;flex-direction:column;align-items:stretch;gap:2px}
+  .as-bar select,.as-bar input[type=search]{width:100%;max-width:100%}
+  .as-bar label[for=as-repo]{grid-column:1/-1}
+}
+@media (pointer:coarse){.as-bar input[type=search],.as .as-card .as-acts button{min-height:44px}}
 </style>
 </head>
 <body>
@@ -741,6 +783,7 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
     <button type="button" role="tab" id="tab-ideas" aria-selected="false" aria-controls="view-ideas" tabindex="-1">Ideas</button>
     <button type="button" role="tab" id="tab-findings" aria-selected="false" aria-controls="view-findings" tabindex="-1">Findings</button>
     <button type="button" role="tab" id="tab-context" aria-selected="false" aria-controls="view-context" tabindex="-1">Context</button>
+    <button type="button" role="tab" id="tab-assets" aria-selected="false" aria-controls="view-assets" tabindex="-1">Assets</button>
     <button type="button" role="tab" id="tab-data" aria-selected="false" aria-controls="view-data" tabindex="-1">Data</button>
     <button type="button" role="tab" id="tab-sessions" aria-selected="false" aria-controls="view-sessions" tabindex="-1">Sessions</button>
     <button type="button" role="tab" id="tab-agents" aria-selected="false" aria-controls="view-agents" tabindex="-1">Agents</button>
@@ -965,6 +1008,51 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
     </div>
     <div class="sr" id="find-live" role="status"></div>
     <div class="sr" id="find-alert" role="alert"></div>
+  </div>
+
+  <div id="view-assets" class="as" role="tabpanel" aria-labelledby="tab-assets" hidden>
+    <div class="panel" id="as-locked" hidden>
+      <p style="margin:0">To see the assets, use <strong>Open</strong> in the crew panel (SYSTEM section), or run <code>crew server open</code>.</p>
+    </div>
+    <div id="as-main">
+      <div class="as-bar">
+        <label for="as-repo">Repo <select id="as-repo"></select></label>
+        <label for="as-type">Type <select id="as-type"><option value="">All types</option><option value="image">Images</option><option value="video">Video</option><option value="audio">Audio</option><option value="text">Text</option></select></label>
+        <label for="as-folder">Folder <select id="as-folder"><option value="">All folders</option></select></label>
+        <label for="as-sort">Sort by <select id="as-sort"><option value="date">Date</option><option value="size">Size</option></select></label>
+        <label for="as-q">Name <input type="search" id="as-q" autocomplete="off" maxlength="200"></label>
+      </div>
+      <div class="banner" id="as-banner" hidden>
+        <p style="margin:0 0 10px" role="alert"><strong id="as-err-title"></strong> <span id="as-err-text"></span></p>
+        <button type="button" id="as-retry">Retry</button>
+      </div>
+      <p class="panel" id="as-nogit" role="status" hidden></p>
+      <p class="muted" id="as-loading" role="status" hidden></p>
+      <p class="panel" id="as-none" role="status" hidden></p>
+      <div class="panel" id="as-nomatch" hidden>
+        <p style="margin:0 0 10px" role="status">No asset matches these filters.</p>
+        <button type="button" id="as-clear">Clear filters</button>
+      </div>
+      <p class="muted as-line" id="as-truncated" hidden></p>
+      <p class="muted as-line" id="as-hidden" hidden></p>
+      <p class="muted as-line" id="as-count" role="status" hidden></p>
+      <ul class="as-grid" id="as-list" aria-label="Assets"></ul>
+      <p class="more"><button type="button" id="as-more" hidden>Show more</button></p>
+      <p class="as-status" id="as-status" role="status"></p>
+    </div>
+    <dialog class="as-dialog" id="as-dialog" aria-labelledby="as-dlg-title">
+      <h2 id="as-dlg-title"></h2>
+      <div class="as-checker as-stage" id="as-dlg-box"></div>
+      <div class="as-acts">
+        <button type="button" id="as-prev">Previous</button>
+        <button type="button" id="as-next">Next</button>
+        <button type="button" id="as-dlg-copy">Copy path</button>
+        <button type="button" id="as-dlg-ref">Copy @path</button>
+        <button type="button" id="as-dlg-folder">Open folder</button>
+        <button type="button" id="as-close">Close</button>
+      </div>
+      <p class="as-status" id="as-dlg-status" role="status"></p>
+    </dialog>
   </div>
 
   <div id="view-context" class="cx" role="tabpanel" aria-labelledby="tab-context" hidden>
