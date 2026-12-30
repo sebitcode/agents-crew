@@ -753,6 +753,8 @@ function ingestLocked(db, st, file, counts) {
 
 // ---- queries ----
 
+const marks = (list) => list.map(() => "?").join(",");
+
 function where(opts, tsCol, repoCol, extra = []) {
   const cond = [];
   const params = [];
@@ -764,6 +766,11 @@ function where(opts, tsCol, repoCol, extra = []) {
   if (opts.repo) {
     cond.push(`${repoCol} = ?`);
     params.push(String(opts.repo));
+  }
+  // repos: any of these spellings. An empty list matches nothing (SQLite takes `IN ()`).
+  if (opts.repos) {
+    cond.push(`${repoCol} IN (${marks(opts.repos)})`);
+    params.push(...opts.repos);
   }
   for (const [col, val] of extra) {
     if (val) {
@@ -800,12 +807,12 @@ function addCosts(rows, pricing) {
 
 // Map group key -> summed known cost, for the dispatches matching the filter.
 // keyOf(row) picks the group; rows without a breakdown are not read at all.
-function costByGroup(db, opts, keyOf, extraSql = "") {
+function costByGroup(db, opts, keyOf, extraSql = "", extraParams = []) {
   const w = where(opts, "ts", "repo");
   const sql = `${w.sql ? w.sql + " AND" : "WHERE"} input_tokens IS NOT NULL${extraSql}`;
   const rows = db
     .prepare(`SELECT role, model, resolved_model, session_id, ${BREAKDOWN_COLS} FROM dispatch ${sql}`)
-    .all(...w.params);
+    .all(...w.params, ...extraParams);
   const pricing = pricingOf(db, opts);
   const groups = new Map();
   for (const r of rows) {
@@ -906,6 +913,34 @@ export function sessions(db, opts = {}) {
   ).map((r) => ({ ...r, cost_usd: costOf(costs, r.id) }));
 }
 
+// (id) -> the task of the session's earliest dispatch, or null.
+export function firstTaskOf(db) {
+  const q = db.prepare("SELECT task FROM dispatch WHERE session_id = ? ORDER BY ts ASC, rowid ASC LIMIT 1");
+  return (id) => q.get(id)?.task ?? null;
+}
+
+// The crew work of every chat with a dispatch, whole chat. repo: where the chat started; last: its newest event.
+export function crewChats(db) {
+  return plain(
+    db
+      .prepare(
+        `SELECT a.id, COALESCE(s.repo, a.repo) AS repo, COALESCE(s.started, a.first) AS started,
+           MAX(COALESCE(s.ended,''), COALESCE(a.last,'')) AS last, a.runs, a.tokens, a.duration_ms
+         FROM (SELECT session_id AS id, MIN(repo) AS repo, MIN(ts) AS first, MAX(ts) AS last, COUNT(*) AS runs,
+                 COALESCE(SUM(tokens),0) AS tokens, COALESCE(SUM(duration_ms),0) AS duration_ms
+               FROM dispatch WHERE session_id<>'' GROUP BY session_id) a
+         LEFT JOIN session s ON s.id = a.id`,
+      )
+      .all(),
+  );
+}
+
+// Map session id -> known cost, for these sessions. A session without a known cost is not in it.
+export function costOfChats(db, ids, opts = {}) {
+  const costs = costByGroup(db, { pricing: opts.pricing }, (r) => r.session_id, ` AND session_id IN (${marks(ids)})`, ids);
+  return new Map([...costs].map(([id, usd]) => [id, round6(usd)]));
+}
+
 export function dispatches(db, opts = {}) {
   const w = where(opts, "ts", "repo", [
     ["session_id", opts.session],
@@ -985,6 +1020,9 @@ export function repos(db, opts = {}) {
       .all(...w.params, limitOf(opts, 1000)),
   );
 }
+
+// Every folder a dispatch ran in, with the time of the last one.
+export const repoTimes = (db) => plain(db.prepare("SELECT repo, MAX(ts) AS last FROM dispatch WHERE repo<>'' GROUP BY repo").all());
 
 const localDay = (d) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;

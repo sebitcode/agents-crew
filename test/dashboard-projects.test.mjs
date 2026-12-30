@@ -1,0 +1,432 @@
+// Dashboard reads by project: /api/projects, /api/chats, /api/notes, project= and counts=1. Temp folders only.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { repoUrl, rmTemp, sqliteAvailable, tempDir } from "./helpers.mjs";
+
+const HAS_SQLITE = await sqliteAvailable();
+const skip = HAS_SQLITE ? false : "node:sqlite unavailable (needs Node 22.13+)";
+const WIN = process.platform === "win32";
+
+// The long name: the temp folder of Windows can come as an 8.3 one.
+const base = realpathSync.native(tempDir("crew-dash-projects-"));
+// Set before any import so nothing touches the real log. No user or system git config either.
+Object.assign(process.env, { AGENTS_CREW_LOG_DIR: join(base, "log"), GIT_CONFIG_GLOBAL: join(base, "nogit"), GIT_CONFIG_NOSYSTEM: "1" });
+delete process.env.GIT_CONFIG_COUNT;
+const servers = [];
+after(() => {
+  for (const server of servers) {
+    server.close();
+    server.closeAllConnections();
+  }
+  rmTemp(base);
+});
+
+const { createProjects } = await import(repoUrl("scripts/dashboard/projects.mjs"));
+const { canonRepo } = await import(repoUrl("scripts/lib/notes.mjs"));
+
+const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, stdio: "pipe" });
+function folder(...parts) {
+  const dir = join(base, ...parts);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+function gitRepo(name) {
+  const dir = folder(name);
+  git(dir, "init", "-q");
+  return dir;
+}
+function worktree(main, name) {
+  git(main, "commit", "-q", "--allow-empty", "-m", "first");
+  const dir = join(base, name);
+  git(main, "worktree", "add", "-q", dir);
+  return dir;
+}
+
+describe("project of a folder", () => {
+  test("a subfolder and a linked worktree go by the main repo; a nested repo is its own", () => {
+    const { keyOf, find } = createProjects();
+    const main = gitRepo("fold");
+    const tree = worktree(main, "fold-tree");
+    const nested = gitRepo(join("fold", "nested"));
+    const key = canonRepo(main);
+    assert.equal(keyOf(main), key);
+    assert.equal(keyOf(folder("fold", "src", "deep")), key);
+    assert.equal(keyOf(tree), key);
+    assert.equal(keyOf(folder("fold-tree", "src")), key);
+    assert.equal(find(tree).root, tree, "the worktree's own top, not a folder nobody listed");
+    assert.equal(keyOf(nested), canonRepo(nested));
+    assert.equal(keyOf(folder("plain", "sub")), canonRepo(join(base, "plain", "sub")), "no git: the folder");
+  });
+
+  test("a worktree that its main repo does not name is its own", () => {
+    const main = gitRepo("claimed");
+    git(main, "commit", "-q", "--allow-empty", "-m", "first");
+    const fake = folder("claims");
+    const entry = folder("claimed", ".git", "worktrees", "claims");
+    writeFileSync(join(entry, "commondir"), "../..\n");
+    writeFileSync(join(entry, "gitdir"), join(base, "someone-else", ".git") + "\n");
+    writeFileSync(join(fake, ".git"), `gitdir: ${entry}\n`);
+    assert.equal(createProjects().keyOf(fake), canonRepo(fake));
+  });
+
+  test("a deleted folder keeps its own entry, also inside a repo", () => {
+    const main = gitRepo("alive");
+    const { keyOf } = createProjects();
+    assert.equal(keyOf(join(main, "gone")), canonRepo(join(main, "gone")));
+    assert.equal(keyOf(join(base, "never-was")), canonRepo(join(base, "never-was")));
+  });
+
+  test("a home folder that is a repo does not take the folders in it", () => {
+    const home = homedir();
+    assert.equal(home, process.env.CREW_TEST_HOME, "a temp home, never the real one");
+    mkdirSync(join(home, ".git"), { recursive: true });
+    mkdirSync(join(home, "a", "b"), { recursive: true });
+    try {
+      const { keyOf } = createProjects();
+      const real = realpathSync.native(home);
+      assert.equal(keyOf(home), canonRepo(real));
+      assert.equal(keyOf(join(home, "a")), canonRepo(join(real, "a")));
+      assert.equal(keyOf(join(home, "a", "b")), canonRepo(join(real, "a", "b")));
+    } finally {
+      rmSync(join(home, ".git"), { recursive: true });
+    }
+  });
+
+  test("network, device and relative paths have no project", () => {
+    const { keyOf } = createProjects();
+    for (const path of ["\\\\host\\share\\x", "//host/share/x", "\\\\?\\C:\\x", "\\??\\C:\\x", "\\\\.\\pipe\\x", "x/y", "", null, undefined, 7]) assert.equal(keyOf(path), null, String(path));
+  });
+
+  test("spellings of one folder are one project: a link, and another case on Windows", (t) => {
+    const main = gitRepo("Spelled");
+    const { keyOf } = createProjects();
+    if (WIN) {
+      assert.equal(keyOf(main.toUpperCase()), canonRepo(main));
+      assert.equal(keyOf(main.replace(/\\/g, "/").toLowerCase()), canonRepo(main));
+    }
+    try {
+      symlinkSync(main, join(base, "alias"), "junction");
+    } catch (e) {
+      return t.diagnostic(`no link here: ${e.code}`);
+    }
+    assert.equal(keyOf(join(base, "alias")), canonRepo(main));
+  });
+
+  test("disk answers are kept for a minute", () => {
+    let time = 0;
+    const { keyOf } = createProjects({ now: () => time });
+    const top = folder("later");
+    const sub = folder("later", "sub");
+    assert.equal(keyOf(sub), canonRepo(sub));
+    git(top, "init", "-q");
+    time = 59_999;
+    assert.equal(keyOf(sub), canonRepo(sub));
+    time = 60_000;
+    assert.equal(keyOf(sub), canonRepo(top));
+  });
+});
+
+const T0 = Date.parse("2026-01-01T00:00:00.000Z");
+const at = (minute) => new Date(T0 + minute * 60_000).toISOString();
+
+function writeBackups(entries) {
+  mkdirSync(join(base, "log", "backups"), { recursive: true });
+  const index = Object.fromEntries(
+    entries.map(({ id, minute, ...e }) => [
+      id,
+      { file: `2026-01/${id}.jsonl.br`, source: "SECRETSOURCE", source_mtime: T0, bytes_raw: 10, bytes_br: 5, first_ts: at(minute - 1), last_ts: at(minute), title: id, messages: 2, images: 1, ...e },
+    ]),
+  );
+  writeFileSync(join(base, "log", "backups", "index.json"), JSON.stringify(index));
+}
+
+async function serve(server) {
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  servers.push(server);
+  return (path, { method = "GET", body, headers = {}, key = false } = {}) =>
+    new Promise((resolve, reject) => {
+      const data = body === undefined ? undefined : JSON.stringify(body);
+      const req = http.request(
+        { host: "127.0.0.1", port, path, method, agent: false, headers: { ...(data ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) } : {}), ...(key ? { "X-Crew-Token": server.token } : {}), ...headers } },
+        (res) => {
+          let text = "";
+          res.setEncoding("utf8");
+          res.on("data", (c) => (text += c));
+          res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, text, json: text ? JSON.parse(text) : null }));
+        },
+      );
+      req.on("error", reject);
+      req.end(data);
+    });
+}
+const q = (params) => "?" + new URLSearchParams(params);
+const ids = (r) => r.json.items.map((c) => c.id);
+
+test("/api/chats without a db: the saved chats, and it says that the db is not open", async () => {
+  const { createDashboardServer } = await import(repoUrl("scripts/dashboard/server.mjs"));
+  const main = gitRepo("nodb");
+  writeBackups([{ id: "S1", minute: 1, cwd: folder("nodb", "sub") }, { id: "S2", minute: 2, cwd: folder("other-nodb") }]);
+  const call = await serve(createDashboardServer({}));
+  const all = await call("/api/chats");
+  assert.equal(all.status, 200, all.text);
+  assert.deepEqual([all.json.total, all.json.starting, ids(all)], [2, true, ["S2", "S1"]]);
+  assert.deepEqual(ids(await call("/api/chats" + q({ project: canonRepo(main) }))), ["S1"]);
+  assert.equal((await call("/api/projects")).status, 503);
+  assert.equal((await call("/api/notes")).status, 503);
+  rmSync(join(base, "log", "backups"), { recursive: true });
+});
+
+describe("dashboard reads by project", { skip }, () => {
+  if (skip) return;
+  let call, db, main, tree, sub, other, gone, foundOnly, key, otherKey, lib;
+
+  before(async () => {
+    const { createDashboardServer } = await import(repoUrl("scripts/dashboard/server.mjs"));
+    const crewDb = await import(repoUrl("scripts/lib/crew-db.mjs"));
+    lib = Object.assign({}, ...(await Promise.all(["todos", "memories", "rules", "ideas", "findings", "notes"].map((n) => import(repoUrl(`scripts/lib/${n}.mjs`))))));
+    main = gitRepo("Main");
+    tree = worktree(main, "main-tree");
+    sub = folder("Main", "src");
+    other = gitRepo("other");
+    gone = join(base, "deleted");
+    foundOnly = gitRepo("found-only");
+    [key, otherKey] = [canonRepo(main), canonRepo(other)];
+
+    // Crew work: C1 in the subfolder, C2 in the worktree, C3 in another repo, C4 in a deleted folder.
+    // B1 is saved and has crew work; B2 and B3 are only saved. N1 has a network folder.
+    const events = [];
+    const run = (id, minute, session, cwd, task, tokens = 100) => {
+      events.push({ ts: at(minute), event: "dispatch", session_id: session, cwd, tool_use_id: id, role: "crew-scout", model: "sonnet", effort: "low", task });
+      events.push({ ts: at(minute + 1), event: "done", session_id: session, tool_use_id: id, resolved_model: "claude-sonnet-5-5", duration_ms: 1000, tokens, input_tokens: 1_000_000, output_tokens: 0, cache_read_tokens: 0, cache_write_5m_tokens: 0, cache_write_1h_tokens: 0 });
+    };
+    run("d1", 10, "C1", sub, "First Task of c1");
+    run("d2", 12, "C1", sub, "second task");
+    run("d3", 20, "C2", tree, "in the worktree");
+    run("d4", 30, "C3", other, "elsewhere");
+    run("d5", 40, "C4", gone, "in a deleted folder");
+    run("d6", 50, "B1", sub, "hidden task of b1");
+    run("d7", 60, "N1", "//host/share/x", "on a share");
+    mkdirSync(join(base, "log"), { recursive: true });
+    writeFileSync(join(base, "log", "log.jsonl"), events.map((e) => JSON.stringify(e)).join("\n") + "\n");
+    writeBackups([
+      { id: "B1", minute: 45, cwd: main, title: "Saved with crew" },
+      { id: "B2", minute: 55, cwd: WIN ? main.toUpperCase() : main, title: "Saved alone" },
+      { id: "B3", minute: 5, cwd: other, title: "Old one" },
+    ]);
+    db = await crewDb.openDb();
+    crewDb.ingest(db);
+
+    const always = [{ type: "always" }];
+    for (const [repo, n] of [[main, 1], [tree, 2], [other, 3]]) {
+      lib.addTodo(db, { repo, text: `todo ${n}` });
+      lib.addNote(db, { repo, kind: "fact", text: `note number ${n}` });
+      lib.addMemory(db, { repo, kind: "gotcha", rule: `waiting memory ${n}`, why: "w", triggers: always, source: "lead", force: true });
+      lib.addRule(db, { repo, text: `waiting rule ${n}` });
+      lib.saveIdeas(db, { topic: `topic ${n}`, ideas: [{ name: `idea ${n}`, level: "awake", scene: `scene ${n}`, breaks: "b" }] }, { repo });
+    }
+    lib.addTodo(db, { scope: "global", text: "todo for all" });
+    lib.addNote(db, { scope: "global", kind: "fact", text: "note for all" });
+    lib.addRule(db, { scope: "global", text: "waiting rule for all" });
+    lib.setTodoStatus(db, lib.addTodo(db, { repo: tree, text: "finished" }).id, "done");
+    const item = (path, severity) => ({ title: "SECRETTITLE", severity, path, scenario: "s", reproduced: true, reproduction: ["r"] });
+    const save = (repo, findings) => lib.saveFindings(db, { found_by: "crew-hacker", findings }, { repo });
+    save(main, [item("a.mjs", "high"), item("b.mjs", "low")]);
+    save(tree, [item("c.mjs", "critical")]);
+    save(other, [item("d.mjs", "critical"), item("e.mjs", "low")]);
+    save(foundOnly, [item("f.mjs", "high")]);
+    call = await serve(createDashboardServer({ db }));
+  });
+  after(() => db?.close());
+
+  const get = async (path, params, opts) => {
+    const r = await call(path + (params ? q(params) : ""), opts);
+    assert.equal(r.status, 200, `${path}: ${r.text}`);
+    return r.json;
+  };
+
+  test("/api/projects: one entry per repo, members as stored, last chat first", async () => {
+    const list = await get("/api/projects");
+    assert.deepEqual(list.map((p) => [p.key, p.last]), [[key, at(55)], [canonRepo(gone), at(40)], [otherKey, at(30)]]);
+    const stored = [sub, tree, main, canonRepo(main), canonRepo(tree), ...(WIN ? [main.toUpperCase()] : [])];
+    assert.deepEqual(list[0].members, [...new Set(stored)].sort());
+    assert.doesNotMatch(JSON.stringify(list), /host/);
+  });
+
+  test("/api/chats: saved and not saved in one list, by last activity", async () => {
+    const r = await call("/api/chats");
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.headers["cache-control"], "no-store");
+    assert.deepEqual(ids(r), ["N1", "B2", "B1", "C4", "C3", "C2", "C1", "B3"]);
+    assert.deepEqual([r.json.total, r.json.limit, r.json.offset, r.json.starting], [8, 200, 0, undefined]);
+    assert.doesNotMatch(r.text, /SECRETSOURCE|jsonl\.br/);
+    const chat = Object.fromEntries(r.json.items.map((c) => [c.id, c]));
+    assert.deepEqual(chat.B1, {
+      id: "B1", saved: true, title: "Saved with crew", cwd: main, project: key, first_ts: at(44), last_ts: at(45), last: at(51), messages: 2, images: 1, bytes_raw: 10, bytes_br: 5,
+      runs: 1, tokens: 100, duration_ms: 1000, cost_usd: 2, first_task: "hidden task of b1",
+    });
+    assert.deepEqual(chat.C1, {
+      id: "C1", saved: false, title: null, cwd: sub, project: key, first_ts: at(10), last_ts: null, last: at(13), messages: null, images: null, bytes_raw: null, bytes_br: null,
+      runs: 2, tokens: 200, duration_ms: 2000, cost_usd: 4, first_task: "First Task of c1",
+    });
+    assert.deepEqual([chat.B2.saved, chat.B2.runs, chat.B2.cost_usd, chat.B2.first_task, chat.B2.project], [true, 0, null, null, key]);
+    assert.deepEqual([chat.N1.project, chat.C4.project], [null, canonRepo(gone)]);
+  });
+
+  test("/api/chats: project, paging across both kinds and search", async () => {
+    const pages = [];
+    for (let offset = 0; offset < 4; offset += 3) {
+      const page = await call("/api/chats" + q({ project: key, limit: 3, offset }));
+      assert.equal(page.json.total, 4);
+      pages.push(ids(page));
+    }
+    assert.deepEqual(pages, [["B2", "B1", "C2"], ["C1"]]);
+    assert.deepEqual(ids(await call("/api/chats?offset=99")), []);
+    const search = async (text, more) => ids(await call("/api/chats" + q({ q: text, ...more })));
+    assert.deepEqual(await search("saved"), ["B2", "B1"]);
+    assert.deepEqual(await search("FIRST task"), ["C1"]);
+    assert.deepEqual(await search("second task"), [], "only the first task names a chat");
+    assert.deepEqual(await search("hidden task"), [], "a saved chat goes by its title");
+    assert.deepEqual(await search("main-tree"), ["C2"], "the folder");
+    assert.deepEqual(await search("elsewhere", { project: key }), []);
+    for (const bad of ["offset=-1", "offset=x", "limit=0", "limit=1001", "q=" + "a".repeat(201)]) assert.equal((await call("/api/chats?" + bad)).status, 400, bad);
+  });
+
+  test("/api/chats without any backup: the crew's chats", async () => {
+    const saved = process.env.AGENTS_CREW_LOG_DIR;
+    process.env.AGENTS_CREW_LOG_DIR = folder("log-empty");
+    try {
+      const r = await get("/api/chats");
+      assert.deepEqual(r.items.map((c) => [c.id, c.saved]), ["N1", "B1", "C4", "C3", "C2", "C1"].map((id) => [id, false]));
+    } finally {
+      process.env.AGENTS_CREW_LOG_DIR = saved;
+    }
+  });
+
+  test("project= on the crew log covers every spelling; repo= is still one", async () => {
+    const runs = async (params) => (await get("/api/summary", params)).dispatches;
+    assert.deepEqual([await runs(), await runs({ project: key }), await runs({ repo: sub }), await runs({ repo: main })], [7, 4, 3, 0]);
+    const p = { project: key };
+    assert.deepEqual((await get("/api/dispatches", p)).map((d) => d.id), ["d6", "d3", "d2", "d1"]);
+    assert.deepEqual((await get("/api/sessions", p)).map((s) => [s.id, s.first_task]), [["B1", "hidden task of b1"], ["C2", "in the worktree"], ["C1", "First Task of c1"]]);
+    assert.deepEqual((await get("/api/roles", p)).map((r) => [r.runs, r.cost_usd]), [[4, 8]]);
+    assert.deepEqual((await get("/api/models", p)).map((r) => r.runs), [4]);
+    assert.equal((await get("/api/daily", { ...p, since: at(0) })).reduce((n, d) => n + d.dispatches, 0), 4);
+    assert.deepEqual((await get("/api/repos", p)).map((r) => r.repo).sort(), [sub, tree].sort());
+    assert.deepEqual(await get("/api/chains", p), []);
+  });
+
+  test("project= on the stores: every spelling plus global; the default shapes stay", async () => {
+    const texts = (list, k) => list.map((x) => x[k]).sort();
+    const p = await get("/api/project", { project: key });
+    assert.deepEqual(Object.keys(p), ["repos", "todos", "memories", "pending", "rules"]);
+    assert.deepEqual(texts(p.todos, "text"), ["finished", "todo 1", "todo 2", "todo for all"]);
+    assert.deepEqual(texts(p.pending, "rule"), ["waiting memory 1", "waiting memory 2"]);
+    assert.deepEqual(texts(p.rules, "text"), ["waiting rule 1", "waiting rule 2", "waiting rule for all"]);
+    assert.deepEqual(texts((await get("/api/project", { repo: main })).todos, "text"), ["todo 1", "todo for all"]);
+    const ideas = await get("/api/ideas", { project: key });
+    assert.deepEqual([ideas.ideas.map((i) => i.name), ideas.rounds.map((r) => r.topic)], [["idea 1", "idea 2"], ["topic 1", "topic 2"]]);
+  });
+
+  test("/api/notes: project plus global, newest first, read only", async () => {
+    const texts = async (params) => (await get("/api/notes", params)).notes.map((n) => n.text);
+    assert.deepEqual(await texts({ project: key }), ["note for all", "note number 2", "note number 1"]);
+    assert.deepEqual(await texts({ repo: main }), ["note for all", "note number 1"]);
+    assert.equal((await texts()).length, 4);
+    const [note] = (await get("/api/notes", { project: otherKey })).notes.filter((n) => n.scope === "repo");
+    assert.deepEqual(Object.keys(note), ["id", "scope", "repo", "kind", "text", "category", "importance", "keywords", "created", "updated", "last_used", "hits", "expires"]);
+    for (const path of ["/api/notes", "/api/chats", "/api/projects"]) {
+      const r = await call(path, { method: "POST", body: {}, key: true });
+      assert.deepEqual([r.status, r.headers.allow], [405, "GET"], path);
+    }
+  });
+
+  test("counts=1: what the project has and what waits elsewhere", async () => {
+    const some = async (params) => {
+      const { counts, elsewhere } = await get("/api/project", { counts: 1, ...params });
+      return { counts, elsewhere };
+    };
+    const ideas = (n) => ({ new: n, liked: 0, building: 0, done: 0, discarded: 0 });
+    assert.deepEqual(await some({ project: key }), { counts: { ideas: ideas(2), notes: 3, done_todos: 1 }, elsewhere: { rules: 1, memories: 1, todos: 1 } });
+    assert.deepEqual(await some({ project: otherKey }), { counts: { ideas: ideas(1), notes: 2, done_todos: 0 }, elsewhere: { rules: 2, memories: 2, todos: 2 } });
+    assert.deepEqual(await some({}), { counts: { ideas: ideas(3), notes: 4, done_todos: 1 }, elsewhere: { rules: 0, memories: 0, todos: 0 } });
+  });
+
+  test("/api/findings: project= and, with counts=1, the serious open ones elsewhere", async () => {
+    const f = await get("/api/findings", { project: key }, { key: true });
+    assert.deepEqual(Object.keys(f), ["repos", "counts", "findings"]);
+    assert.deepEqual([f.findings.map((x) => x.path), f.counts.open], [["c.mjs", "a.mjs", "b.mjs"], 3]);
+    assert.deepEqual((await get("/api/findings", { project: key, counts: 1 }, { key: true })).elsewhere, { findings: 2 });
+    assert.deepEqual((await get("/api/findings", { counts: 1 }, { key: true })).elsewhere, { findings: 0 });
+    assert.equal((await get("/api/findings", { project: canonRepo(foundOnly) }, { key: true })).findings.length, 1);
+  });
+
+  test("without the key nothing names or counts a finding, nor a repo that has only findings", async () => {
+    const refused = await call("/api/findings" + q({ project: key, counts: 1 }));
+    assert.deepEqual([refused.status, refused.json], [403, { error: "missing token" }]);
+    const only = canonRepo(foundOnly);
+    for (const path of ["/api/projects", "/api/chats", "/api/notes", "/api/project?counts=1", "/api/project" + q({ counts: 1, project: only }), "/api/ideas" + q({ project: only }), "/api/context" + q({ repo: only })]) {
+      const { text } = await call(path);
+      assert.doesNotMatch(text, /SECRET|found-only|finding/i, path);
+    }
+    assert.equal((await call("/api/context" + q({ repo: only }))).status, 400);
+  });
+
+  test("an unknown project is empty, a bad one is refused", async () => {
+    const none = { project: canonRepo(join(base, "nobody")) };
+    assert.equal((await get("/api/chats", none)).total, 0);
+    assert.equal((await get("/api/summary", none)).dispatches, 0);
+    assert.deepEqual((await get("/api/project", none)).todos.map((t) => t.text), ["todo for all"]);
+    assert.deepEqual((await get("/api/findings", none, { key: true })).findings, []);
+    assert.equal((await get("/api/summary", { project: "" })).dispatches, 7, "empty: no filter, as repo=");
+    for (const path of ["/api/summary", "/api/project", "/api/chats", "/api/notes", "/api/findings"]) {
+      for (const params of [{ project: "//host/share" }, { project: "\\\\host\\share" }, { project: "relative" }, { project: key, repo: main }]) {
+        const r = await call(path + q(params), { key: true });
+        assert.deepEqual([r.status, r.json.code], [400, "BAD_INPUT"], path + JSON.stringify(params));
+      }
+    }
+  });
+
+  test("other sites and hosts are refused, as on every route", async () => {
+    for (const path of ["/api/projects", "/api/chats", "/api/notes"]) {
+      assert.equal((await call(path, { headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403, path);
+      assert.equal((await call(path, { headers: { Host: "evil.example" } })).status, 403, path);
+    }
+  });
+
+  test("a project key names a listed repo for budget, context and a new rule; other folders do not", async () => {
+    // Only a subfolder is listed, and only a worktree is.
+    const top = gitRepo("only-sub");
+    const kept = gitRepo("only-tree");
+    const keptTree = worktree(kept, "only-tree-w");
+    lib.addNote(db, { repo: gitRepo("only-note"), kind: "fact", text: "not a listed repo" });
+    db.prepare("INSERT INTO dispatch(id,session_id,repo,status,ts) VALUES('x1','X1',?,'done',?),('x2','X2',?,'done',?)").run(folder("only-sub", "a", "b"), at(1), keptTree, at(1));
+    writeFileSync(join(top, ".agents-crew.json"), JSON.stringify({ budget: { daily_usd: 3 } }));
+    writeFileSync(join(keptTree, ".agents-crew.json"), JSON.stringify({ budget: { daily_usd: 4 } }));
+    writeFileSync(join(foundOnly, ".agents-crew.json"), JSON.stringify({ budget: { daily_usd: 99 } }));
+    const daily = async (params) => (await get("/api/summary", params)).budget?.daily_usd;
+    assert.equal(await daily({ project: canonRepo(top) }), 3);
+    assert.equal(await daily({ repo: canonRepo(top) }), 3);
+    assert.equal(await daily({ project: canonRepo(kept) }), 4, "the listed worktree answers for its repo");
+    assert.equal(await daily({ project: canonRepo(foundOnly) }), undefined);
+
+    const context = (repo) => call("/api/context" + q({ repo }));
+    assert.equal(canonRepo((await context(canonRepo(top))).json.repo), canonRepo(top));
+    assert.equal((await context(canonRepo(kept))).json.repo, keptTree);
+    const rule = (repo) => call("/api/rules", { method: "POST", key: true, body: { text: `rule for ${repo.length} ${Math.random()}`, audience: "lead", scope: "repo", repo } });
+    const saved = await rule(canonRepo(kept));
+    assert.deepEqual([saved.status, saved.json.repo], [201, canonRepo(kept)]);
+
+    folder("only-sub", "c");
+    const strangers = [base, dirname(base), join(top, "a"), join(top, "c"), foundOnly, join(base, "only-note"), join(top, ".."), "//host/share"];
+    for (const path of strangers) {
+      assert.equal((await context(path)).status, 400, path);
+      assert.equal((await rule(path)).status, 400, path);
+    }
+  });
+});
