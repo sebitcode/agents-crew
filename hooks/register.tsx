@@ -309,6 +309,10 @@ async function runCrew($: EngineInterface, args: string[], timeoutMs = 15000): P
   return r.stdout
 }
 
+// Only two version numbers are compared: anything unknown is not older.
+const isOlder = (running: string, installed: string): boolean =>
+  /^\d+\.\d+/.test(running) && /^\d+\.\d+/.test(installed) && installed.localeCompare(running, 'en', { numeric: true }) > 0
+
 type Server = { port: number; key: string; pid: number }
 type Pending = Item & { kind: 'Rule' | 'Memory' }
 
@@ -319,6 +323,11 @@ async function connect($: EngineInterface): Promise<Server> {
   let live = await status()
   if (live.running !== true) {
     await runCrew($, ['server', 'start', '--auto'], 30000)
+    live = await status()
+  }
+  // A server from before an upgrade computes another rev, so it would refuse every approval.
+  if (live.running === true && isOlder(str(live.version), (await installed($)).version)) {
+    await runCrew($, ['server', 'restart', '--port', String(Number(live.port))], 45000).catch(() => {}) // the status tells
     live = await status()
   }
   if (live.running !== true) throw new Error('the dashboard did not start')
@@ -413,7 +422,10 @@ async function undoDiscard($: EngineInterface, id: number): Promise<void> {
     await update($, discarded, () => 0)
     $.ui.toast(`Memory ${id} waits for approval again`)
   } catch (e) {
-    $.ui.toast(`Memory ${id}: ${e instanceof Error ? e.message : String(e)}`)
+    const why = e instanceof Error ? e.message : String(e)
+    // These answers will not change: the line would offer an Undo that cannot work.
+    if (/not found|is not retired|was replaced by|has expired|same rule already/.test(why)) await update($, discarded, () => 0)
+    $.ui.toast(`Memory ${id}: ${why}`)
   }
   await refresh($)
 }

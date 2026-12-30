@@ -400,9 +400,10 @@ test('the context warning is read from the notes state of this chat', async ($, 
 })
 
 // The dashboard and its write API. Off until `server start`; `refuse` answers one URL with 409.
-const world = (on: On, options: { isRunning?: boolean; refuse?: string; refusal?: string; isBusyOnce?: boolean; healthPid?: number; waiting?: unknown[] } = {}) => {
+const world = (on: On, options: { isRunning?: boolean; refuse?: string; refusal?: string; isBusyOnce?: boolean; healthPid?: number; waiting?: unknown[]; refuseStatus?: number; version?: string } = {}) => {
   let isRunning = options.isRunning ?? true
   let isBusy = options.isBusyOnce ?? false
+  let version = options.version
   const ran: string[] = []
   const calls: string[] = []
   const probes: string[] = []
@@ -420,7 +421,8 @@ const world = (on: On, options: { isRunning?: boolean; refuse?: string; refusal?
     const args = (e as unknown as { argv: string[] }).argv.slice(2).join(' ')
     ran.push(args)
     if (args === 'server start --auto') isRunning = true
-    const stdout = args.startsWith('server status') ? JSON.stringify(isRunning ? { running: true, pid: 2, port: 4319 } : { running: false })
+    if (args.startsWith('server restart')) version = '0.7.0'
+    const stdout = args.startsWith('server status') ? JSON.stringify(isRunning ? { running: true, pid: 2, port: 4319, version } : { running: false })
       : args === 'memory list --pending --json' ? JSON.stringify(options.waiting ?? []) : '[]'
     return { value: { exitCode: 0, stdout, stderr: '' } } as never
   })
@@ -438,7 +440,7 @@ const world = (on: On, options: { isRunning?: boolean; refuse?: string; refusal?
     }
     const isRefused = path === options.refuse
     const text = isRefused ? options.refusal ?? '{"error":"it changed since you read it"}' : '{}'
-    return { value: { status: isRefused ? 409 : 200, ok: !isRefused, headers: {}, text } } as never
+    return { value: { status: isRefused ? options.refuseStatus ?? 409 : 200, ok: !isRefused, headers: {}, text } } as never
   })
   return { ran, calls, probes }
 }
@@ -698,3 +700,41 @@ test('an error answer that is not JSON gives only its status code', async ($, on
   expect(toasts.join()).not.toMatch(/PRIVATE|html/)
   await ui.unmount()
 })
+
+for (const [version, restarts] of [['0.6.9', 1], ['0.7.0', 0], ['0.10.0', 0], [undefined, 0]] as const) {
+  test(`a dashboard of version ${version ?? 'unknown'} is restarted ${restarts} times before an approval`, async ($, on) => {
+    const { calls, ran } = world(on, { version })
+    host(on)
+    atoms(on, { info: { ...CALM, rules: rules(1) }, runs: [], opened: ['TO APPROVE'] })
+    const ui = await $.ui.mount(PANE)
+    await ui.press({ key: 'approve-Rule-1' })
+    expect(ran.filter(c => c.startsWith('server restart'))).toEqual(restarts ? ['server restart --port 4319'] : [])
+    expect(calls).toEqual(['PUT rules/1 SECRET {"rev":"v1","status":"active"}'])
+    await ui.unmount()
+  })
+}
+
+for (const [status, error, isKept] of [
+  [409, 'memory M7 is not retired', false],
+  [404, 'memory M7 not found', false],
+  [409, 'same rule already in memory M3', false],
+  [500, 'write failed', true],
+  [503, 'crew db busy, retry', true],
+] as const) {
+  test(`Undo answered "${error}" is ${isKept ? 'kept' : 'cleared'}`, async ($, on) => {
+    const waiting = [{ id: 7, text: 'm', rev: 'm7' }]
+    world(on, { waiting, refuse: 'memories/7/restore', refuseStatus: status, refusal: JSON.stringify({ error }) })
+    const { toasts } = host(on)
+    const values: Record<string, unknown> = { info: { ...CALM, memories: waiting }, runs: [] }
+    atoms(on, values)
+    const ui = await $.ui.mount(PANE)
+    await ui.press({ key: 'TO APPROVE' })
+    await ui.press({ key: 'discard-Memory-7' })
+    await ui.press({ key: 'NEXT' })
+    await ui.press({ key: 'undo' })
+    await ui.press({ key: 'NEXT' })
+    expect((await ui.find({ key: 'undo' })) !== undefined).toBe(isKept)
+    expect(toasts.join()).toContain(`Memory 7: ${error}`.replaceAll('"', ''))
+    await ui.unmount()
+  })
+}

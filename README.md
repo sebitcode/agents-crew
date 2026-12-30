@@ -478,7 +478,8 @@ Open it with `/crew-panel`, or with **Open crew** in the band above the prompt.
   with Approve and Discard for each. When every one is shown, Approve all is there too.
 - Approve, Discard and Undo start the local dashboard server if it is off. No browser opens. It
   closes with the last chat; if no chat is live, it runs until `crew server stop`.
-- The panel has an Undo for the last discarded memory. It puts it back to waiting. A discarded rule has no
+- The panel has an Undo for the last discarded memory. It puts it back to waiting. Use Undo in the panel or
+  dashboard right after a discard; else `crew memory restore <id>` in your own terminal. A discarded rule has no
   Undo: it is under Off in the dashboard, where "Turn on" makes it active.
 - **Learn** asks the lead to review this chat. It closes or updates stale todos and notes, and saves what
   it learned. Notes, todos and findings are saved at once. Memories and rules wait for your approval.
@@ -993,9 +994,9 @@ approve it.
 - Approve it in the crew panel, in the dashboard Project tab, or run `crew memory approve <id>` in your own
   terminal. Approving needs a terminal, as rules do. `approve` is refused in an agent shell and in
   `/agents-crew:crew-memory`.
-- Reject it with `crew memory retire <id>` (or Reject in the dashboard, Discard in the panel). Undo with
-  the Undo in the dashboard or the panel (there for the last discarded memory only), or with
-  `crew memory restore <id>`; it goes back to waiting. `restore` needs your own terminal: it is refused
+- Reject it with `crew memory retire <id>` (or Reject in the dashboard, Discard in the panel). Use Undo
+  in the panel or dashboard right after a discard; else `crew memory restore <id>` in your own
+  terminal; it goes back to waiting. `restore` needs your own terminal: it is refused
   in an agent shell and in `/agents-crew:crew-memory`.
 - `crew memory list --pending` lists the waiting ones. A plain `crew memory list` shows them too,
   marked `[pending]`.

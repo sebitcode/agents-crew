@@ -85,7 +85,16 @@ const SEEN = [
 const UNSEEN = new RegExp(`(${SEEN.join("|")})|[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Default_Ignorable_Code_Point}${BLANK}]`, "gu");
 
 // One line as the user can see it: for all stored text that is injected or shown.
-export const cleanText = (value) => String(value ?? "").replace(/\s+/g, " ").trim().replace(UNSEEN, (_, seen) => seen ?? "");
+// Repeated until nothing changes: a removal can leave spaces to collapse, or a kept character without what it leaned on.
+export const cleanText = (value) => {
+  let text = String(value ?? "");
+  let before;
+  do {
+    before = text;
+    text = text.replace(/\s+/g, " ").trim().replace(UNSEEN, (_, seen) => seen ?? "");
+  } while (text !== before);
+  return text;
+};
 
 const refuseUnseen = (text, label) => {
   if (cleanText(text) !== text) throw new RangeError(`${label} has control or invisible characters (ESC, bidi, zero-width, tags); remove them`);

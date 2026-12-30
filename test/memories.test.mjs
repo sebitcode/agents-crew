@@ -874,3 +874,13 @@ test("blank-looking characters are refused and not shown", { skip }, async () =>
   }
   assert.equal(count(db, "memory") + count(db, "note") + count(db, "rule"), 0);
 });
+
+test("a stored pending rule with a trailing blank is approved with the rev of the list", { skip }, async () => {
+  const { db } = await mkDb();
+  const repo = mkRepo();
+  const id = add(db, repo, { pending: true });
+  db.prepare("UPDATE memory SET rule=?, pending=1 WHERE id=?").run("trailing blank \u2800", id); // as an old version stored it
+  const [row] = mem.listMemories(db, { repo, pending: true });
+  assert.equal(row.rule, "trailing blank");
+  assert.equal(mem.approveMemory(db, id, { rev: mem.memoryRev(row) }).pending, 0);
+});

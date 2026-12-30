@@ -967,3 +967,18 @@ test("notes CLI without a terminal: a preference waits for approval, a plain not
   assert.deepEqual(sources("memory"), ["lead", "user", "user"]);
   assert.deepEqual([sources("note"), sources("todo")], [["user"], ["user"]]);
 });
+
+test("cleanText is idempotent with unseen characters beside spaces and at both ends", async () => {
+  const { cleanText } = await import(repoUrl("scripts/lib/notes.mjs"));
+  const unseen = ["\u2800", "\u200B", "\u200D", "\u202E", "\u061C", "\uFE0F", "\uFEFF"];
+  for (const c of unseen) {
+    for (const text of [`a ${c} b`, `a ${c}`, `${c} a`, ` ${c}a${c} `, `a ${c}${c} ${c} b`]) {
+      const once = cleanText(text);
+      assert.equal(cleanText(once), once, JSON.stringify(text));
+      assert.equal(once, once.replace(/\s+/g, " ").trim(), JSON.stringify(text));
+    }
+  }
+  assert.equal(cleanText("trailing blank \u2800"), "trailing blank");
+  // Kept in one pass only while what they lean on is there.
+  for (const text of ["\uFE0F\u200D\u{1F600}", "\u061C\u200D"]) assert.equal(cleanText(cleanText(text)), cleanText(text), JSON.stringify(text));
+});

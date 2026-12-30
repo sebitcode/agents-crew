@@ -34,7 +34,7 @@ Commands:
   rm <id...>            remove
   retire <id...>        stop injecting, keep the row (no replacement)
   restore <id...>       bring back a retired memory (not one replaced by another); needs your own
-                        terminal, or use the Undo in the panel or the dashboard Project tab
+                        terminal (Undo in the panel or dashboard covers only a discard just made there)
   approve <id...>       the user's approval of a pending memory, printed back (retire rejects it);
                         needs your own terminal, or use the panel or the dashboard Project tab
   show <id...>          full rule, why, triggers and state
@@ -179,7 +179,7 @@ const report = (r) => {
 
 // The user's approval only: an agent shell has no terminal. Restore puts a rule back into contexts too.
 if ((cmd === "approve" || cmd === "restore") && !process.stdin.isTTY) {
-  fail(`"${cmd}" needs a terminal (this shell has none, e.g. an agent shell). Use ${cmd === "restore" ? "the Undo in " : ""}the panel or the dashboard Project tab.`);
+  fail(`"${cmd}" needs a terminal (this shell has none, e.g. an agent shell). ${cmd === "restore" ? "Use Undo in the panel or dashboard right after a discard; else `crew memory restore <id>` in your own terminal." : "Use the panel or the dashboard Project tab."}`);
 }
 // Without a terminal an unnamed writer is the lead: its text waits for the user.
 const source = opts.source ?? (process.stdin.isTTY ? "user" : "lead");

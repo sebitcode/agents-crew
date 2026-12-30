@@ -34,7 +34,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
   `--source lead`, as does `crew notes add` for a kind saved as a memory: a new memory waits for your
   approval and approved text cannot be rewritten. In a terminal the default is still `user`.
   `/agents-crew:crew-memory` and `/agents-crew:crew-note` add `--source user` to what you type.
-- `crew memory restore` needs your own terminal. In an agent shell, use the panel or the dashboard.
+- `crew memory restore` needs your own terminal. Use Undo in the panel or dashboard right after a discard;
+  else `crew memory restore <id>` in your own terminal.
 - The approval check (`rev`) also covers a memory's kind and importance.
 - Braille blank and other blank-looking characters are refused, as invisible characters are.
 - `crew server start --auto`: the server closes with the last chat; with no live chat it stays manual.
