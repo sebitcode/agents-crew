@@ -6,7 +6,9 @@ import { out, parseArgs, printJson, runCli, UsageError } from "./common.mjs";
 
 const USAGE = `Usage: crew server <command>
 
-  start [--port N]    start the dashboard server (no-op when it runs)
+  start [--port N] [--auto]
+                      start the dashboard server (no-op when it runs); --auto: it closes with the
+                      last chat, and stays manual when no chat is live
   stop                stop the server
   restart [--port N]  stop, then start
   status [--json]     show whether the server runs
@@ -157,12 +159,15 @@ async function status(flags) {
 
 async function handler(argv) {
   const [sub, ...rest] = argv;
-  const { flags, pos } = parseArgs(rest, { bool: ["json"], str: ["port"] });
+  const { flags, pos } = parseArgs(rest, { bool: ["json", "auto"], str: ["port"] });
   if (pos.length) throw new UsageError(`unexpected argument ${pos[0]}`);
   const port = portOf(flags);
+  if (flags.auto && sub !== "start") throw new UsageError("--auto goes with start");
   switch (sub) {
     case "start": {
-      const { url, started } = await ensureStarted(port);
+      // An auto server without a live chat lease would exit at once.
+      const auto = !!flags.auto && (await lifecycle()).liveLeaseCount() > 0;
+      const { url, started } = await ensureStarted(port, { auto });
       out(started ? `Dashboard server started: ${url}` : `Dashboard server already running: ${url}`);
       return 0;
     }

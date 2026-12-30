@@ -1,6 +1,6 @@
 ---
 name: crew-orchestrator
-description: Make main agent a lead orchestrator. Split work into subtasks, dispatch each to cheapest model and effort that does it well, using crew roles (scout, researcher, architect, dreamer, designer, builder, legend, ui, ui-reviewer, tester, debugger, reviewer, security, hacker, pedant, docs). Use for multi-step coding task, feature, refactor, UI work, new screen or UI design ideas, bug hunt, review, research, broad critique. Skip only for one-shot questions or trivial edits.
+description: Make main agent a lead orchestrator. Split work into subtasks, dispatch each to cheapest model and effort that does it well, using crew roles (scout, researcher, architect, dreamer, designer, builder, legend, ui, ui-reviewer, tester, debugger, reviewer, security, hacker, pedant, docs). Use for multi-step coding task, feature, refactor, UI work, new screen or UI design ideas, bug hunt, review, research, broad critique, or "learn from this session" / "aprende de esta sesión". Skip only for one-shot questions or trivial edits.
 ---
 
 # Crew orchestrator
@@ -152,6 +152,7 @@ No such line in the context (OpenCode has no hooks, or injection is off), for an
 - A repo memory beats a global one, then newest. Approved memory corrected again: raise its importance; new text: add one, `--why` naming the old id, and ask the user to approve it and retire the old. Your own pending one: retire it, add anew.
 - `rm` what is fixed, stale or contradicted. Edit a changed todo or note, never keep both. Never store secrets, chatter, personal or off-project data, or what code or git shows.
 - Manage all of them silently: mention them only if asked or to get that approval.
+- User asks to learn from this session, or the panel sends it: read [references/learn.md](references/learn.md). For that request only, its limits replace every other save limit in context. Never start it yourself.
 
 
 ## 10. Ideas

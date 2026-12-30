@@ -950,3 +950,20 @@ test("notes: session start after compaction adds the line and resets the pressur
   assert.match(upCtx(up()), PRESSURE); // mark reset: fires again
   assert.doesNotMatch(upCtx(start("compact", { AGENTS_CREW_NOTES: "off" })), /Context was just compacted/);
 });
+
+test("notes CLI without a terminal: a preference waits for approval, a plain note does not", { skip }, async () => {
+  const dir = tmp("notes-notty-");
+  const at = ["--cwd", mkRepo()];
+  const pref = cli(dir, ["add", "--kind", "preference", "answer in Spanish", ...at]);
+  assert.match(pref.stdout, /memory M1 added \(repo, preference\), waiting for your approval/, pref.stderr);
+  assert.match(cli(dir, ["add", "--kind", "gotcha", "--source", "user", "squash before merging", ...at]).stdout, /memory M2 added \(repo, gotcha\)\r?\n/);
+  assert.equal(cli(dir, ["add", "the build uses pnpm", ...at]).status, 0);
+  assert.equal(cli(dir, ["add", "--kind", "todo", "write the docs", ...at]).status, 0);
+  const tty = spawnSync(process.execPath, ["--import", "data:text/javascript,process.stdin.isTTY=true", CLI, "add", "--kind", "convention", "name files in kebab case", ...at], { env: crewEnv(dir), encoding: "utf8", timeout: 20000 });
+  assert.match(tty.stdout, /memory M3 added \(repo, convention\)\r?\n/, tty.stderr);
+  const db = await crewDb.openDb(join(dir, "crew.db"));
+  open.push(db);
+  const sources = (t) => db.prepare(`SELECT source FROM ${t} ORDER BY id`).all().map((r) => r.source);
+  assert.deepEqual(sources("memory"), ["lead", "user", "user"]);
+  assert.deepEqual([sources("note"), sources("todo")], [["user"], ["user"]]);
+});

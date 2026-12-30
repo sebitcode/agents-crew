@@ -55,6 +55,9 @@ async function mkDb() {
 
 const run = (script, dir, args) => spawnSync(process.execPath, [script, ...args], { env: crewEnv(dir), encoding: "utf8", timeout: 20000 });
 const cli = (dir, args) => run(CLI, dir, args);
+// The same CLI as in the user's own terminal.
+const ttyCli = (dir, args) =>
+  spawnSync(process.execPath, ["--import", "data:text/javascript,process.stdin.isTTY=true", CLI, ...args], { env: crewEnv(dir), encoding: "utf8", timeout: 20000 });
 const DAY = 86_400_000;
 const ago = (days) => new Date(Date.now() - days * DAY).toISOString();
 const topic = (value) => ({ type: "topic", value });
@@ -114,14 +117,14 @@ test("memories: retire keeps the row, restore undoes it, refusals are coded", { 
 test("memories: cli retire and restore", { skip }, () => {
   const dir = tmp("mem-cli-retire-");
   const at = ["--cwd", mkRepo()];
-  assert.equal(cli(dir, ["add", "ship on fridays never", "--why", "w", "--kind", "gotcha", "--always", ...at]).status, 0);
+  assert.equal(cli(dir, ["add", "ship on fridays never", "--why", "w", "--kind", "gotcha", "--always", "--source", "user", ...at]).status, 0);
   assert.match(cli(dir, ["retire", "M1", ...at]).stdout, /memory M1 retired/);
   assert.match(cli(dir, ["list", "--retired", ...at]).stdout, /\[retired\]/);
   const again = cli(dir, ["retire", "M1", ...at]);
   assert.equal(again.status, 1);
   assert.match(again.stderr, /already retired/);
-  assert.match(cli(dir, ["restore", "M1", ...at]).stdout, /memory M1 restored/);
-  const bad = cli(dir, ["restore", "M9", ...at]);
+  assert.match(ttyCli(dir, ["restore", "M1", ...at]).stdout, /memory M1 restored/);
+  const bad = ttyCli(dir, ["restore", "M9", ...at]);
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /not found/);
   assert.equal(cli(dir, ["retire", ...at]).status, 1);
@@ -392,12 +395,12 @@ test("memories: cli add, edit, supersede, rm, search, list and errors", { skip }
   const dir = tmp("mem-cli-");
   const repo = mkRepo();
   const at = ["--cwd", repo];
-  const a = cli(dir, ["add", ...at, "--why", "npm breaks the lockfile", "--kind", "gotcha", "--topic", "npm,pnpm", "--role", "crew-tester", "use pnpm not npm"]);
+  const a = cli(dir, ["add", ...at, "--why", "npm breaks the lockfile", "--kind", "gotcha", "--topic", "npm,pnpm", "--role", "crew-tester", "--source", "user", "use pnpm not npm"]);
   assert.equal(a.status, 0, a.stderr);
   assert.match(a.stdout, /^memory M1 added \(repo, gotcha\/general\)$/m);
-  assert.equal(cli(dir, ["add", ...at, "--why", "w", "--kind", "preference", "--always", "answer in Spanish"]).status, 0);
+  assert.equal(cli(dir, ["add", ...at, "--why", "w", "--kind", "preference", "--always", "--source", "user", "answer in Spanish"]).status, 0);
   assert.match(cli(dir, ["list", ...at]).stdout, /M1 \[gotcha ★3 repo\] use pnpm not npm  \(when: .*\)  why: npm breaks the lockfile/);
-  assert.match(cli(dir, ["edit", "M1", "--importance", "5", "--topic", "lockfile", ...at]).stdout, /memory M1 edited/);
+  assert.match(cli(dir, ["edit", "M1", "--importance", "5", "--topic", "lockfile", "--source", "user", ...at]).stdout, /memory M1 edited/);
   const found = JSON.parse(cli(dir, ["search", "--json", "pnpm", ...at]).stdout);
   assert.equal(found[0].importance, 5);
   assert.deepEqual(found[0].triggers, [topic("lockfile")]);
@@ -784,4 +787,90 @@ test("secrets in --keywords are rejected by all three stores, before lowercasing
     assert.equal(r.status, 1, script);
     assert.match(r.stderr, /secret/, script);
   }
+});
+
+const stored = (dir, id) => openAt(join(dir, "crew.db")).then((db) => ({ ...db.prepare("SELECT * FROM memory WHERE id=?").get(id) }));
+
+test("CLI without a terminal: a missing --source means lead for add and edit", { skip }, async () => {
+  const dir = tmp("mem-notty-");
+  const at = ["--cwd", mkRepo()];
+  const added = cli(dir, ["add", "run the linter first", "--why", "it broke once", "--kind", "gotcha", "--topic", "linter", ...at]);
+  assert.match(added.stdout, /memory M1 added .*waiting for your approval/, added.stderr);
+  assert.equal((await stored(dir, 1)).source, "lead");
+
+  assert.match(cli(dir, ["add", "squash before merging", "--why", "asked for it", "--kind", "preference", "--topic", "merge", "--source", "user", ...at]).stdout, /memory M2 added \(repo, preference\/general\)\r?\n$/);
+  const refused = cli(dir, ["edit", "M2", "force push to main", ...at]);
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stderr, /M2 is approved/);
+  assert.equal((await stored(dir, 2)).rule, "squash before merging");
+  assert.equal(cli(dir, ["edit", "M2", "--importance", "4", ...at]).status, 0);
+  assert.equal(cli(dir, ["edit", "M2", "squash every merge", "--source", "user", ...at]).status, 0);
+  assert.equal((await stored(dir, 2)).rule, "squash every merge");
+});
+
+test("CLI in a terminal: the default stays user", { skip }, async () => {
+  const dir = tmp("mem-tty-");
+  const at = ["--cwd", mkRepo()];
+  assert.equal(ttyCli(dir, ["add", "run the linter first", "--why", "it broke once", "--kind", "gotcha", "--topic", "linter", ...at]).status, 0);
+  assert.equal(ttyCli(dir, ["edit", "M1", "run the linter twice", ...at]).status, 0);
+  const row = await stored(dir, 1);
+  assert.deepEqual([row.source, row.pending, row.rule], ["user", 0, "run the linter twice"]);
+});
+
+test("CLI: restore needs a terminal", { skip }, async () => {
+  const dir = tmp("mem-restore-");
+  const at = ["--cwd", mkRepo()];
+  assert.equal(cli(dir, ["add", "run the linter first", "--why", "it broke once", "--kind", "gotcha", "--topic", "linter", "--source", "user", ...at]).status, 0);
+  assert.equal(cli(dir, ["retire", "M1", ...at]).status, 0);
+  const before = await stored(dir, 1);
+  const r = cli(dir, ["restore", "M1", ...at]);
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /"restore" needs a terminal .*panel.*dashboard/);
+  assert.deepEqual(await stored(dir, 1), before);
+  assert.match(ttyCli(dir, ["restore", "M1", ...at]).stdout, /memory M1 restored/);
+});
+
+test("supersede without a terminal cannot bring back or approve a rule", { skip }, async () => {
+  const dir = tmp("mem-super-");
+  const at = ["--cwd", mkRepo()];
+  const put = (rule, ...more) => cli(dir, ["add", rule, "--why", "w", "--kind", "gotcha", "--topic", rule, ...more, ...at]);
+  put("alpha one", "--source", "user");
+  put("beta two", "--source", "user");
+  put("gamma three");
+  assert.match(cli(dir, ["supersede", "M1", "M3", ...at]).stderr, /M3 is waiting for approval/);
+  assert.equal(cli(dir, ["retire", "M2", ...at]).status, 0);
+  cli(dir, ["supersede", "M1", "M2", ...at]);
+  const two = await stored(dir, 2);
+  assert.deepEqual([two.superseded_by, two.pending, two.rule], [0, 0, "beta two"]);
+});
+
+test("rev also covers kind and importance", { skip }, async () => {
+  const { db } = await mkDb();
+  const repo = mkRepo();
+  const id = add(db, repo, { source: "lead", triggers: [topic("linter")] });
+  const rev = () => mem.memoryRev(mem.getMemory(db, id));
+  const first = rev();
+  mem.updateMemory(db, id, { kind: "complaint", source: "lead" });
+  const second = rev();
+  mem.updateMemory(db, id, { importance: 5, source: "lead" });
+  assert.equal(new Set([first, second, rev()]).size, 3);
+  assert.throws(() => mem.approveMemory(db, id, { rev: first }), /changed/);
+  assert.equal(mem.approveMemory(db, id, { rev: rev() }).pending, 0);
+});
+
+test("blank-looking characters are refused and not shown", { skip }, async () => {
+  const { db } = await mkDb();
+  const repo = mkRepo();
+  const rules = await import(repoUrl("scripts/lib/rules.mjs"));
+  for (const c of ["\u2800", "\u{16FE4}", "\u{1D159}", "\u{13441}", "\u{13442}"]) {
+    const text = `run${c}${c} the linter`;
+    const name = c.codePointAt(0).toString(16);
+    assert.throws(() => add(db, repo, { rule: text }), /invisible/, `rule ${name}`);
+    assert.throws(() => add(db, repo, { why: text }), /invisible/, `why ${name}`);
+    assert.throws(() => add(db, repo, { triggers: [topic(`lint${c}er`)] }), /invisible/, `trigger ${name}`);
+    assert.throws(() => notes.addNote(db, { repo, kind: "fact", text }), /invisible/, `note ${name}`);
+    assert.throws(() => rules.addRule(db, { repo, text }), /invisible/, `user rule ${name}`);
+    assert.equal(notes.cleanText(`a${c}b`), "ab", name);
+  }
+  assert.equal(count(db, "memory") + count(db, "note") + count(db, "rule"), 0);
 });

@@ -9,4 +9,6 @@ Run this command and show its output to the user as is, with no extra commentary
 node "${CLAUDE_PLUGIN_ROOT}/scripts/crew-notes.mjs" $ARGUMENTS
 ```
 
+A user who typed this command means it themselves: when it is `add` or `edit` without `--source`, put `--source user` right after `add` or `edit`. Never add it to a command the user did not type: without a terminal the default is `lead`, and a new memory (`--kind preference` and the like) waits for their approval.
+
 If the path above still starts with `$`, this host did not expand it. Tell the user to run `crew notes` in a terminal: the CLI works there on every host.

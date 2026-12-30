@@ -43,7 +43,8 @@ Options:
   --importance 1-5      5 critical, 3 useful (default), 1 minor. Re-rate any time with edit; ranking also
                         counts recent use (+1) and 60 days idle (-1)
   --expires <when>      ISO date or relative (7d, 12h, 2w); default never
-  --source lead|user    who writes it (default user)
+  --source lead|user    who writes it (default user; a moved kind saved as a memory without a
+                        terminal: lead, so it waits for your approval)
   --all                 list: every repo, not only this one
   --json                list, search, categories: print JSON
   --cwd <path>          repo to use (default current directory)
@@ -120,6 +121,8 @@ function addMoved(db, repo, scope, kind) {
   const common = {
     scope, repo, source: opts.source ?? "user", keywords: opts.keywords, category: opts.category,
   };
+  // A memory from a shell without a terminal waits for the user, as with crew-memory.
+  const memorySource = opts.source ?? (process.stdin.isTTY ? "user" : "lead");
   if (kind === "todo") {
     const { id, existed } = addTodo(db, { ...common, text, priority: opts.importance, due: opts.expires });
     console.log(`todo T${id} ${existed ? "updated" : "added"} (${scope})`);
@@ -131,7 +134,7 @@ function addMoved(db, repo, scope, kind) {
   if (kind === "preference" || kind === "complaint" || !triggers.length) triggers.unshift({ type: "always" });
   try {
     const { id, pending } = addMemory(db, {
-      ...common, rule: text, why: "Added with crew-notes", kind, triggers, importance: opts.importance, expires: opts.expires, force: true,
+      ...common, source: memorySource, rule: text, why: "Added with crew-notes", kind, triggers, importance: opts.importance, expires: opts.expires, force: true,
     });
     console.log(`memory M${id} added (${scope}, ${kind})${pending ? ", waiting for your approval" : ""}`);
   } catch (e) {

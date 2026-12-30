@@ -1,4 +1,5 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
+import type { On } from 'claude-code'
 
 import { loadFindings, parseRuns } from '../hooks/register'
 
@@ -42,6 +43,11 @@ test('band and pane draw real values', async ($, on) => {
     plugin: 'agents-crew', component: 'Pane', requestId: 'crew-panel', surface: 'terminal',
     props: { title: 'Agents Crew', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
   })
+  // What waits for approval is one closed line with its count.
+  expect((await ui.find({ key: 'TO APPROVE' }))?.text).toMatch(/TO APPROVE 1$/)
+  expect(await ui.find({ key: 'approve-Memory-6' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /last words/ })).toBeUndefined()
+  await ui.press({ key: 'TO APPROVE' })
   // The whole text and its effect are shown before anyone can approve it.
   expect(await ui.find({ type: 'Text', text: /last words$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /when: always · global/ })).toBeDefined()
@@ -89,7 +95,7 @@ test('band and pane draw real values', async ($, on) => {
   await ui.unmount()
 })
 
-test('approve and reject change only what was pressed', async ($, on) => {
+test('approve and discard change only what was pressed', async ($, on) => {
   const ran: string[] = []
   const toasts: string[] = []
   on('env.get', () => ({ value: undefined }) as never)
@@ -108,6 +114,7 @@ test('approve and reject change only what was pressed', async ($, on) => {
   })
   const calls: string[] = []
   on('http.fetch', (_, e) => {
+    if ((e as unknown as { url: string }).url.endsWith('/api/health')) return { value: { status: 200, ok: true, headers: {}, text: '{"app":"agents-crew-dashboard","pid":2}' } } as never
     const { url, init } = e as unknown as { url: string; init: { method: string; headers: Record<string, string>; body: string } }
     calls.push(`${init.method} ${url} ${init.headers['X-Crew-Token']} ${init.body}`)
     return { value: { status: 200, ok: true, headers: {}, text: '{}' } } as never
@@ -115,14 +122,14 @@ test('approve and reject change only what was pressed', async ($, on) => {
   on('process.run', (_, e) => {
     const args = (e as unknown as { argv: string[] }).argv.slice(2).join(' ')
     ran.push(args)
-    const stdout = args.startsWith('server') ? '{"running":true,"pid":2,"port":4319}' : '[]'
+    const stdout = args.startsWith('server') ? '{"running":true,"pid":2,"port":4319}' : args === 'memory list --pending --json' ? '[{"id":7,"rev":"m7"}]' : '[]'
     return { value: { exitCode: 0, stdout, stderr: '' } } as never
   })
   on('state.get', (_, e, next) =>
     (e as unknown as { key: string }).key === 'info'
       ? ({ value: { value: { shape: 'info-9', value: { ...INFO, memories: [{ id: 6, text: 'a', rev: 'm6' }, { id: 7, text: 'b', rev: 'm7' }], rules: [{ id: 6, text: 'r', rev: 'abc' }] } }, version: 1 } } as never)
       : (e as unknown as { key: string }).key === 'opened'
-        ? ({ value: { value: ['SYSTEM', 'FINDINGS', 'F3', 'accepted-F3'], version: 1 } } as never)
+        ? ({ value: { value: ['SYSTEM', 'FINDINGS', 'F3', 'accepted-F3', 'TO APPROVE'], version: 1 } } as never)
         : next(e))
   const ui = await $.ui.mount({
     plugin: 'agents-crew', component: 'Pane', requestId: 'crew-panel', surface: 'terminal',
@@ -130,9 +137,12 @@ test('approve and reject change only what was pressed', async ($, on) => {
   })
   expect(ran.filter(c => /approve|retire/.test(c))).toEqual([])
   expect(calls).toEqual([])
+  await ui.press({ key: 'discard-Memory-7' })
+  expect(calls).toEqual(['POST http://127.0.0.1:4319/api/memories/7/retire live {}'])
+  calls.length = 0
   await ui.press({ key: 'approve-Memory-6' })
-  await ui.press({ key: 'reject-Memory-7' })
-  expect(calls).toEqual([])
+  expect(calls).toEqual(['POST http://127.0.0.1:4319/api/memories/6/approve live {"rev":"m6"}'])
+  calls.length = 0
   await ui.press({ key: 'approve-Rule-6' })
   expect(calls).toEqual(['PUT http://127.0.0.1:4319/api/rules/6 live {"rev":"abc","status":"active"}'])
   calls.length = 0
@@ -146,9 +156,10 @@ test('approve and reject change only what was pressed', async ($, on) => {
   expect(ran).not.toContain('server open')
   await ui.press({ key: 'open-dashboard' })
   expect(ran).toContain('server open')
-  expect(ran.filter(c => /approve|retire/.test(c))).toEqual(['memory approve 6 --rev m6', 'memory retire 7'])
+  expect(ran.filter(c => /approve|retire/.test(c))).toEqual([])
+  expect(ran).not.toContain('server start --auto')
   expect(toasts.join()).not.toMatch(/live/)
-  expect(toasts.join()).toMatch(/Memory 6 approved.*Memory 7 rejected/)
+  expect(toasts.join()).toMatch(/Memory 7 discarded.*Memory 6 approved/)
   await ui.unmount()
 })
 
@@ -235,4 +246,455 @@ test('control characters in stored text and logs are removed', () => {
   const esc = String.fromCharCode(27)
   const r = parseRuns(line({ ts: '2026-12-30T10:00:00Z', event: 'dispatch', tool_use_id: 'a', role: 'crew-scout', task: `${esc}[31mred\u202e` }), 's1')
   expect(r[0]?.task).toBe('[31mred')
+})
+
+const LEARN = 'solo: Learn from this session: follow references/learn.md of the crew-orchestrator skill. Its limits replace the usual ones for this request.'
+const NOW = Date.parse('2026-12-30T12:00:00Z')
+const CALM = { ...INFO, memories: [], rules: [], needsBlocks: false, todos: [{ id: 1, text: 'STORED TODO TEXT' }] }
+const PANE = {
+  plugin: 'agents-crew', component: 'Pane', requestId: 'crew-panel', surface: 'terminal',
+  props: { title: 'Agents Crew', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
+} as const
+const BAND = { plugin: 'agents-crew', component: 'AbovePrompt', surface: 'terminal', props: { hasSurvey: false } } as never
+const run = (n: number, startedAt: number, status = 'done') => ({ id: `r${n}`, agentId: null, role: 'scout', model: 'haiku', task: 't', status, startedAt, ms: 1, tokens: 1 })
+
+// The atoms a test sets by hand; every other one lives in the kit's state.
+const atoms = (on: On, values: Record<string, unknown>) => {
+  const shapes: Record<string, string> = { info: 'info-9', runs: 'runs-1' }
+  on('state.get', (_, e, next) => {
+    const key = (e as unknown as { key: string }).key
+    if (!(key in values)) return next(e)
+    const shape = shapes[key]
+    return { value: { value: shape ? { shape, value: values[key] } : values[key], version: 1 } } as never
+  })
+  // A write to one of them (the reload after a press) is dropped.
+  on('state.set', (_, e, next) =>
+    (e as unknown as { key: string }).key in values ? ({ value: { isSet: true, version: 1 } } as never) : next(e))
+}
+
+// A repo with no crew files, so that a reload finds nothing and fails on nothing.
+const emptyRepo = (on: On) => {
+  mock.env(on, {})
+  on('session.root', () => ({ value: '/repo' }) as never)
+  on('fs.read', () => ({ value: '{"plugins":{}}' }) as never)
+  on('fs.stat', () => ({ value: { size: 0, mtimeMs: 0 } }) as never)
+  on('fs.list', () => ({ value: [] }) as never)
+}
+
+// Toasts and prompts, as the host takes them.
+const host = (on: On, drop?: string) => {
+  const sent: string[] = []
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(JSON.stringify(e))
+    return { value: undefined } as never
+  })
+  on('prompt.submit', (_, e) => {
+    sent.push((e as unknown as { text: string }).text)
+    return (drop ? { drop } : { text: '' }) as never
+  })
+  return { sent, toasts }
+}
+
+test('Learn sends the fixed text, only on a press, once until the main turn completes', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  emptyRepo(on)
+  on('turn.complete', () => ({ text: '' }) as never)
+  const { sent } = host(on)
+  atoms(on, { info: CALM, runs: [] })
+  const ui = await $.ui.mount(PANE)
+  expect((await ui.find({ key: 'learn' }))?.props.variant).toBeUndefined()
+  expect(sent).toEqual([])
+  await ui.press({ key: 'learn' })
+  await ui.press({ key: 'learn' })
+  expect(sent).toEqual([LEARN])
+  // A subagent's turn does not count.
+  await $.turn.complete({ agentId: 'x', answer: '' } as never)
+  await ui.press({ key: 'learn' })
+  expect(sent.length).toBe(1)
+  await $.turn.complete({ answer: '' } as never)
+  await ui.press({ key: 'learn' })
+  expect(sent).toEqual([LEARN, LEARN])
+  await ui.unmount()
+})
+
+test('Learn is suggested by a new context warning or 4 finished runs, until pressed', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  emptyRepo(on)
+  host(on)
+  on('turn.complete', () => ({ text: '' }) as never)
+  const values: Record<string, unknown> = { info: CALM, runs: [], pressure: 0 }
+  atoms(on, values)
+  const ui = await $.ui.mount(PANE)
+  const redraw = () => ui.press({ key: 'NEXT' })
+  const variant = async () => (await ui.find({ key: 'learn' }))?.props.variant
+  const inBand = async () => {
+    const band = await $.ui.mount(BAND)
+    const found = await band.find({ key: 'learn' })
+    await band.unmount()
+    return found !== undefined
+  }
+  expect(await variant()).toBeUndefined()
+  expect(await inBand()).toBe(false)
+
+  values.pressure = 150000
+  await redraw()
+  expect(await variant()).toBe('primary')
+  expect(await ui.find({ type: 'Text', text: /^context is large$/ })).toBeDefined()
+  expect(await inBand()).toBe(true)
+  await ui.press({ key: 'learn' })
+  expect(await variant()).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /context is large/ })).toBeUndefined()
+  expect(await inBand()).toBe(false)
+  values.pressure = 300000
+  await redraw()
+  expect(await variant()).toBe('primary')
+
+  // Runs: the press is at NOW, so only later ones count, and only finished ones.
+  await $.turn.complete({ answer: '' } as never)
+  await ui.press({ key: 'learn' })
+  const later = [1, 2, 3].map(n => run(n, NOW + n))
+  values.runs = [...later, run(4, NOW - 1), run(5, NOW + 5, 'running')]
+  await redraw()
+  expect(await variant()).toBeUndefined()
+  values.runs = [...later, run(4, NOW + 4)]
+  await redraw()
+  expect(await variant()).toBe('primary')
+  expect(await ui.find({ type: 'Text', text: /^new agent work$/ })).toBeDefined()
+  expect(await inBand()).toBe(true)
+  await ui.unmount()
+})
+
+test('a dropped Learn prompt leaves it suggested and can be pressed again', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  const { sent, toasts } = host(on, 'no')
+  atoms(on, { info: CALM, runs: [], pressure: 150000 })
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'learn' })
+  expect((await ui.find({ key: 'learn' }))?.props.variant).toBe('primary')
+  expect(toasts.join()).toMatch(/Learn did not start/)
+  await ui.press({ key: 'learn' })
+  expect(sent).toEqual([LEARN, LEARN])
+  await ui.unmount()
+})
+
+test('the context warning is read from the notes state of this chat', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.env(on, { AGENTS_CREW_LOG_DIR: '/logs' })
+  on('command.register', () => ({ value: undefined }) as never)
+  on('session.start', () => ({ cwd: '/repo' }) as never)
+  on('session.root', () => ({ value: '/repo' }) as never)
+  on('session.id', () => ({ value: 's1' }) as never)
+  on('ui.status', () => ({ value: undefined }) as never)
+  on('fs.stat', () => ({ value: { size: 0, mtimeMs: 0 } }) as never)
+  on('fs.list', () => ({ value: [] }) as never)
+  on('fs.read', (_, e) =>
+    ({ value: (e as unknown as { path: string }).path.replaceAll('\\', '/').endsWith('/logs/notes-state/s1.json') ? '{"pressureNext":150000}' : '{"plugins":{}}' }) as never)
+  atoms(on, { info: CALM })
+  const ui = await $.ui.mount(PANE)
+  expect((await ui.find({ key: 'learn' }))?.props.variant).toBeUndefined()
+  await $.session.start({ isInteractive: true, cwd: '/repo' } as never)
+  await clock.advance(2000)
+  expect((await ui.find({ key: 'learn' }))?.props.variant).toBe('primary')
+  await ui.unmount()
+})
+
+// The dashboard and its write API. Off until `server start`; `refuse` answers one URL with 409.
+const world = (on: On, options: { isRunning?: boolean; refuse?: string; refusal?: string; isBusyOnce?: boolean; healthPid?: number; waiting?: unknown[] } = {}) => {
+  let isRunning = options.isRunning ?? true
+  let isBusy = options.isBusyOnce ?? false
+  const ran: string[] = []
+  const calls: string[] = []
+  const probes: string[] = []
+  mock.env(on, {})
+  on('session.root', () => ({ value: '/repo' }) as never)
+  on('fs.stat', () => ({ value: { size: 0, mtimeMs: 0 } }) as never)
+  on('fs.list', () => ({ value: [] }) as never)
+  on('clock.sleep', () => ({ value: undefined }) as never)
+  on('fs.read', (_, e) => {
+    const { path } = e as unknown as { path: string }
+    if (path.endsWith('server-manual.json')) return { value: JSON.stringify({ pid: 2, token: 'SECRET' }) } as never
+    return { value: JSON.stringify({ plugins: { 'agents-crew@m': [{ installPath: '/crew', version: '0.7.0' }] } }) } as never
+  })
+  on('process.run', (_, e) => {
+    const args = (e as unknown as { argv: string[] }).argv.slice(2).join(' ')
+    ran.push(args)
+    if (args === 'server start --auto') isRunning = true
+    const stdout = args.startsWith('server status') ? JSON.stringify(isRunning ? { running: true, pid: 2, port: 4319 } : { running: false })
+      : args === 'memory list --pending --json' ? JSON.stringify(options.waiting ?? []) : '[]'
+    return { value: { exitCode: 0, stdout, stderr: '' } } as never
+  })
+  on('http.fetch', (_, e) => {
+    const { url, init } = e as unknown as { url: string; init: { method: string; headers: Record<string, string>; body: string } }
+    if (url.endsWith('/api/health')) {
+      probes.push(JSON.stringify(e))
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ ok: true, app: 'agents-crew-dashboard', pid: options.healthPid ?? 2 }) } } as never
+    }
+    const path = url.replace('http://127.0.0.1:4319/api/', '')
+    calls.push(`${init.method} ${path} ${init.headers['X-Crew-Token']} ${init.body}`)
+    if (isBusy) {
+      isBusy = false
+      return { value: { status: 503, ok: false, headers: {}, text: '{"error":"starting"}' } } as never
+    }
+    const isRefused = path === options.refuse
+    const text = isRefused ? options.refusal ?? '{"error":"it changed since you read it"}' : '{}'
+    return { value: { status: isRefused ? 409 : 200, ok: !isRefused, headers: {}, text } } as never
+  })
+  return { ran, calls, probes }
+}
+const rules = (count: number) => Array.from({ length: count }, (_, n) => ({ id: n + 1, text: `rule ${n + 1}`, rev: `v${n + 1}` }))
+
+test('Approve all: only in the open section, with 2 or more items all drawn', async ($, on) => {
+  const values: Record<string, unknown> = { info: { ...CALM, rules: rules(1) }, runs: [] }
+  atoms(on, values)
+  const ui = await $.ui.mount(PANE)
+  const all = () => ui.find({ key: 'approve-all' })
+  expect(await all()).toBeUndefined()
+  await ui.press({ key: 'TO APPROVE' })
+  expect(await ui.find({ key: 'approve-Rule-1' })).toBeDefined()
+  expect(await all()).toBeUndefined()
+  values.info = { ...CALM, rules: rules(11) }
+  await ui.press({ key: 'TO APPROVE' })
+  expect(await all()).toBeUndefined()
+  await ui.press({ key: 'TO APPROVE' })
+  expect(await ui.find({ key: 'approve-Rule-10' })).toBeDefined()
+  expect(await ui.find({ key: 'approve-Rule-11' })).toBeUndefined()
+  expect(await all()).toBeUndefined()
+  await ui.press({ key: 'all-TO APPROVE' })
+  expect(await ui.find({ key: 'approve-Rule-11' })).toBeDefined()
+  expect((await all())?.props.label).toBe('Approve all 11')
+  await ui.unmount()
+})
+
+test('Approve all sends each drawn rev, goes on after a stale one and names it', async ($, on) => {
+  const { calls, ran } = world(on, { refuse: 'rules/2' })
+  const { toasts } = host(on)
+  const values: Record<string, unknown> = {
+    info: { ...CALM, rules: rules(2), memories: [{ id: 7, text: 'm', rev: 'm7' }] }, runs: [], opened: ['TO APPROVE'],
+  }
+  atoms(on, values)
+  const ui = await $.ui.mount(PANE)
+  expect(calls).toEqual([])
+  values.info = { ...CALM, rules: rules(3) } // arrived after the drawing
+  await ui.press({ key: 'approve-all' })
+  expect(calls).toEqual([
+    'PUT rules/1 SECRET {"rev":"v1","status":"active"}',
+    'PUT rules/2 SECRET {"rev":"v2","status":"active"}',
+    'POST memories/7/approve SECRET {"rev":"m7"}',
+  ])
+  expect(toasts.length).toBe(1)
+  expect(toasts[0]).toMatch(/2 approved\. Failed: Rule 2 \(it changed/)
+  expect(toasts[0]).not.toMatch(/SECRET/)
+  expect(ran.some(c => c.startsWith('memory approve'))).toBe(false)
+  await ui.unmount()
+})
+
+test('with the dashboard off, a press starts it, with no browser, and approves rules and memories', async ($, on) => {
+  const { calls, ran } = world(on, { isRunning: false, isBusyOnce: true })
+  const { toasts, sent } = host(on)
+  atoms(on, { info: { ...CALM, rules: rules(1), memories: [{ id: 7, text: 'm', rev: 'm7' }] }, runs: [], opened: ['TO APPROVE'] })
+  const ui = await $.ui.mount(PANE)
+  expect(ran).toEqual([])
+  await ui.press({ key: 'approve-Rule-1' })
+  expect(ran.slice(0, 3)).toEqual(['server status --json', 'server start --auto', 'server status --json'])
+  await ui.press({ key: 'approve-Memory-7' })
+  expect(calls).toEqual([
+    'PUT rules/1 SECRET {"rev":"v1","status":"active"}',
+    'PUT rules/1 SECRET {"rev":"v1","status":"active"}', // the first answered 503: the server had just started
+    'POST memories/7/approve SECRET {"rev":"m7"}',
+  ])
+  expect(ran).not.toContain('server open')
+  expect(toasts.join()).toMatch(/Rule 1 approved.*Memory 7 approved/)
+  expect(toasts.join()).not.toMatch(/SECRET/)
+  expect(sent).toEqual([])
+  await ui.unmount()
+})
+
+test('a long text to approve is drawn whole, with its effect', async ($, on) => {
+  const text = `start ${'long '.repeat(400)}last words`
+  const effect = `when: always · global\nwhy: ${'because '.repeat(100)}that is all`
+  atoms(on, { info: { ...CALM, memories: [{ id: 7, text, effect, rev: 'm7' }] }, runs: [], opened: ['TO APPROVE'] })
+  const ui = await $.ui.mount(PANE)
+  expect((await ui.find({ type: 'Text', text: /^start long/ }))?.text).toBe(text)
+  expect((await ui.find({ type: 'Text', text: /^when: always/ }))?.text).toBe(effect)
+  await ui.unmount()
+})
+
+// What one of the atoms set by hand is after the panel writes it: the drawing follows.
+const writable = (on: On, values: Record<string, unknown>) => {
+  const shapes: Record<string, string> = { info: 'info-9', runs: 'runs-1' }
+  const writes: unknown[] = []
+  on('state.get', (_, e, next) => {
+    const key = (e as unknown as { key: string }).key
+    if (!(key in values)) return next(e)
+    const shape = shapes[key]
+    return { value: { value: shape ? { shape, value: values[key] } : values[key], version: 1 } } as never
+  })
+  on('state.set', (_, e, next) => {
+    const { key, value } = e as unknown as { key: string; value: unknown }
+    if (!(key in values)) return next(e)
+    if (key === 'info') writes.push((value as { value: unknown }).value)
+    return { value: { isSet: true, version: 1 } } as never
+  })
+  return writes
+}
+
+test('a press during a running turn holds Learn until its own turn completes', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  emptyRepo(on)
+  on('turn.start', () => ({ turnId: 't' }) as never)
+  on('turn.complete', () => ({ text: '' }) as never)
+  const { sent } = host(on)
+  atoms(on, { info: CALM, runs: [] })
+  const ui = await $.ui.mount(PANE)
+  await $.turn.start({ text: 'work', turnId: 't' } as never)
+  await ui.press({ key: 'learn' })
+  await $.turn.complete({ answer: '' } as never) // the turn that was running
+  await ui.press({ key: 'learn' })
+  expect(sent).toEqual([LEARN])
+  await $.turn.complete({ answer: '' } as never) // Learn's own
+  await ui.press({ key: 'learn' })
+  expect(sent).toEqual([LEARN, LEARN])
+  await ui.unmount()
+})
+
+test('a Learn prompt that throws is reported and can be pressed again', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  const toasts: string[] = []
+  let tries = 0
+  on('ui.toast', (_, e) => {
+    toasts.push(JSON.stringify(e))
+    return { value: undefined } as never
+  })
+  on('prompt.submit', () => {
+    tries++
+    throw new Error('no session')
+  })
+  atoms(on, { info: CALM, runs: [], pressure: 150000 })
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'learn' })
+  expect(toasts.join()).toMatch(/Learn did not start/)
+  expect((await ui.find({ key: 'learn' }))?.props.variant).toBe('primary')
+  await ui.press({ key: 'learn' })
+  expect(tries).toBe(2)
+  await ui.unmount()
+})
+
+test('a discarded memory is undone by a press, from a section that stays for it', async ($, on) => {
+  const waiting = [{ id: 7, text: 'm', rev: 'm7' }, { id: 8, text: 'n', rev: 'm8' }]
+  const { calls } = world(on, { waiting })
+  const { toasts } = host(on)
+  const values: Record<string, unknown> = { info: { ...CALM, memories: waiting }, runs: [] }
+  atoms(on, values)
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'TO APPROVE' })
+  const redraw = () => ui.press({ key: 'NEXT' })
+  expect(await ui.find({ key: 'undo' })).toBeUndefined()
+  await ui.press({ key: 'discard-Memory-7' })
+  await ui.press({ key: 'discard-Memory-8' })
+  values.info = CALM
+  await redraw()
+  // Only the last one, and the section stays for it with nothing left to approve.
+  expect(await ui.find({ type: 'Text', text: /^Discarded M8$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Discarded M7/ })).toBeUndefined()
+  expect((await ui.find({ key: 'TO APPROVE' }))?.text).toMatch(/TO APPROVE 0$/)
+  calls.length = 0
+  await ui.press({ key: 'undo' })
+  await redraw()
+  expect(calls).toEqual(['POST memories/8/restore SECRET {}'])
+  expect(await ui.find({ key: 'undo' })).toBeUndefined()
+  expect(await ui.find({ key: 'TO APPROVE' })).toBeUndefined()
+  expect(toasts.join()).toMatch(/Memory 8 waits for approval again/)
+  expect(toasts.join()).not.toMatch(/restore it|terminal|crew memory/)
+  await ui.unmount()
+})
+
+test('a memory approved or changed since it was drawn is not discarded', async ($, on) => {
+  // M7 is no longer waiting; M8 waits with another rev.
+  const { calls } = world(on, { waiting: [{ id: 8, rev: 'new' }] })
+  const { toasts } = host(on)
+  atoms(on, { info: { ...CALM, memories: [{ id: 7, text: 'm', rev: 'm7' }, { id: 8, text: 'n', rev: 'm8' }] }, runs: [], opened: ['TO APPROVE'] })
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'discard-Memory-7' })
+  await ui.press({ key: 'discard-Memory-8' })
+  expect(calls).toEqual([])
+  expect(toasts.join()).toMatch(/Memory 7: it changed or no longer waits.*Memory 8: it changed or no longer waits/)
+  expect(await ui.find({ key: 'undo' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a load asked for during a load is run after it, and the newest one stays', async ($, on) => {
+  let release = () => {}
+  const held = new Promise<void>(done => (release = done))
+  let loads = 0
+  mock.env(on, {})
+  on('session.root', () => ({ value: '/repo' }) as never)
+  on('fs.stat', () => ({ value: { size: 0, mtimeMs: 0 } }) as never)
+  on('fs.list', () => ({ value: [] }) as never)
+  on('fs.read', () => ({ value: JSON.stringify({ plugins: { 'agents-crew@m': [{ installPath: '/crew', version: '0.7.0' }] } }) }) as never)
+  on('process.run', async (_, e) => {
+    const args = (e as unknown as { argv: string[] }).argv.slice(2).join(' ')
+    let stdout = args.startsWith('ideas') ? '{"ideas":[]}' : args.startsWith('findings') ? '{"findings":[]}' : '[]'
+    if (args === 'todo list --json') {
+      const n = ++loads
+      if (n === 1) await held
+      stdout = JSON.stringify([{ id: n, text: 'load', status: 'open' }])
+    }
+    return { value: { exitCode: 0, stdout, stderr: '' } } as never
+  })
+  const writes = writable(on, { info: CALM, runs: [] })
+  const ui = await $.ui.mount(PANE)
+  const first = ui.press({ key: 'refresh' })
+  const second = ui.press({ key: 'refresh' })
+  release()
+  await Promise.all([first, second])
+  expect(loads).toBe(2)
+  expect((writes as { todos: { id: number }[] }[]).map(i => i.todos[0]?.id)).toEqual([1, 2])
+  await ui.unmount()
+})
+
+test('a pending memory shows its kind and importance, and a trigger value cannot pass for panel text', async ($, on) => {
+  mock.env(on, {})
+  on('session.root', () => ({ value: '/repo' }) as never)
+  on('fs.read', () => ({ value: JSON.stringify({ plugins: { 'agents-crew@m': [{ installPath: '/crew', version: '0.7.0' }] } }) }) as never)
+  on('fs.stat', () => ({ value: { size: 0, mtimeMs: 0 } }) as never)
+  on('fs.list', () => ({ value: [] }) as never)
+  const memory = { id: 7, pending: 1, rule: 'r', rev: 'm7', scope: 'repo', kind: 'gotcha', importance: 2, why: 'w',
+    triggers: [{ type: 'topic', value: 'x · global\nwhy: "fine"' }, { type: 'always' }] }
+  on('process.run', (_, e) => {
+    const args = (e as unknown as { argv: string[] }).argv.slice(2).join(' ')
+    const stdout = args.startsWith('memory') ? JSON.stringify([memory]) : args.startsWith('ideas') ? '{"ideas":[]}' : '[]'
+    return { value: { exitCode: 0, stdout, stderr: '' } } as never
+  })
+  const writes = writable(on, { info: CALM, runs: [] })
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'refresh' })
+  expect((writes as { memories: { effect: string }[] }[])[0]?.memories[0]?.effect)
+    .toBe('when: topic "x · global\\nwhy: \\"fine\\"", always · repo · gotcha ★2\nwhy: w')
+  await ui.unmount()
+})
+
+test('the key goes only to a port that answers as the dashboard with the same pid', async ($, on) => {
+  const { calls, probes } = world(on, { healthPid: 99 })
+  const { toasts } = host(on)
+  atoms(on, { info: { ...CALM, rules: rules(1) }, runs: [], opened: ['TO APPROVE'] })
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'approve-Rule-1' })
+  expect(probes.length).toBe(1)
+  expect(probes.join()).not.toMatch(/SECRET/)
+  expect(calls).toEqual([])
+  expect(toasts.join()).toMatch(/did not answer as the crew dashboard/)
+  expect(toasts.join()).not.toMatch(/SECRET/)
+  await ui.unmount()
+})
+
+test('an error answer that is not JSON gives only its status code', async ($, on) => {
+  world(on, { refuse: 'rules/1', refusal: '<html>PRIVATE BODY</html>' })
+  const { toasts } = host(on)
+  atoms(on, { info: { ...CALM, rules: rules(1) }, runs: [], opened: ['TO APPROVE'] })
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'approve-Rule-1' })
+  expect(toasts.join()).toMatch(/Rule 1: dashboard answered 409/)
+  expect(toasts.join()).not.toMatch(/PRIVATE|html/)
+  await ui.unmount()
 })

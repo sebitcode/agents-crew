@@ -15,6 +15,8 @@ const ABOUT = {
   guard: 'Stops crew agents from leaving processes running in the background. Turn off: AGENTS_CREW_BG_GUARD=off.',
 }
 const BLOCK_CHARS = 4000 // of a block's source
+const LEARN = 'solo: Learn from this session: follow references/learn.md of the crew-orchestrator skill. Its limits replace the usual ones for this request.'
+const LEARN_RUNS = 4 // finished crew runs since the last press that suggest Learn
 const LOG_TAIL = 512 * 1024
 const info = atom({ plugin: 'agents-crew', key: 'info' } as const, null, { shape: 'info-9' })
 const runs = atom({ plugin: 'agents-crew', key: 'runs' } as const, [], { shape: 'runs-1' })
@@ -24,6 +26,12 @@ const opened = atom({ plugin: 'agents-crew', key: 'opened' } as const, [])
 
 // Row keys (N22, M1) that crew put into this chat's context.
 const loaded = atom({ plugin: 'agents-crew', key: 'loaded' } as const, [])
+
+// The size mark at which crew last warned that this chat's context is large; 0: no warning.
+const pressure = atom({ plugin: 'agents-crew', key: 'pressure' } as const, 0)
+const learned = atom({ plugin: 'agents-crew', key: 'learned' } as const, { at: 0, pressure: 0 }, { shape: 'learned-1' })
+// The last memory discarded here, for its Undo; 0: none.
+const discarded = atom({ plugin: 'agents-crew', key: 'discarded' } as const, 0)
 
 type Row = Record<string, unknown>
 // Text from files and the store. The host refuses a whole pane for one control character.
@@ -83,13 +91,16 @@ async function home($: EngineInterface): Promise<string> {
 // Crew records what its hooks injected; /clear and compaction empty the record.
 async function loadLoaded($: EngineInterface, dir: string, session: string): Promise<void> {
   let keys: string[] = []
+  let mark = 0
   try {
-    const st = JSON.parse(await $.fs.read(`${dir}/notes-state/${session}.json`)) as { injected?: number[]; memories?: number[] }
+    const st = JSON.parse(await $.fs.read(`${dir}/notes-state/${session}.json`)) as { injected?: number[]; memories?: number[]; pressureNext?: number }
+    mark = num(st.pressureNext) ?? 0
     keys = [...(st.injected ?? []).map(id => `N${id}`), ...(st.memories ?? []).map(id => `M${id}`)]
   } catch {
     // No record: nothing was injected in this chat.
   }
   if (keys.join() !== (await read($, loaded)).join()) await update($, loaded, () => keys)
+  if (mark !== (await read($, pressure))) await update($, pressure, () => mark)
 }
 
 const exists = ($: EngineInterface, path: string): Promise<boolean> =>
@@ -188,8 +199,11 @@ async function loadInfo($: EngineInterface): Promise<void> {
     ])
     const item = (key: string) => (r: Row): Item => ({ id: Number(r.id), text: str(r[key]) })
     memories = m.filter(isPending).map(r => {
-      const when = (Array.isArray(r.triggers) ? (r.triggers as Row[]) : []).map(x => [str(x.type), str(x.value)].filter(Boolean).join(' ')).join(', ')
-      return { ...item('rule')(r), rev: str(r.rev), effect: `when: ${when} · ${str(r.scope)}\nwhy: ${str(r.why)}` }
+      // A value (topic, path, role) is quoted, so that it cannot pass for the panel's own words.
+      const when = (Array.isArray(r.triggers) ? (r.triggers as Row[]) : [])
+        .map(x => (str(x.value) ? `${str(x.type)} ${JSON.stringify(str(x.value))}` : str(x.type)))
+        .join(', ')
+      return { ...item('rule')(r), rev: str(r.rev), effect: `when: ${when} · ${str(r.scope)} · ${str(r.kind)} ★${num(r.importance) ?? '?'}\nwhy: ${str(r.why)}` }
     })
     activeMemories = m.filter(r => !isPending(r)).map(item('rule'))
     // rev: an approval holds only for the text the person saw.
@@ -240,16 +254,23 @@ async function loadInfo($: EngineInterface): Promise<void> {
 
 let seen = ''
 let isPolling = false
-let isLoading = false
+let loading: Promise<void> | null = null
+let isStale = false
 
-async function refresh($: EngineInterface): Promise<void> {
-  if (isLoading) return
-  isLoading = true
-  try {
-    await loadInfo($)
-  } finally {
-    isLoading = false
-  }
+// One load at a time, so that an older one never overwrites a newer one. Asked for during a load: one more follows it.
+function refresh($: EngineInterface): Promise<void> {
+  isStale = true
+  loading ??= (async () => {
+    try {
+      while (isStale) {
+        isStale = false
+        await loadInfo($)
+      }
+    } finally {
+      loading = null
+    }
+  })()
+  return loading
 }
 
 async function poll($: EngineInterface): Promise<void> {
@@ -288,11 +309,19 @@ async function runCrew($: EngineInterface, args: string[], timeoutMs = 15000): P
   return r.stdout
 }
 
-// Rules and findings are decided only through the dashboard's write API, as its own page does. The key it asks for is read here,
-// sent to this computer only, and never stored or shown.
-async function putStatus($: EngineInterface, route: 'rules' | 'findings', item: Item, change: { status: string; reason?: string }): Promise<void> {
-  const live = JSON.parse(await runCrew($, ['server', 'status', '--json'])) as Row
-  if (live.running !== true) throw new Error('the dashboard is off. Start it with: crew server start')
+type Server = { port: number; key: string; pid: number }
+type Pending = Item & { kind: 'Rule' | 'Memory' }
+
+// Approvals, rules and findings are decided through the dashboard's write API, as its own page does. The key it asks for is
+// read here, sent to this computer only, and never stored or shown. A dashboard that is off is started, with no browser.
+async function connect($: EngineInterface): Promise<Server> {
+  const status = async () => JSON.parse(await runCrew($, ['server', 'status', '--json'])) as Row
+  let live = await status()
+  if (live.running !== true) {
+    await runCrew($, ['server', 'start', '--auto'], 30000)
+    live = await status()
+  }
+  if (live.running !== true) throw new Error('the dashboard did not start')
   const dir = `${(await $.env.get('AGENTS_CREW_LOG_DIR')) ?? `${await home($)}/.agents-crew`}/dashboard`
   let key = ''
   for (const name of ['server.json', 'server-manual.json']) {
@@ -303,39 +332,143 @@ async function putStatus($: EngineInterface, route: 'rules' | 'findings', item: 
       // Not this kind of server.
     }
   }
-  const r = await $.http.fetch(`http://127.0.0.1:${Number(live.port)}/api/${route}/${item.id}`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json', 'X-Crew-Token': key },
-    body: JSON.stringify({ rev: item.rev, ...change }),
-    timeoutMs: 5000,
-  })
-  if (!r.ok) throw new Error(str((JSON.parse(r.text) as Row).error) || `dashboard answered ${r.status}`)
+  if (!key) throw new Error(`no key for the dashboard on port ${Number(live.port)}`)
+  return { port: Number(live.port), key, pid: Number(live.pid) }
 }
 
-// Runs only from a button the person presses. Rejecting keeps the text, so it can be undone.
-async function decide($: EngineInterface, kind: string, item: Item, isYes: boolean): Promise<void> {
-  const name = `${kind} ${item.id}`
+// The key goes only to our dashboard: the port must answer as it, with the pid of the file the key came from.
+async function probe($: EngineInterface, server: Server): Promise<void> {
+  const health = await $.http.fetch(`http://127.0.0.1:${server.port}/api/health`, { timeoutMs: 2000 })
+    .then(r => (r.ok ? (JSON.parse(r.text) as Row | null) : null))
+    .catch(() => null)
+  if (health?.app !== 'agents-crew-dashboard' || health.pid !== server.pid) throw new Error(`port ${server.port} did not answer as the crew dashboard`)
+}
+
+async function send($: EngineInterface, server: Server, method: 'PUT' | 'POST', route: string, body: Row): Promise<void> {
+  const call = async () => {
+    await probe($, server)
+    return $.http.fetch(`http://127.0.0.1:${server.port}/api/${route}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', 'X-Crew-Token': server.key },
+      body: JSON.stringify(body),
+      timeoutMs: 5000,
+    }).catch(() => {
+      throw new Error('the dashboard did not answer') // the host's own message is not shown: the request holds the key
+    })
+  }
+  let r = await call()
+  // 503: just started, or the db is busy. Nothing was written.
+  for (let tries = 0; r.status === 503 && tries < 3; tries++) {
+    await $.clock.sleep(1000)
+    r = await call()
+  }
+  if (r.ok) return
+  let message = ''
   try {
-    if (kind === 'Rule') await putStatus($, 'rules', item, { status: isYes ? 'active' : 'off' })
-    else await runCrew($, isYes ? ['memory', 'approve', String(item.id), '--rev', item.rev ?? ''] : ['memory', 'retire', String(item.id)])
-    const undo = kind === 'Rule' ? 'approve it in the dashboard' : `crew memory restore ${item.id}`
-    $.ui.toast(isYes ? `${name} approved` : `${name} rejected. Undo: ${undo}`)
+    message = str((JSON.parse(r.text) as Row).error)
+  } catch {
+    // Not JSON: nothing of the body is shown.
+  }
+  throw new Error(message || `dashboard answered ${r.status}`)
+}
+
+// The rev sent is the one of the text that was drawn: a row changed since then is refused.
+const approveOne = ($: EngineInterface, server: Server, p: Pending): Promise<void> =>
+  p.kind === 'Rule'
+    ? send($, server, 'PUT', `rules/${p.id}`, { rev: p.rev, status: 'active' })
+    : send($, server, 'POST', `memories/${p.id}/approve`, { rev: p.rev })
+
+// The retire route checks no rev, so the row is read again: only what still waits, as it was drawn, is discarded.
+async function discardMemory($: EngineInterface, p: Pending): Promise<void> {
+  const server = await connect($) // first: nothing slow between the read and the write
+  const rows = JSON.parse(await runCrew($, ['memory', 'list', '--pending', '--json'])) as Row[]
+  if (!rows.some(r => Number(r.id) === p.id && str(r.rev) === p.rev)) throw new Error('it changed or no longer waits for approval')
+  await send($, server, 'POST', `memories/${p.id}/retire`, {})
+}
+
+// Runs only from a button the person presses. Discarding keeps the text, so it can be undone.
+async function decide($: EngineInterface, p: Pending, isYes: boolean): Promise<void> {
+  const name = `${p.kind} ${p.id}`
+  try {
+    if (isYes) {
+      await approveOne($, await connect($), p)
+      $.ui.toast(`${name} approved`)
+    } else {
+      if (p.kind === 'Rule') await send($, await connect($), 'PUT', `rules/${p.id}`, { rev: p.rev, status: 'off' })
+      else await discardMemory($, p)
+      // No route sets a rule back to waiting, so only a memory gets an Undo.
+      await update($, discarded, () => (p.kind === 'Memory' ? p.id : 0))
+      $.ui.toast(p.kind === 'Rule' ? `${name} discarded. It is under Off in the dashboard` : `${name} discarded`)
+    }
   } catch (e) {
     $.ui.toast(`${name}: ${e instanceof Error ? e.message : String(e)}`)
   }
-  await loadInfo($) // not refresh(): that skips when an older load is still running
+  await refresh($)
+}
+
+// Back to waiting for approval.
+async function undoDiscard($: EngineInterface, id: number): Promise<void> {
+  try {
+    await send($, await connect($), 'POST', `memories/${id}/restore`, {})
+    await update($, discarded, () => 0)
+    $.ui.toast(`Memory ${id} waits for approval again`)
+  } catch (e) {
+    $.ui.toast(`Memory ${id}: ${e instanceof Error ? e.message : String(e)}`)
+  }
+  await refresh($)
+}
+
+// One approval per drawn item: what arrived after the drawing is not in `items`.
+async function approveAll($: EngineInterface, items: Pending[]): Promise<void> {
+  const server = connect($) // one start for all of them
+  server.catch(() => {}) // each item reports it below
+  const failed: string[] = []
+  let why = ''
+  for (const p of items) {
+    try {
+      await approveOne($, await server, p)
+    } catch (e) {
+      failed.push(`${p.kind} ${p.id}`)
+      why ||= e instanceof Error ? e.message : String(e)
+    }
+  }
+  $.ui.toast(`${items.length - failed.length} approved${failed.length > 0 ? `. Failed: ${failed.join(', ')} (${why})` : ''}`)
+  await refresh($)
+}
+
+let isBusy = false // a main turn is running
+let left = 0 // main turns to complete before Learn can be sent again
+
+async function learn($: EngineInterface): Promise<void> {
+  if (left > 0) return
+  left = isBusy ? 2 : 1 // a running turn ends first, then Learn's own
+  const press = { at: await $.clock.now(), pressure: await read($, pressure) }
+  $.ui.toast('Learn sent. It starts when Claude is free.')
+  const r = await $.prompt.submit({ text: LEARN, consent: 'Pressed Learn' }).catch(() => null)
+  if (r && r.drop === undefined) return void (await update($, learned, () => press))
+  left = 0
+  $.ui.toast('Learn did not start')
+}
+
+// Why Learn is worth pressing now, or null. Only from what the panel already polls.
+async function learnReason($: EngineInterface): Promise<string | null> {
+  const last = await read($, learned)
+  const mark = await read($, pressure)
+  if (mark > 0 && mark !== last.pressure) return 'context is large'
+  const fresh = (await read($, runs)).filter(r => r.status === 'done' && r.startedAt > last.at)
+  return fresh.length >= LEARN_RUNS ? 'new agent work' : null
 }
 
 async function closeFinding($: EngineInterface, f: Finding, status: 'accepted' | 'false_positive', typed: string): Promise<void> {
   const reason = typed.trim()
   if (!reason) return $.ui.toast('Write a reason first')
   try {
-    await putStatus($, 'findings', f, { status, reason })
+    await send($, await connect($), 'PUT', `findings/${f.id}`, { rev: f.rev, status, reason })
     $.ui.toast(`F${f.id} closed. Undo: Reopen, in the dashboard Findings tab`)
   } catch (e) {
     $.ui.toast(`F${f.id}: ${e instanceof Error ? e.message : String(e)}`)
   }
-  await loadInfo($)
+  await refresh($)
 }
 
 // Sends the id only: a finding's text can come from hostile code, so it never becomes a prompt.
@@ -356,7 +489,7 @@ async function openDashboard($: EngineInterface): Promise<void> {
   } catch (e) {
     $.ui.toast(`Dashboard: ${e instanceof Error ? e.message : String(e)}`)
   }
-  await loadInfo($)
+  await refresh($)
 }
 
 async function setUpBlocks($: EngineInterface): Promise<void> {
@@ -366,7 +499,7 @@ async function setUpBlocks($: EngineInterface): Promise<void> {
   } catch (e) {
     $.ui.toast(`Caveman Blocks: ${e instanceof Error ? e.message : String(e)}`)
   }
-  await loadInfo($)
+  await refresh($)
 }
 
 // The press starts a turn (or waits for the running one). Sends the id only: an agent may have written the
@@ -400,8 +533,17 @@ export const register: Register = on => {
     return started
   })
 
+  on('turn.start', ($, e, next) => {
+    if (e.agentId === undefined) isBusy = true
+    return next(e)
+  })
+
   on('turn.complete', ($, e, next) => {
-    if (e.agentId === undefined) void refresh($)
+    if (e.agentId === undefined) {
+      isBusy = false
+      if (left > 0) left--
+      void refresh($)
+    }
     return next(e)
   })
 
@@ -414,7 +556,8 @@ export const register: Register = on => {
     const i = await read($, info)
     const active = (await read($, runs)).filter(r => r.status === 'running').length
     const approve = i ? i.memories.length + i.rules.length : 0
-    if (e.props.hasSurvey || !i || (!active && !approve && !i.needsBlocks && !i.error)) return next(e)
+    const reason = await learnReason($)
+    if (e.props.hasSurvey || !i || (!active && !approve && !reason && !i.needsBlocks && !i.error)) return next(e)
     const { Box, Button, Text } = $.ui.resolve(e)
     return (
       <Box gap={2}>
@@ -426,6 +569,8 @@ export const register: Register = on => {
         {i.error !== null && <Text color="error">crew data error</Text>}
         {i.todos.length > 0 && <Text dimColor>{i.todos.length} todos</Text>}
         <Button key="open" label="Open crew" onPress={() => open($)} />
+        {reason !== null && <Button key="learn" label="Learn" variant="primary" onPress={() => learn($)} />}
+        {reason !== null && <Text dimColor>{reason}</Text>}
       </Box>
     )
   })
@@ -437,13 +582,16 @@ export const register: Register = on => {
     const list = await read($, runs)
     const at = await read($, now)
     const isOpen = await read($, opened)
+    const reason = await learnReason($)
+    const undoId = await read($, discarded)
     const width = Math.max(20, e.props.bodyColumns - 4)
     if (!i) return <Text dimColor>Loading crew data...</Text>
     const isCalm = !i.memories.length && !i.rules.length && !i.needsBlocks && !i.error
-    const pending = [
-      ...i.rules.map(r => ({ ...r, kind: 'Rule' })),
-      ...i.memories.map(r => ({ ...r, kind: 'Memory' })),
+    const pending: Pending[] = [
+      ...i.rules.map(r => ({ ...r, kind: 'Rule' as const })),
+      ...i.memories.map(r => ({ ...r, kind: 'Memory' as const })),
     ]
+    const isAllShown = pending.length <= LIMIT || isOpen.includes('all-TO APPROVE')
     const row = (key: string, text: string, todo?: Item) => {
       const isWide = isOpen.includes(key)
       const isIn = inChat.includes(key)
@@ -524,23 +672,47 @@ export const register: Register = on => {
     const total = list.reduce((sum, r) => sum + (r.tokens ?? 0), 0)
     return (
       <Box flexDirection="column" gap={1}>
-        <Text dimColor>v{i.version} · {i.mode}</Text>
+        <Box gap={1} flexWrap="wrap">
+          <Text dimColor>v{i.version} · {i.mode}</Text>
+          <Button key="learn" label="Learn" variant={reason === null ? undefined : 'primary'} onPress={() => learn($)} />
+          {reason !== null && <Text dimColor>{reason}</Text>}
+        </Box>
         <Box flexDirection="column">
           <Text bold color={isCalm ? 'success' : 'warning'}>NEEDS YOU</Text>
           {isCalm && <Text dimColor>Nothing. All good.</Text>}
           {i.error !== null && <Text color="error" wrap="truncate">{i.error}</Text>}
-          {pending.slice(0, isOpen.includes('all-pending') ? undefined : 4).map(p => (
+          {(pending.length > 0 || undoId > 0) && (
             <Box flexDirection="column">
-              <Text bold>{p.kind} {p.id}</Text>
-              <Text>{p.text}</Text>
-              {p.effect && <Text dimColor>{p.effect}</Text>}
-              <Box gap={1} paddingLeft={2}>
-                <Button key={`approve-${p.kind}-${p.id}`} label="Approve" onPress={() => decide($, p.kind, p, true)} />
-                <Button key={`reject-${p.kind}-${p.id}`} label="Reject" onPress={() => decide($, p.kind, p, false)} />
-              </Box>
+              <Button key="TO APPROVE" plain onPress={() => toggle($, 'TO APPROVE')}>
+                <Text bold color="claude">{isOpen.includes('TO APPROVE') ? '-' : '+'} TO APPROVE {pending.length}</Text>
+              </Button>
+              {isOpen.includes('TO APPROVE') && (
+                <Box flexDirection="column" paddingLeft={2}>
+                  {pending.slice(0, isAllShown ? undefined : LIMIT).map(p => (
+                    <Box flexDirection="column">
+                      <Text bold>{p.kind} {p.id}</Text>
+                      <Text>{p.text}</Text>
+                      {p.effect && <Text dimColor>{p.effect}</Text>}
+                      <Box gap={1} paddingLeft={2}>
+                        <Button key={`approve-${p.kind}-${p.id}`} label="Approve" onPress={() => decide($, p, true)} />
+                        <Button key={`discard-${p.kind}-${p.id}`} label="Discard" onPress={() => decide($, p, false)} />
+                      </Box>
+                    </Box>
+                  ))}
+                  {more('all-TO APPROVE', pending.length, LIMIT)}
+                  {pending.length > 1 && isAllShown && (
+                    <Button key="approve-all" label={`Approve all ${pending.length}`} onPress={() => approveAll($, pending)} />
+                  )}
+                  {undoId > 0 && (
+                    <Box gap={1}>
+                      <Text dimColor>Discarded M{undoId}</Text>
+                      <Button key="undo" label="Undo" onPress={() => undoDiscard($, undoId)} />
+                    </Box>
+                  )}
+                </Box>
+              )}
             </Box>
-          ))}
-          {more('all-pending', pending.length, 4)}
+          )}
           {i.needsBlocks && (
             <Box gap={1}>
               <Text wrap="truncate">Caveman Blocks: adds .blocks/, edits AGENTS.md</Text>

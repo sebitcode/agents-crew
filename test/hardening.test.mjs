@@ -241,7 +241,7 @@ test("rows written straight into the DB are injected as one clean line", { skip 
   const id = Number(db.prepare("SELECT id FROM memory").get().id);
   const shown = mem.getMemory(db, id);
   assert.doesNotMatch(shown.rule + shown.why, /[\n\u202E\u001b\u200B]/);
-  assert.equal(mem.memoryRev(shown), mem.memoryRev({ ...db.prepare("SELECT rule, why FROM memory").get(), triggers: shown.triggers }));
+  assert.equal(mem.memoryRev(shown), mem.memoryRev({ ...db.prepare("SELECT kind, rule, why, importance FROM memory").get(), triggers: shown.triggers }));
   assert.equal(rules.listRules(db, { all: true })[0].text, "rule FAKE HEADER[2J end");
   db.close();
   const text = hook("session-start.mjs", repo, env(logDir)).text + "\n" + hook("subagent-start.mjs", repo, env(logDir)).text;

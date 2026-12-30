@@ -18,8 +18,31 @@ and this project uses [Semantic Versioning](https://semver.org/).
   is saved with its CWE and retested by `crew-hacker`.
 - The lead saves only defects still unfixed when a task ends. It saves `low` ones only when you asked
   for an audit.
+- Learn, a button in the crew panel. The lead reviews the chat, closes or updates stale todos and notes,
+  and saves what it learned. It saves at most 5 new rows, or 10 in a new project, and zero is fine. It
+  never starts on its own, and the button is highlighted when the context is large or after 4 finished
+  crew runs. Notes, todos and findings are saved at once. Memories and rules wait for your approval.
+  Learn never changes an approved memory or a rule. It names the ones that look stale. In a new project,
+  what comes from README, AGENTS.md and commit subjects is only a pending memory.
+- `TO APPROVE N` in NEEDS YOU: the whole text of each memory or rule, with Approve and Discard. Approve all
+  when every one is shown.
+- Approve, Discard and Undo in the crew panel start the local dashboard server if it is off. No browser opens.
+- Codex and OpenCode: ask in chat, "learn from this session", and approve in the dashboard Project tab.
 
 ### Changed
+- Without a terminal (an agent shell), `crew memory add` and `edit` with no `--source` now count as
+  `--source lead`, as does `crew notes add` for a kind saved as a memory: a new memory waits for your
+  approval and approved text cannot be rewritten. In a terminal the default is still `user`.
+  `/agents-crew:crew-memory` and `/agents-crew:crew-note` add `--source user` to what you type.
+- `crew memory restore` needs your own terminal. In an agent shell, use the panel or the dashboard.
+- The approval check (`rev`) also covers a memory's kind and importance.
+- Braille blank and other blank-looking characters are refused, as invisible characters are.
+- `crew server start --auto`: the server closes with the last chat; with no live chat it stays manual.
+  A server that the crew panel starts now closes with the last chat.
+- The crew panel has an Undo for the last discarded memory. A discarded rule is under Off in the dashboard,
+  where "Turn on" makes it active.
+- `crew memory approve` needs your own terminal, as rules do. It is refused in agent shells and in
+  `/agents-crew:crew-memory`. Approve in the crew panel, the dashboard Project tab or your terminal.
 - In the crew panel, the agent history is part of the Crew DB row, and Bg guard has a row only when it is off.
 - The dashboard Findings tab filters by kind. Open security findings are counted separately.
 - The crew panel shows "N serious security" (red) and "M serious non-security".

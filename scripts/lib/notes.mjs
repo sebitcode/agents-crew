@@ -67,19 +67,22 @@ export function looksSecret(text) {
   return false;
 }
 
-// Characters that make text read differently from what the user saw: controls, bidi, zero-width, tags
-// and other invisible ones. Kept, by the first pattern: ZWJ inside an emoji sequence, ZWNJ/ZWJ after a
+// Characters that make text read differently from what the user saw: controls, bidi, zero-width, tags,
+// blank-looking ones (BLANK) and other invisible ones. Kept, by the first pattern: ZWJ inside an emoji sequence, ZWNJ/ZWJ after a
 // letter of a script that joins with them, one variation selector after a visible character, the flags of
 // England, Scotland and Wales, and the visible Arabic and Syriac format signs.
 const JOINING = ["Arabic", "Syriac", "Nko", "Mongolian", "Devanagari", "Bengali", "Gurmukhi", "Gujarati", "Oriya", "Tamil", "Telugu", "Kannada", "Malayalam", "Sinhala", "Myanmar", "Khmer"];
+// Shown as blank space, yet neither whitespace nor default-ignorable: braille blank, Khitan filler,
+// null notehead and the Egyptian full and half blanks.
+const BLANK = "\\u2800\\u{16FE4}\\u{1D159}\\u{13441}\\u{13442}";
 const SEEN = [
   /\u{1F3F4}\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F}/u.source,
   /(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F])\u200D(?=\p{Extended_Pictographic})/u.source,
   `(?<=[${JOINING.map((s) => `\\p{Script=${s}}`).join("")}])[\\u200C\\u200D]`,
-  /(?<=[^\s\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}])\p{Variation_Selector}/u.source,
+  `(?<=[^\\s\\p{Default_Ignorable_Code_Point}\\p{Cc}\\p{Cf}${BLANK}])\\p{Variation_Selector}`,
   /[\u0600-\u0605\u06DD\u070F\u0890\u0891\u08E2]/u.source,
 ];
-const UNSEEN = new RegExp(`(${SEEN.join("|")})|[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Default_Ignorable_Code_Point}]`, "gu");
+const UNSEEN = new RegExp(`(${SEEN.join("|")})|[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Default_Ignorable_Code_Point}${BLANK}]`, "gu");
 
 // One line as the user can see it: for all stored text that is injected or shown.
 export const cleanText = (value) => String(value ?? "").replace(/\s+/g, " ").trim().replace(UNSEEN, (_, seen) => seen ?? "");

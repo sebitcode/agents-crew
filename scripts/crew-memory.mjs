@@ -33,8 +33,10 @@ Commands:
   supersede <old> <new> old memory is retired in favour of new (same scope and repo)
   rm <id...>            remove
   retire <id...>        stop injecting, keep the row (no replacement)
-  restore <id...>       bring back a retired memory (not one replaced by another)
-  approve <id...>       the user's approval of a pending memory, printed back (retire rejects it)
+  restore <id...>       bring back a retired memory (not one replaced by another); needs your own
+                        terminal, or use the Undo in the panel or the dashboard Project tab
+  approve <id...>       the user's approval of a pending memory, printed back (retire rejects it);
+                        needs your own terminal, or use the panel or the dashboard Project tab
   show <id...>          full rule, why, triggers and state
   search <query...>     active memories matching words of the query, best first
   list                  active memories (default command)
@@ -54,8 +56,9 @@ Options:
   --force               add: even when a similar memory exists
   --keywords a,b,c      1-8 search keywords; default: taken from the rule
   --category <slug>     shared with notes and todos
-  --source lead|user    who writes it (default user); lead: add waits for the user's approval, edit
-                        cannot change the rule, why or triggers of a memory
+  --source lead|user    who writes it (default: user in a terminal, lead without one); lead: add
+                        waits for the user's approval, edit cannot change the rule, why or triggers
+                        of a memory
   --all                 list: every repo, not only this one; search: every result, not the first 10
   --retired             list: superseded memories only
   --pending             list: memories waiting for approval only
@@ -174,6 +177,13 @@ const report = (r) => {
   }
 };
 
+// The user's approval only: an agent shell has no terminal. Restore puts a rule back into contexts too.
+if ((cmd === "approve" || cmd === "restore") && !process.stdin.isTTY) {
+  fail(`"${cmd}" needs a terminal (this shell has none, e.g. an agent shell). Use ${cmd === "restore" ? "the Undo in " : ""}the panel or the dashboard Project tab.`);
+}
+// Without a terminal an unnamed writer is the lead: its text waits for the user.
+const source = opts.source ?? (process.stdin.isTTY ? "user" : "lead");
+
 if (!["show", "search", "list"].includes(cmd)) {
   try {
     assertLogDir();
@@ -192,7 +202,7 @@ try {
     const scope = opts.scope ?? "repo";
     const r = addMemory(db, {
       rule: text, why: opts.why, kind: opts.kind, triggers: triggers(), importance: opts.importance, scope, repo,
-      keywords: opts.keywords, category: opts.category, source: opts.source ?? "user", force: !!opts.force,
+      keywords: opts.keywords, category: opts.category, source, force: !!opts.force,
     });
     console.log(`memory M${r.id} added (${scope}, ${opts.kind}/${r.category})${r.pending ? ", waiting for your approval" : ""}`);
     report(r);
@@ -201,7 +211,7 @@ try {
     const rule = pos.slice(1).join(" ");
     const r = updateMemory(db, id, {
       rule: rule || undefined, why: opts.why, kind: opts.kind, triggers: triggers(), importance: opts.importance,
-      keywords: opts.keywords, category: opts.category, source: opts.source, repo,
+      keywords: opts.keywords, category: opts.category, source, repo,
     });
     if (!r.ok) fail(`memory M${id} not found`);
     console.log(`memory M${id} edited`);

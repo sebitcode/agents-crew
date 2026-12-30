@@ -13,6 +13,7 @@ export type Item = { id: number; text: string; rev?: string; effect?: string } /
 export type Finding = Item & { kind: string; severity: string; status: string; details: string }
 export type Part = { name: string; state: 'on' | 'off' | 'missing'; note: string; about: string }
 export type Block = { name: string; source: string }
+export type Learned = { at: number; pressure: number } // the last Learn press
 export type Info = {
   version: string
   mode: string
@@ -32,6 +33,6 @@ export type Info = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'agents-crew': { info: Shaped<Info | null>; runs: Shaped<Run[]>; now: number; opened: string[]; loaded: string[] }
+    'agents-crew': { info: Shaped<Info | null>; runs: Shaped<Run[]>; now: number; opened: string[]; loaded: string[]; pressure: number; learned: Shaped<Learned>; discarded: number }
   }
 }

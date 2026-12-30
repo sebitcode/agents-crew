@@ -1,9 +1,9 @@
 // Tests for the `crew` dispatcher and the server / update subcommands.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { REPO, crewEnv, randomPort, rmTemp, runNode, sqliteAvailable, tempDir } from "./helpers.mjs";
 
@@ -205,7 +205,7 @@ test("crew server open: the opened program gets a one-time code, never the token
 const STAND_IN = `
 import { createServer } from "node:http";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 const [dir, kind, other] = process.argv.slice(2);
 const pid = Number(other) || process.pid;
 const token = "a".repeat(43);
@@ -396,4 +396,30 @@ test("crew server open --port: gets past a server it cannot use", { skip: noSqli
       await stopServer({ match: (info) => info.port === port });
     }
   });
+});
+
+test("crew server start --auto is auto only with a live chat", async (t) => {
+  if (!(await sqliteAvailable())) return t.skip("node:sqlite missing");
+  const dir = tempDir();
+  const env = crewEnv(dir, { AGENTS_CREW_UI: undefined });
+  const lease = join(dir, "dashboard", "leases", "s-chat");
+  const auto = async (...args) => {
+    const port = String(await randomPort());
+    const start = await crew(["server", "start", ...args, "--port", port], env);
+    assert.equal(start.code, 0, start.stderr);
+    const { running, auto } = JSON.parse((await crew(["server", "status", "--json"], env)).stdout);
+    assert.equal((await crew(["server", "stop"], env)).code, 0);
+    assert.equal(running, true);
+    return auto === true;
+  };
+  try {
+    assert.equal(await auto("--auto"), false); // no chat: it must not exit at once
+    mkdirSync(dirname(lease), { recursive: true });
+    writeFileSync(lease, "");
+    assert.equal(await auto("--auto"), true);
+    assert.equal(await auto(), false);
+  } finally {
+    await crew(["server", "stop"], env);
+    rmTemp(dir);
+  }
 });

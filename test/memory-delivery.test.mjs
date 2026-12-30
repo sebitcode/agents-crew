@@ -58,6 +58,18 @@ async function mkDb() {
 const env = (dir, extra) => crewEnv(dir, { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, ...extra });
 const run = (script, dir, args) => spawnSync(process.execPath, [join(REPO, "scripts", script), ...args], { env: env(dir), encoding: "utf8", timeout: 20000 });
 const cli = (dir, args) => run("crew-memory.mjs", dir, args);
+// The same CLI as the user runs it, in a terminal.
+const ttyCli = (dir, args) =>
+  spawnSync(process.execPath, ["--import", "data:text/javascript,process.stdin.isTTY=true", CLI, ...args], { env: env(dir), encoding: "utf8", timeout: 20000 });
+// approveMemory on the crew.db of a CLI test.
+async function approveIn(dir, id, opts) {
+  const db = await openAt(join(dir, "crew.db"));
+  try {
+    return mem.approveMemory(db, id, opts);
+  } finally {
+    db.close();
+  }
+}
 const ctxOf = (r) => r.json?.hookSpecificOutput?.additionalContext ?? "";
 function hook(dir, name, input) {
   const r = runHook(name, input, env(dir));
@@ -164,7 +176,7 @@ test("over the cap (migrated DB): session shows the first 12 and names the hidde
 test("show prints full memories; search says how many are left and takes --all", { skip }, async () => {
   const dir = tmp("md-show-");
   const at = ["--cwd", mkRepo()];
-  for (let i = 0; i < 12; i++) assert.equal(cli(dir, ["add", `zebra rule ${word(i)}`, "--why", `reason ${i}`, "--kind", "gotcha", "--topic", "zebra", "--force", ...at]).status, 0);
+  for (let i = 0; i < 12; i++) assert.equal(cli(dir, ["add", `zebra rule ${word(i)}`, "--why", `reason ${i}`, "--kind", "gotcha", "--topic", "zebra", "--force", "--source", "user", ...at]).status, 0);
   const some = cli(dir, ["search", "zebra", ...at]).stdout;
   assert.equal(some.match(/^M\d+ /gm).length, 10);
   assert.match(some, /^2 more, use --all$/m);
@@ -310,7 +322,7 @@ test("lead saves wait, user saves do not, crew-notes compatibility included", { 
   const base = ["--why", "w", "--kind", "gotcha", "--topic", "zebra", "--force", ...at];
   assert.match(cli(dir, ["add", "first", "--source", "lead", ...base]).stdout, /M1 added .*, waiting for your approval$/m);
   assert.doesNotMatch(cli(dir, ["add", "second", "--source", "user", ...base]).stdout, /waiting/);
-  assert.doesNotMatch(cli(dir, ["add", "third", ...base]).stdout, /waiting/);
+  assert.doesNotMatch(cli(dir, ["add", "third", "--source", "user", ...base]).stdout, /waiting/);
   const notesAdd = (text, source) => run("crew-notes.mjs", dir, ["add", "--kind", "gotcha", "--source", source, ...at, text]).stdout;
   assert.match(notesAdd("fourth thing", "lead"), /memory M4 added .*waiting for your approval/);
   assert.match(notesAdd("fourth thing", "lead"), /M4 already stored, waiting for your approval/);
@@ -365,12 +377,26 @@ test("edit keeps the state; --source lead cannot rewrite a memory, approved or p
 
 // ---- cli ----
 
-test("cli: approve, list --pending, [pending] marks, reject and restore", { skip }, () => {
+test("cli: approve is refused without a terminal, even with the right --rev", { skip }, () => {
+  const dir = tmp("md-notty-");
+  const at = ["--cwd", mkRepo()];
+  cli(dir, ["add", "zebra lead rule", "--why", "w", "--kind", "gotcha", "--topic", "zebra", "--source", "lead", ...at]);
+  const { rev } = JSON.parse(cli(dir, ["list", "--pending", "--json", ...at]).stdout)[0];
+  for (const extra of [[], ["--rev", rev]]) {
+    const r = cli(dir, ["approve", "M1", ...extra, ...at]);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /"approve" needs a terminal .*panel or the dashboard Project tab/);
+    assert.equal(r.stdout, "");
+  }
+  assert.match(cli(dir, ["list", "--pending", ...at]).stdout, /M1 .*\[pending\]/);
+});
+
+test("cli: approve, list --pending, [pending] marks, reject and restore", { skip }, async () => {
   const dir = tmp("md-cli-");
   const at = ["--cwd", mkRepo()];
   const base = ["--why", "w", "--kind", "gotcha", "--topic", "zebra", "--force", ...at];
   cli(dir, ["add", "zebra lead rule", "--source", "lead", ...base]);
-  cli(dir, ["add", "zebra user rule", ...base]);
+  cli(dir, ["add", "zebra user rule", "--source", "user", ...base]);
   for (const args of [["list"], ["search", "zebra"], ["show", "M1"]]) assert.match(cli(dir, [...args, ...at]).stdout, /M1 \[gotcha ★3 repo\] \[pending\] zebra lead rule/, args[0]);
   const list = cli(dir, ["list", "--pending", ...at]).stdout;
   assert.match(list, /M1 /);
@@ -380,21 +406,15 @@ test("cli: approve, list --pending, [pending] marks, reject and restore", { skip
   assert.match(lead.stderr, /approved/);
   assert.match(cli(dir, ["retire", "M1", ...at]).stdout, /M1 retired/);
   assert.match(cli(dir, ["list", "--pending", ...at]).stdout, /no pending memories/);
-  assert.equal(cli(dir, ["approve", "M1", ...at]).status, 1);
-  assert.match(cli(dir, ["restore", "M1", ...at]).stdout, /M1 restored, waiting for your approval/);
+  await assert.rejects(approveIn(dir, 1), /is retired/);
+  assert.match(ttyCli(dir, ["restore", "M1", ...at]).stdout, /M1 restored, waiting for your approval/);
   const { rev } = JSON.parse(cli(dir, ["list", "--pending", "--json", ...at]).stdout)[0];
-  cli(dir, ["edit", "M1", "zebra changed rule", ...at]);
-  const stale = cli(dir, ["approve", "M1", "--rev", rev, ...at]);
-  assert.equal(stale.status, 1);
-  assert.match(stale.stderr, /changed; read it again/);
+  cli(dir, ["edit", "M1", "zebra changed rule", "--source", "user", ...at]);
+  await assert.rejects(approveIn(dir, 1, { rev }), /changed; read it again/);
   const now = JSON.parse(cli(dir, ["list", "--pending", "--json", ...at]).stdout)[0].rev;
-  assert.match(cli(dir, ["approve", "M1", "--rev", now, ...at]).stdout, /memory M1 approved/);
+  await approveIn(dir, 1, { rev: now });
   assert.doesNotMatch(cli(dir, ["list", ...at]).stdout, /\[pending\]/);
-  for (const [id, why] of [["M1", /not waiting/], ["M9", /not found/]]) {
-    const r = cli(dir, ["approve", id, ...at]);
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, why);
-  }
+  for (const [id, why] of [[1, /not waiting/], [9, /not found/]]) await assert.rejects(approveIn(dir, id), why);
   assert.match(cli(dir, ["--help"]).stdout, /approve <id\.\.\.>[\s\S]*show <id\.\.\.>[\s\S]*--pending/);
 });
 
@@ -643,7 +663,8 @@ test("rev changes with rule, why and triggers, even twice in one tick", { skip }
   assert.throws(() => mem.approveMemory(db, id, { rev: seen[0] }), { code: "CONFLICT", message: "this memory changed; read it again" });
   assert.equal(mem.getMemory(db, id).pending, 1);
   mem.updateMemory(db, id, { importance: 5 });
-  assert.equal(mem.approveMemory(db, id, { rev: seen[3] }).pending, 0, "importance is not part of rev");
+  assert.throws(() => mem.approveMemory(db, id, { rev: seen[3] }), { code: "CONFLICT" }, "importance is part of rev");
+  assert.equal(mem.approveMemory(db, id, { rev: mem.memoryRev(mem.getMemory(db, id)) }).pending, 0);
 });
 
 test("api approve needs the rev that was read; app.js sends it", { skip }, async () => {
@@ -674,11 +695,11 @@ test("api approve needs the rev that was read; app.js sends it", { skip }, async
   assert.match(readFileSync(join(REPO, "scripts", "dashboard", "app.js"), "utf8"), /"\/approve", \{ rev: m\.rev \}\)/);
 });
 
-test("cli approve prints what it approved", { skip }, () => {
+test("cli approve in a terminal prints what it approved", { skip }, () => {
   const dir = tmp("md-print-");
   const at = ["--cwd", mkRepo()];
   cli(dir, ["add", "print this rule", "--why", "print this reason", "--kind", "gotcha", "--topic", "zebra", "--source", "lead", ...at]);
-  assert.match(cli(dir, ["approve", "M1", ...at]).stdout, /memory M1 approved\r?\n {2}rule: print this rule\r?\n {2}why: print this reason\r?\n {2}when: topic:zebra/);
+  assert.match(ttyCli(dir, ["approve", "M1", ...at]).stdout, /memory M1 approved\r?\n {2}rule: print this rule\r?\n {2}why: print this reason\r?\n {2}when: topic:zebra/);
 });
 
 // ---- the sweep ----

@@ -244,7 +244,11 @@ export function adoptPending(db, id) {
 
 // Names the text the user reads before approving: approval must be for this exact rule, why and triggers.
 // Of the text as it is shown, so that a row with invisible characters has the same rev read either way.
-export const memoryRev = (r) => createHash("sha256").update(JSON.stringify([cleanText(r.rule), r.why === null ? null : cleanText(r.why), r.triggers])).digest("hex").slice(0, 16);
+export const memoryRev = (r) =>
+  createHash("sha256")
+    .update(JSON.stringify([cleanText(r.rule), r.why === null ? null : cleanText(r.why), r.triggers, cleanText(r.kind), Number(r.importance ?? DEFAULT_IMPORTANCE)]))
+    .digest("hex")
+    .slice(0, 16);
 
 const refuse = (code, message) => {
   const err = new RangeError(message);
@@ -414,7 +418,7 @@ export function restoreMemory(db, id) {
 export function approveMemory(db, id, { rev } = {}) {
   const nid = validId(id);
   return tx(db, () => {
-    const cur = db.prepare("SELECT scope, repo, rule, why, triggers, expires, superseded_by, pending FROM memory WHERE id=?").get(nid);
+    const cur = db.prepare("SELECT scope, repo, kind, rule, why, triggers, importance, expires, superseded_by, pending FROM memory WHERE id=?").get(nid);
     if (!cur) throw refuse("NOT_FOUND", `memory M${nid} not found`);
     if (cur.superseded_by != null) throw refuse("CONFLICT", `memory M${nid} is retired`);
     if (!cur.pending) throw refuse("CONFLICT", `memory M${nid} is not waiting for approval`);

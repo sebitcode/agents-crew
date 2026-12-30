@@ -474,6 +474,21 @@ Open it with `/crew-panel`, or with **Open crew** in the band above the prompt.
 - Its buttons approve or reject memories and rules, run a todo, ask for the fix of a finding, accept a risk
   or mark a false positive, set up Caveman Blocks and open the dashboard ready to edit. Nothing happens
   until you press one.
+- `TO APPROVE N` in NEEDS YOU is closed by default. Open it to read the whole text of each memory or rule,
+  with Approve and Discard for each. When every one is shown, Approve all is there too.
+- Approve, Discard and Undo start the local dashboard server if it is off. No browser opens. It
+  closes with the last chat; if no chat is live, it runs until `crew server stop`.
+- The panel has an Undo for the last discarded memory. It puts it back to waiting. A discarded rule has no
+  Undo: it is under Off in the dashboard, where "Turn on" makes it active.
+- **Learn** asks the lead to review this chat. It closes or updates stale todos and notes, and saves what
+  it learned. Notes, todos and findings are saved at once. Memories and rules wait for your approval.
+  It saves at most 5 new rows, or 10 in a new project. Zero is a valid result. It never starts on its
+  own. The button is highlighted when the context is large or after 4 finished crew runs.
+- Learn never changes an approved memory or a rule. It names the ones that look stale, and you decide.
+- In a new project, Learn reads `README.md`, `AGENTS.md` and the last 50 commit subjects. What it takes
+  from them is only ever a memory waiting for your approval.
+- Codex and OpenCode have no panel. Ask in chat, "learn from this session". Approve the rows in the
+  dashboard Project tab.
 - It needs Claude Code 2.1.287 or newer. Without the panel, the `crew` CLI and the dashboard do the same.
 - Set `AGENTS_CREW_PANEL=off` to turn it off.
 
@@ -526,7 +541,7 @@ Commands (from a clone, `pnpm crew:config`, `pnpm crew:stats`, `pnpm crew:dashbo
 - `/agents-crew:crew-note [add <text> | rm <id> | edit <id> | search <query> | categories | list | prune]` - context notes (see Notes, todos and memories).
 - `/agents-crew:crew-todo [add <text> | done <id> | start <id> | block <id> | reopen <id> | edit <id> | rm <id> | search <query> | list]` - todos.
 - `/agents-crew:crew-design <screen or idea>` - compare UI variants in a mockup, pick one, then build it.
-- `/agents-crew:crew-memory [add <rule> --why <reason> --kind K --topic a,b | edit <id> | supersede <old> <new> | retire <id> | restore <id> | approve <id> | rm <id> | show <id> | search <query> | list [--pending]]` - memories.
+- `/agents-crew:crew-memory [add <rule> --why <reason> --kind K --topic a,b | edit <id> | supersede <old> <new> | retire <id> | rm <id> | show <id> | search <query> | list [--pending]]` - memories. Approve them in the panel, the dashboard or your own terminal.
 - `/agents-crew:crew-rules [add <rule> --why <reason> --audience lead|all|<role> | list [--all] | show <id>]` - rules (see [Rules](#rules)).
 - `/agents-crew:crew-ideas [list | show <id> | names | status <id> <status>]` - the dreamer's ideas and the opinions on them (see [Ideas](#ideas)).
 - `/agents-crew:crew-findings [list [--kind K] | show <id> | status <id> <status> | save --file <path>]` - findings of every kind (see [Findings](#findings)).
@@ -579,7 +594,8 @@ by default http://127.0.0.1:4319/.
   `AGENTS_CREW_UI_PORT` sets the port (default 4319).
 - `AGENTS_CREW_LOG_DIR` moves the leases, `server.json` and the database.
 
-You can still start it yourself. It then runs until you stop it:
+You can still start it yourself. It then runs until you stop it (`crew server start --auto` makes it
+close with the last chat; with no live chat it runs until you stop it):
 
 ```bash
 pnpm crew:ui                 # http://127.0.0.1:4319/
@@ -598,7 +614,7 @@ The **Project** tab shows todos by urgency and the rules agents follow, grouped 
 apply. Memories that wait for your approval are in their own group, "Waiting for your approval",
 with Approve and Reject buttons. Mark a todo done or change its status, and remove rules you no
 longer need. Everything except Approve has undo; use Remove for an approved rule. A removed or rejected rule is retired, not deleted:
-`crew memory restore <id>` brings it back (a rejected one goes back to waiting).
+`crew memory restore <id>`, in your own terminal, brings it back (a rejected one goes back to waiting).
 It is also where you add, approve, turn off and remove your [rules](#rules).
 Changes need the same token as the Agents tab, so open the dashboard with `crew server open`.
 
@@ -722,7 +738,7 @@ node <plugin-folder>/scripts/crew.mjs help
 | `crew db vacuum` | Compact the database |
 | `crew db reindex` | Rebuild the index from the log |
 | `crew db reset [--include-notes] [--yes]` | Clear the index. `--include-notes` also clears notes, todos, memories, rules, ideas and findings, and needs your own terminal |
-| `crew server start [--port N]` | Start the dashboard server |
+| `crew server start [--port N] [--auto]` | Start the dashboard server; `--auto`: it closes with the last chat |
 | `crew server stop` | Stop the dashboard server |
 | `crew server restart` | Restart the dashboard server |
 | `crew server status [--json]` | Show whether the server runs |
@@ -974,14 +990,20 @@ no matching trigger is not shown, even at importance 5.
 A memory that the lead saves (`--source lead`) waits for your approval. No agent sees it until you
 approve it.
 
-- Approve it in the dashboard Project tab, or run `crew memory approve <id>`.
-- Reject it with `crew memory retire <id>` (or Reject in the dashboard). Undo with
-  `crew memory restore <id>`; it goes back to waiting.
+- Approve it in the crew panel, in the dashboard Project tab, or run `crew memory approve <id>` in your own
+  terminal. Approving needs a terminal, as rules do. `approve` is refused in an agent shell and in
+  `/agents-crew:crew-memory`.
+- Reject it with `crew memory retire <id>` (or Reject in the dashboard, Discard in the panel). Undo with
+  the Undo in the dashboard or the panel (there for the last discarded memory only), or with
+  `crew memory restore <id>`; it goes back to waiting. `restore` needs your own terminal: it is refused
+  in an agent shell and in `/agents-crew:crew-memory`.
 - `crew memory list --pending` lists the waiting ones. A plain `crew memory list` shows them too,
   marked `[pending]`.
 
-A memory you ask the lead to keep, or one you add from the CLI (`--source user` is the default), is
-active at once. Memories that already exist stay approved after the upgrade. Notes that an older
+A memory you ask the lead to keep (`--source user`), one you add with `/agents-crew:crew-memory` or
+`/agents-crew:crew-note`, or one you add from the CLI in your own terminal is active at once. Without
+a terminal, `add` and `edit` with no `--source` count as `--source lead` (`crew notes add` too, for a
+kind that is saved as a memory). Memories that already exist stay approved after the upgrade. Notes that an older
 plugin still writes move to memories on the next open; those the lead wrote wait for approval.
 
 The lead may not change the rule, reason or triggers of an approved memory. It proposes a new one
@@ -989,8 +1011,8 @@ instead. It can still change importance, keywords and category. The same holds f
 text you read is the text you approve. If it changed meanwhile, the dashboard refuses and shows the
 new text.
 
-This is a working rule the lead is told to follow. It is not a security barrier: the lead could run
-`approve` itself.
+The lead is told never to approve, and the CLI refuses `approve` and `restore` in an agent shell, because
+that shell has no terminal. This prevents mistakes; it is not a security barrier against a hostile agent.
 
 ### Limits per event
 
@@ -1064,7 +1086,7 @@ pnpm crew:memory add "check the hook timeout" --why "a slow hook blocks every se
 pnpm crew:memory supersede 4 7          # memory 4 is retired in favour of 7
 pnpm crew:memory retire 5               # stop using memory 5, keep it stored
 pnpm crew:memory restore 5              # use it again
-pnpm crew:memory approve 9              # a memory the lead saved; it is used from now on
+pnpm crew:memory approve 9              # your own terminal only; a memory the lead saved, used from now on
 pnpm crew:memory show 9                 # full rule, why, triggers and state
 pnpm crew:memory search deploy staging  # best matches first
 pnpm crew:memory list                   # --all, --retired, --pending, --json
