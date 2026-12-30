@@ -9,7 +9,7 @@ import { baselineUsd, costUsd } from "./pricing.mjs";
 import { MOVED_KINDS, derivedTopics, extractKeywords } from "./notes.mjs";
 import { adoptPending } from "./memories.mjs";
 
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 const MOVE_VERSION = 6; // the step that moves rows out of `note`; only DBs below it need the backup
 const HEAD_BYTES = 256;
 
@@ -129,6 +129,38 @@ const MIGRATIONS = [
         audience TEXT NOT NULL,
         status TEXT NOT NULL CHECK(status IN ('pending','active','off')),
         created TEXT, updated TEXT
+      );
+    `);
+  },
+  // v9: the dreamer's ideas and the opinions on them (see lib/ideas.mjs). Additive and idempotent.
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS idea_round (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repo TEXT,
+        topic TEXT NOT NULL,
+        wish TEXT,
+        created TEXT
+      );
+      CREATE TABLE IF NOT EXISTS idea (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        round_id INTEGER NOT NULL REFERENCES idea_round(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        level TEXT NOT NULL CHECK(level IN ('awake','dream','delirium')),
+        scene TEXT NOT NULL,
+        breaks TEXT NOT NULL,
+        seed TEXT,
+        status TEXT NOT NULL DEFAULT 'new' CHECK(status IN ('new','liked','building','done','discarded')),
+        updated TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idea_round_id ON idea(round_id);
+      CREATE TABLE IF NOT EXISTS opinion (
+        idea_id INTEGER NOT NULL REFERENCES idea(id) ON DELETE CASCADE,
+        agent TEXT NOT NULL,
+        verdict TEXT NOT NULL CHECK(verdict IN ('for','doubts','against')),
+        reason TEXT NOT NULL,
+        created TEXT,
+        PRIMARY KEY(idea_id, agent)
       );
     `);
   },
@@ -959,7 +991,7 @@ export function daily(db, opts = {}) {
 }
 
 // ---- Raw table browser (read-only). Table names come only from this fixed allow-list. ----
-export const DATA_TABLES = ["session", "dispatch", "meta", "agent_map", "note", "todo", "memory", "rule"];
+export const DATA_TABLES = ["session", "dispatch", "meta", "agent_map", "note", "todo", "memory", "rule", "opinion", "idea", "idea_round"];
 const qid = (name) => `"${String(name).replaceAll('"', '""')}"`;
 
 function existingTables(db) {
@@ -1025,12 +1057,12 @@ export function tableCsv(page) {
   return lines.join("\r\n") + "\r\n";
 }
 
-// ---- Admin: info, backup, vacuum, reindex, reset. Notes and rules live only in the DB: only resetDb with
-// includeNotes deletes them. Log files are never touched. ----
+// ---- Admin: info, backup, vacuum, reindex, reset. Notes, rules and ideas live only in the DB: only resetDb
+// with includeNotes deletes them. Log files are never touched. ----
 
 // Tables filled only by ingest (rebuilt from the log) and the meta keys that track the ingest position.
 const LOG_TABLES = ["session", "dispatch", "agent_map"];
-const USER_TABLES = ["note", "todo", "memory", "rule"];
+const USER_TABLES = ["note", "todo", "memory", "rule", "opinion", "idea", "idea_round"];
 const INGEST_META = ["log_offset", "log_head_len", "log_head_hash", "last_started_ts"];
 
 const fileSize = (p) => {
@@ -1084,8 +1116,10 @@ export function vacuumDb(db, { file } = {}) {
   const path = file ?? dbPathOf(db);
   const size = () => fileSize(path) + fileSize(`${path}-wal`);
   const before = size();
-  db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  const { busy } = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
   db.exec("VACUUM");
+  // VACUUM writes every page to the WAL: do not count them twice. A reader in the way: do not wait for it again.
+  if (!busy) db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   return { before, after: size() };
 }
 
@@ -1100,7 +1134,7 @@ function ingestWholeLocked(db, file) {
   for (const sid of st.touched) if (sid) linkRetries(db, sid);
 }
 
-// Rebuild session/dispatch/agent_map from log.1.jsonl + log.jsonl. Notes, todos, memories and rules are untouched.
+// Rebuild session/dispatch/agent_map from log.1.jsonl + log.jsonl. Notes, todos, memories, rules and ideas are untouched.
 export function reindex(db, { file = logPath() } = {}) {
   const have = existingTables(db).filter((t) => LOG_TABLES.includes(t));
   const before = countRows(db, have);
@@ -1124,7 +1158,7 @@ export function reindex(db, { file = logPath() } = {}) {
   return { backup, before, after: countRows(db, have) };
 }
 
-// Clear the log-derived tables and skip everything currently in the log. Notes, todos, memories and rules stay unless includeNotes. Always backs up first.
+// Clear the log-derived tables and skip everything currently in the log. Notes, todos, memories, rules and ideas stay unless includeNotes. Always backs up first.
 export function resetDb(db, { includeNotes = false, file = logPath() } = {}) {
   const backup = backupDb(db);
   const cleared = existingTables(db).filter((t) => LOG_TABLES.includes(t) || (includeNotes && USER_TABLES.includes(t)));

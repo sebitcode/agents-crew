@@ -15,6 +15,7 @@ import { resolve } from "node:path";
 import { SCOPES, SOURCES, parseId, repoRoot } from "./lib/notes.mjs";
 import { TODO_STATUSES, addTodo, listTodos, pruneTodos, removeTodo, searchTodos, setTodoStatus, todoLine, updateTodo } from "./lib/todos.mjs";
 import { openDb } from "./lib/crew-db.mjs";
+import { assertLogDir } from "./hooks/lib.mjs";
 
 const USAGE = `Usage: node scripts/crew-todo.mjs <command> [options]
 
@@ -105,6 +106,14 @@ if (cmd === "search" && !text.trim()) fail("search needs a query");
 if (opts.scope && !SCOPES.includes(opts.scope)) fail(`scope must be one of: ${SCOPES.join(", ")}`);
 if (opts.status && !TODO_STATUSES.includes(opts.status)) fail(`status must be one of: ${TODO_STATUSES.join(", ")}`);
 if (opts.source && !SOURCES.includes(opts.source)) fail(`source must be one of: ${SOURCES.join(", ")}`);
+
+if (!["list", "search"].includes(cmd)) {
+  try {
+    assertLogDir();
+  } catch (e) {
+    fail(e.message);
+  }
+}
 
 let db;
 try {

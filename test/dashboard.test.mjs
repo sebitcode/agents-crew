@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import http from "node:http";
+import { runInNewContext } from "node:vm";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -458,7 +459,7 @@ test("dashboard server", async (t) => {
     assert.equal(r.status, 200);
     const j = await r.json();
     const names = j.map((x) => x.name).sort();
-    assert.deepEqual(names, ["agent_map", "dispatch", "memory", "meta", "note", "rule", "session", "todo"]);
+    assert.deepEqual(names, ["agent_map", "dispatch", "idea", "idea_round", "memory", "meta", "note", "opinion", "rule", "session", "todo"]);
     const d = j.find((x) => x.name === "dispatch");
     assert.equal(d.rows, before.dispatch);
     assert.ok(d.columns.some((c) => c.name === "ts" && typeof c.type === "string"));
@@ -758,4 +759,185 @@ test("dashboard server", async (t) => {
     for (const bad of ["bogus", "user,nope", "user,,", "USER"]) assert.equal((await fetch(base + "/api/backup?id=sess-img&kinds=" + bad)).status, 400, bad);
     assert.equal((await fetch(base + "/api/backup?id=sess-img&kinds=")).status, 200);
   });
+});
+
+// ---- Ideas tab: app.js run on a minimal DOM (no dependency), with the API answered from a fixture. ----
+
+// Only what app.js touches. innerHTML does not exist, so markup can only ever be text.
+function fakeDom() {
+  const byId = new Map();
+  const made = [];
+  const doc = { hidden: false, activeElement: null };
+  class Node {
+    constructor(tag) {
+      Object.assign(this, { tagName: tag, childNodes: [], parentNode: null, attrs: {}, listeners: {}, style: {}, dataset: {}, className: "", own: "", value: "", checked: false, hidden: false, tabIndex: 0 });
+    }
+    get textContent() { return this.childNodes.length ? this.childNodes.map((c) => c.textContent).join("") : this.own; }
+    set textContent(v) { for (const c of this.childNodes) c.parentNode = null; this.childNodes = []; this.own = String(v); }
+    get firstChild() { return this.childNodes[0] ?? null; }
+    get lastChild() { return this.childNodes.at(-1) ?? null; }
+    appendChild(n) { return this.insertBefore(n, null); }
+    insertBefore(n, ref) {
+      n.parentNode?.removeChild(n);
+      this.childNodes.splice(ref ? this.childNodes.indexOf(ref) : this.childNodes.length, 0, n);
+      n.parentNode = this;
+      return n;
+    }
+    removeChild(n) { this.childNodes.splice(this.childNodes.indexOf(n), 1); n.parentNode = null; return n; }
+    setAttribute(k, v) { this.attrs[k] = String(v); if (k === "value") this.value = String(v); if (k === "hidden") this.hidden = true; }
+    getAttribute(k) { return this.attrs[k] ?? null; }
+    removeAttribute(k) { delete this.attrs[k]; }
+    addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
+    fire(type, extra) { for (const fn of this.listeners[type] ?? []) fn({ target: this, preventDefault() {}, ...extra }); }
+    contains(n) { return n === this || this.childNodes.some((c) => c.contains(n)); }
+    all() { return [this, ...this.childNodes.flatMap((c) => c.all())]; }
+    getElementsByTagName(tag) { return this.all().slice(1).filter((n) => n.tagName === tag); }
+    querySelector() { return null; }
+    querySelectorAll() { return []; }
+    focus() { doc.activeElement = this; }
+    scrollIntoView() {}
+  }
+  const create = (tag) => { const n = new Node(tag); made.push(n); return n; };
+  Object.assign(doc, {
+    createElement: create,
+    createElementNS: (_, tag) => create(tag),
+    createTextNode: (text) => { const n = create("#text"); n.own = String(text); return n; },
+    getElementById: (id) => byId.get(id) ?? byId.set(id, create("div")).get(id),
+    addEventListener() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  });
+  doc.body = create("body");
+  doc.documentElement = create("html");
+  return { doc, made, create };
+}
+
+async function openIdeasTab(ideas) {
+  const { doc, made, create } = fakeDom();
+  const rounds = [{ id: 1, repo: "c:/x", topic: "Round <b>one</b>", wish: null, created: "2026-01-01T10:00:00.000Z" }];
+  const answer = { repos: ["c:/x"], rounds, ideas };
+  const writes = [];
+  const reply = (body) => Promise.resolve({ ok: true, status: 200, headers: { get: () => null }, json: async () => body, text: async () => JSON.stringify(body) });
+  const fetch = (path, opts = {}) => {
+    if (opts.method && opts.method !== "GET") {
+      writes.push([opts.method, path, JSON.parse(opts.body)]);
+      return reply({ ...answer.ideas.find((i) => path === `/api/ideas/${i.id}`), ...JSON.parse(opts.body) });
+    }
+    return reply(path.startsWith("/api/ideas") ? structuredClone(answer) : []);
+  };
+  const status = doc.getElementById("idea-status");
+  for (const value of ["", "new", "liked", "building", "done", "discarded", "all"]) {
+    const o = create("option");
+    o.setAttribute("value", value);
+    status.appendChild(o);
+  }
+  const window = { matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener() {}, scrollTo() {}, scrollX: 0, scrollY: 0 };
+  runInNewContext(readFileSync(new URL(repoUrl("scripts/dashboard/app.js")), "utf8"), {
+    document: doc, window, fetch, console, URL, URLSearchParams, Intl, structuredClone,
+    location: { hash: "", pathname: "/", search: "" },
+    history: { replaceState() {} },
+    sessionStorage: { getItem: () => "token", setItem() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    navigator: {},
+    setTimeout, clearTimeout,
+    setInterval: () => 0, clearInterval() {},
+  });
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+  doc.getElementById("tab-ideas").fire("click");
+  await settle();
+  const list = doc.getElementById("idea-list");
+  const shown = () => list.all().filter((n) => n.tagName === "article");
+  const button = (label) => list.all().find((n) => n.tagName === "button" && n.attrs["aria-label"] === label);
+  return { doc, made, answer, writes, settle, list, shown, button, $: (id) => doc.getElementById(id), refresh: async () => { doc.getElementById("refresh").fire("click"); await settle(); } };
+}
+
+const fixtureIdea = (id, extra) => ({
+  id, round_id: 1, name: `Idea ${id}`, level: "dream", scene: "A scene.", breaks: "A rule.", seed: null, status: "new", updated: "2026-01-01T10:00:00.000Z", opinions: [], ...extra,
+});
+const opinion = (agent, verdict) => ({ agent, verdict, reason: `${agent} says <i>${verdict}</i>`, created: "2026-01-01T10:00:00.000Z" });
+
+test("dashboard Ideas tab: markup in ideas is shown as text", async () => {
+  const scene = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
+  const ui = await openIdeasTab([fixtureIdea(1, { name: "<b>bold</b>", scene, seed: "<svg onload=alert(3)>", opinions: [opinion("user", "for")] })]);
+  const texts = ui.list.all().map((n) => n.textContent);
+  for (const text of [scene, "<b>bold</b>", "<svg onload=alert(3)>", "Round <b>one</b>", "user says <i>for</i>"]) assert.ok(texts.includes(text), text);
+  assert.deepEqual(ui.made.filter((n) => ["img", "script"].includes(n.tagName)), [], "no element was made from the text");
+});
+
+test("dashboard Ideas tab: opinion order, filters and counts", async () => {
+  const ui = await openIdeasTab([
+    fixtureIdea(1, { opinions: [opinion("user", "for"), opinion("crew-ui", "against"), opinion("crew-architect", "doubts")] }),
+    fixtureIdea(2, { level: "awake" }),
+    fixtureIdea(3, { status: "discarded" }),
+  ]);
+  const chips = ui.list.all().filter((n) => n.className === "idea-chip").map((n) => n.childNodes[0].textContent);
+  assert.deepEqual(chips, ["crew-architect", "crew-ui", "You"]);
+  assert.equal(ui.shown().length, 2, "discarded is hidden by default");
+  assert.equal(ui.$("idea-status").childNodes[0].textContent, "All but discarded (2)");
+  ui.$("idea-clash").fire("click");
+  assert.deepEqual(ui.shown().map((n) => n.attrs["aria-label"]), ["Idea 1"]);
+  ui.$("idea-level").value = "delirium";
+  ui.$("idea-level").fire("change");
+  assert.equal(ui.shown().length, 0);
+  assert.equal(ui.$("idea-nomatch").hidden, false);
+  ui.$("idea-clear").fire("click");
+  assert.equal(ui.shown().length, 3);
+});
+
+test("dashboard Ideas tab: a refresh keeps the form and the focus; Discard can be restored", async () => {
+  const ui = await openIdeasTab([fixtureIdea(1, {}), fixtureIdea(2, {})]);
+  ui.button("Give my opinion on Idea 1").fire("click");
+  const reason = ui.list.all().find((n) => n.tagName === "textarea");
+  reason.value = "half written";
+  reason.focus();
+  ui.answer.ideas = [fixtureIdea(1, { status: "discarded", opinions: [opinion("crew-ui", "for")] }), fixtureIdea(2, {})];
+  await ui.refresh();
+  assert.ok(ui.list.contains(reason), "the open form stays, even when a filter would now hide its idea");
+  assert.equal(reason.value, "half written");
+  assert.equal(ui.doc.activeElement, reason);
+
+  ui.button("Discard Idea 2").fire("click");
+  await ui.settle();
+  assert.deepEqual(ui.writes.at(-1), ["PUT", "/api/ideas/2", { status: "discarded" }]);
+  const restore = ui.button("Restore Idea 2");
+  assert.ok(restore, "the discarded card stays until a filter changes");
+  restore.fire("click");
+  await ui.settle();
+  assert.deepEqual(ui.writes.at(-1), ["PUT", "/api/ideas/2", { status: "new" }]);
+});
+
+test("dashboard Ideas tab: status, clash and open reasons at a glance", async () => {
+  const ui = await openIdeasTab([fixtureIdea(1, { opinions: [opinion("crew-ui", "for"), opinion("user", "against")] }), fixtureIdea(2, { status: "done" })]);
+  const [first, second] = ui.shown();
+  const inside = (card, cls) => card.all().find((n) => n.className === cls);
+  assert.equal(first.attrs["data-status"], "new");
+  assert.ok(!inside(first, "idea-meta").textContent.includes("New"), "New goes without saying");
+  assert.ok(inside(first, "idea-clashes").textContent.endsWith("They clash"));
+  assert.equal(inside(second, "idea-clashes"), undefined);
+  assert.equal(inside(second, "badge done").textContent, "Done");
+
+  const why = inside(first, "idea-why");
+  const chips = inside(first, "idea-chips");
+  why.open = true;
+  why.fire("toggle");
+  assert.equal(chips.hidden, true);
+  why.open = false;
+  why.fire("toggle");
+  assert.equal(chips.hidden, false);
+
+  // The last opinion goes while "Reasons" holds the focus: the focus moves to what is still on screen.
+  why.childNodes[0].focus();
+  ui.answer.ideas = [fixtureIdea(1, {}), fixtureIdea(2, { status: "done" })];
+  await ui.refresh();
+  assert.equal(why.hidden, true);
+  assert.equal(ui.doc.activeElement, first.childNodes[0]);
+
+  ui.button("Delete Idea 1").fire("click");
+  assert.ok(first.textContent.includes("Discard keeps it."));
+});
+
+test("dashboard Ideas tab: empty state", async () => {
+  const ui = await openIdeasTab([]);
+  assert.equal(ui.$("idea-empty").hidden, false);
+  assert.equal(ui.$("idea-nomatch").hidden, true);
 });

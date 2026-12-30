@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addAgent, editAgent, getAgent, listAgents, removeAgent, resetAgent, setDisabled } from "../lib/agents.mjs";
+import { assertLogDir } from "../hooks/lib.mjs";
 import { openEditor, out, parseArgs, printJson, runCli, UsageError } from "./common.mjs";
 
 const USAGE = `Usage: crew agents <command>
@@ -74,6 +75,8 @@ async function handle(argv) {
   if (fieldGiven && cmd !== "add" && cmd !== "edit") throw new UsageError(`field options are not valid for ${cmd}`);
   if (flags.json && cmd !== "list" && cmd !== "show") throw new UsageError(`--json is not valid for ${cmd}`);
   if (flags.force && cmd !== "rm" && cmd !== "disable") throw new UsageError(`--force is not valid for ${cmd}`);
+
+  if (cmd !== "list" && cmd !== "show") assertLogDir();
 
   if (cmd === "list") {
     const rows = listAgents();

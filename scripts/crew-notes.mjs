@@ -16,6 +16,7 @@ import { KINDS, MOVED_KINDS, SCOPES, SOURCES, addNoteResult, derivedTopics, extr
 import { addTodo } from "./lib/todos.mjs";
 import { addMemory } from "./lib/memories.mjs";
 import { openDb } from "./lib/crew-db.mjs";
+import { assertLogDir } from "./hooks/lib.mjs";
 
 const USAGE = `Usage: node scripts/crew-notes.mjs <command> [options]
 
@@ -138,6 +139,14 @@ function addMoved(db, repo, scope, kind) {
     console.log(`memory M${e.id} already stored${e.pending ? ", waiting for your approval" : ""}`);
   }
   console.log('hint: use crew-memory.mjs add "<rule>" --why "<reason>" (crew memory add)');
+}
+
+if (!["list", "search", "categories"].includes(cmd)) {
+  try {
+    assertLogDir();
+  } catch (e) {
+    fail(e.message);
+  }
 }
 
 let db;

@@ -526,6 +526,21 @@ test("golden: the text of a session, a prompt and a subagent", { skip }, async (
   }
 });
 
+test("ideas are never in the session, prompt or subagent text; the lead gets the command", { skip }, async () => {
+  const db = await openCrew();
+  const ideas = await import(repoUrl("scripts/lib/ideas.mjs"));
+  const [{ id }] = ideas.saveIdeas(db, { topic: "dashboard zanahoria", wish: "polish the dashboard zanahoria", ideas: [{ name: "Zanahoria dashboard", level: "awake", scene: "The dashboard grows a zanahoria.", breaks: "No zanahoria." }] }, { repo: ROOTREPO }).saved;
+  ideas.setOpinion(db, id, { agent: "user", verdict: "for", reason: "A zanahoria for the dashboard." });
+  const texts = [
+    hookText("session-start.mjs", { cwd: ROOTREPO, session_id: SID, source: "startup" }),
+    hookText("user-prompt.mjs", { cwd: ROOTREPO, session_id: "ideas-prompt", prompt: "please polish the dashboard zanahoria" }),
+    hookText("subagent-start.mjs", { cwd: ROOTREPO, session_id: "ideas-sub", agent_type: "agents-crew:crew-dreamer" }),
+    (await preview("session")).text,
+  ];
+  for (const text of texts) assert.doesNotMatch(text, /zanahoria dashboard|grows a zanahoria|A zanahoria for/i);
+  assert.match(texts[0], /^- IDEA, dreamer rounds and opinions: node "[^"]*crew-ideas\.mjs" names\|save\|list\|brief\|opine\|status; first read crew-orchestrator section 10\.$/m);
+});
+
 // ---- hostile and unusual input ----
 
 test("a long hook command in a transcript does not stall the context route", () => {

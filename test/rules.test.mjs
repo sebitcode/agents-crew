@@ -196,14 +196,14 @@ test("v7 -> v8 adds the table, keeps the rows, and opening again changes nothing
   const db = await openAt(file);
   const version = (d) => Number(d.prepare("PRAGMA user_version").get().user_version);
   const schema = (d) => d.prepare("SELECT name, sql FROM sqlite_master ORDER BY name").all().map((r) => ({ ...r }));
-  assert.equal(version(db), 8);
+  assert.equal(version(db), 9);
   assert.equal(db.prepare("SELECT text FROM note").get().text, "An old note");
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM rule").get().n, 0);
   add(db, repo);
   const before = schema(db);
   db.close();
   const again = await openAt(file);
-  assert.equal(version(again), 8);
+  assert.equal(version(again), 9);
   assert.deepEqual(schema(again), before);
   assert.equal(again.prepare("SELECT COUNT(*) AS n FROM rule").get().n, 1);
 });
@@ -321,5 +321,5 @@ test("a v7 database locked by another process: hooks stay inside their timeouts,
   console.log("locked v7 hook times (ms):", JSON.stringify(took));
   db.exec("ROLLBACK");
   context("session-start.mjs", repo, env);
-  assert.equal(Number(db.prepare("PRAGMA user_version").get().user_version), 8);
+  assert.equal(Number(db.prepare("PRAGMA user_version").get().user_version), 9);
 });

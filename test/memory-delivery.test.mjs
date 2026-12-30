@@ -293,7 +293,7 @@ test("v6 -> v7: rows stay approved, no backup, and the sweep stores lead rows as
   ins.run(repo, "gotcha", "the user wrote this one", "user");
   raw.close();
   const next = await openAt(file);
-  assert.equal(Number(next.prepare("PRAGMA user_version").get().user_version), 8);
+  assert.equal(Number(next.prepare("PRAGMA user_version").get().user_version), 9);
   assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith(".bak")), []);
   assert.equal(mem.getMemory(next, kept).pending, 0);
   const by = Object.fromEntries(mem.listMemories(next, { repo }).map((m) => [m.rule, m.pending]));

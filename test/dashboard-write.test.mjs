@@ -511,6 +511,127 @@ describe("lifecycle stop/start (child process)", { skip }, async () => {
   });
 });
 
+describe("dashboard ideas API", { skip }, async () => {
+  const { createDashboardServer } = await import(repoUrl("scripts/dashboard/server.mjs"));
+  const { openDb } = await import(repoUrl("scripts/lib/crew-db.mjs"));
+  const ideas = await import(repoUrl("scripts/lib/ideas.mjs"));
+  const db = await openDb(join(root, "ideas.db"));
+  const server = createDashboardServer({ db });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  after(async () => {
+    await new Promise((res) => {
+      server.close(res);
+      server.closeAllConnections();
+    });
+    db.close();
+  });
+
+  const repo = join(root, "ideas-repo");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  const idea = (n) => ({ name: `Idea ${n}`, level: "dream", scene: "Una escena con “comillas”.", breaks: "La regla." });
+  const [a, b] = ideas.saveIdeas(db, { topic: "Tema", ideas: [idea(1), idea(2)] }, { repo }).saved;
+  ideas.saveOpinions(db, { opinions: [{ idea: a.id, agent: "crew-pedant", verdict: "against", reason: "No." }] });
+  // Content-Length as a browser sends it: node adds none to a DELETE, and the body would be lost.
+  const call = (path, { method = "PUT", body = {}, headers = {}, auth = true } = {}) => {
+    const data = JSON.stringify(body);
+    return raw(port, path, {
+      method,
+      body: data,
+      headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data), ...(auth ? { "X-Crew-Token": server.token } : {}), ...headers },
+    });
+  };
+  const listed = async (q = "") => (await raw(port, "/api/ideas" + q)).json;
+
+  test("GET lists rounds and ideas of a repo plus global", async () => {
+    const all = await listed();
+    assert.deepEqual(Object.keys(all), ["repos", "rounds", "ideas"]);
+    assert.deepEqual(Object.keys(all.rounds[0]), ["id", "repo", "topic", "wish", "created"]);
+    assert.deepEqual(Object.keys(all.ideas[0]), ["id", "round_id", "name", "level", "scene", "breaks", "seed", "status", "updated", "opinions"]);
+    assert.deepEqual(Object.keys(all.ideas[0].opinions[0]), ["agent", "verdict", "reason", "created"]);
+    assert.equal(all.repos.length, 1);
+    assert.equal((await listed(`?repo=${encodeURIComponent(repo)}`)).ideas.length, 2);
+    assert.deepEqual((await listed(`?repo=${encodeURIComponent(join(root, "other"))}`)).ideas, []);
+  });
+
+  test("status and the user's own opinion are written; delete removes", async () => {
+    const liked = await call(`/api/ideas/${a.id}`, { body: { status: "liked" } });
+    assert.equal(liked.status, 200, liked.text);
+    assert.equal(liked.json.status, "liked");
+    const said = await call(`/api/ideas/${a.id}/opinion`, { body: { verdict: "for", reason: "Me gustó." } });
+    assert.equal(said.status, 200, said.text);
+    assert.deepEqual(said.json.opinions.map((o) => o.agent).sort(), ["crew-pedant", "user"]);
+    const gone = await call(`/api/ideas/${a.id}/opinion`, { method: "DELETE" });
+    assert.deepEqual(gone.json.opinions.map((o) => o.agent), ["crew-pedant"]);
+    assert.equal((await call(`/api/ideas/${a.id}/opinion`, { method: "DELETE" })).status, 404);
+    assert.deepEqual((await call(`/api/ideas/${b.id}`, { method: "DELETE" })).json, { id: b.id, deleted: true });
+    assert.equal(ideas.getIdea(db, b.id), null);
+  });
+
+  test("token, origin, bad fields, agent in the body and missing ideas are refused", async () => {
+    const path = `/api/ideas/${a.id}`;
+    const before = JSON.stringify(ideas.getIdea(db, a.id));
+    const good = { status: "done" };
+    assert.equal((await call(path, { body: good, auth: false })).status, 403);
+    assert.equal((await call(path, { body: good, headers: { "X-Crew-Token": "x".repeat(43) } })).status, 403);
+    assert.equal((await call(path, { body: good, headers: { Origin: "http://evil.example" } })).status, 403);
+    assert.equal((await call(path, { body: good, headers: { Host: "evil.example" } })).status, 403);
+    assert.equal((await call(path, { method: "DELETE", auth: false })).status, 403);
+    for (const [p, body] of [
+      [path, {}],
+      [path, { status: "loved" }],
+      [path, { status: "done", scene: "new text" }],
+      [`${path}/opinion`, { verdict: "for", reason: "x", agent: "crew-pedant" }],
+      [`${path}/opinion`, { verdict: "maybe", reason: "x" }],
+      [`${path}/opinion`, { verdict: "for" }],
+      [`${path}/opinion`, { verdict: "for", reason: "r".repeat(401) }],
+    ]) {
+      const r = await call(p, { body });
+      assert.equal(r.status, 400, `${JSON.stringify(body)} ${r.text}`);
+      assert.equal(r.json.code, "BAD_INPUT");
+    }
+    assert.equal((await call(path, { method: "DELETE", body: { agent: "crew-pedant" } })).status, 400);
+    assert.equal((await call("/api/ideas/x", { body: good })).json.code, "BAD_ID");
+    for (const [p, o] of [["/api/ideas/999", { body: good }], ["/api/ideas/999", { method: "DELETE" }], ["/api/ideas/999/opinion", { body: { verdict: "for", reason: "x" } }]]) {
+      const r = await call(p, o);
+      assert.equal(r.status, 404, p);
+      assert.equal(r.json.code, "NOT_FOUND");
+    }
+    assert.equal((await raw(port, path)).status, 405);
+    assert.equal((await call("/api/ideas", { method: "POST" })).status, 405);
+    assert.equal(JSON.stringify(ideas.getIdea(db, a.id)), before);
+  });
+});
+
+describe("dashboard repo filter", { skip }, async () => {
+  const { createDashboardServer } = await import(repoUrl("scripts/dashboard/server.mjs"));
+  const { openDb } = await import(repoUrl("scripts/lib/crew-db.mjs"));
+  const db = await openDb(join(root, "filter.db"));
+  const server = createDashboardServer({ db });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  after(async () => {
+    await new Promise((res) => {
+      server.close(res);
+      server.closeAllConnections();
+    });
+    db.close();
+  });
+
+  test("a network or device path is refused at once; a local folder is not", async () => {
+    for (const path of ["/api/ideas", "/api/project", "/api/summary", "/api/sessions"]) {
+      for (const repo of ["//10.255.255.1/share/x", "\\\\10.255.255.1\\share\\x", "\\\\?\\UNC\\10.255.255.1\\share"]) {
+        const t0 = Date.now();
+        const r = await raw(port, `${path}?repo=${encodeURIComponent(repo)}`);
+        assert.equal(r.status, 400, `${path} ${repo} ${r.text}`);
+        assert.equal(r.json.code, "BAD_INPUT");
+        assert.ok(Date.now() - t0 < 5000, `${Date.now() - t0} ms`);
+      }
+      assert.equal((await raw(port, `${path}?repo=${encodeURIComponent(root)}`)).status, 200, path);
+    }
+  });
+});
+
 describe("dashboard rules API", { skip }, async () => {
   const { createDashboardServer } = await import(repoUrl("scripts/dashboard/server.mjs"));
   const { openDb } = await import(repoUrl("scripts/lib/crew-db.mjs"));

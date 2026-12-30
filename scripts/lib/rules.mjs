@@ -6,7 +6,7 @@
 import { statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, join, parse, resolve } from "node:path";
-import { agentCatalog, logDirFor } from "../hooks/lib.mjs";
+import { agentCatalog, assertLogDir, logDirFor } from "../hooks/lib.mjs";
 import { SCOPES, canonRepo, check, cleanText, normalizeText, nowIso, parseId, repoRoot, tx } from "./notes.mjs";
 import { mainRepo, realPath } from "./safety.mjs";
 
@@ -33,7 +33,7 @@ export const ruleRev = (r) => createHash("sha256").update(JSON.stringify([r.text
 // ---- one project ----
 
 // The names a project goes by: the folder as given (the main repo of a linked worktree) and its real path.
-const projectKeys = (root) => {
+export const projectKeys = (root) => {
   const main = mainRepo(root) ?? root;
   return { name: canonRepo(main), real: canonRepo(realPath(main)) };
 };
@@ -41,7 +41,7 @@ const projectKeys = (root) => {
 // Whether a stored repo is that project. By text first. Else two names of one folder (a Windows short
 // name, a link): only a stored folder on the same drive and with the same last name is resolved, so no
 // other rule's path is touched and a dead share or drive costs nothing.
-function sameProject(stored, { name, real }) {
+export function sameProject(stored, { name, real }) {
   const key = canonRepo(stored);
   if (key === name || key === real) return true;
   const alike = (p) => parse(p).root === parse(key).root && basename(p) === basename(key);
@@ -317,6 +317,7 @@ export async function runRules(argv, { isTTY = !!process.stdin.isTTY, out = cons
     if (cmd === "edit" && !text && !opts.why && !opts.audience) throw new RangeError("edit needs an id and a new rule, --why or --audience");
     if (cmd === "edit" && opts.scope) throw new RangeError("edit cannot change the scope");
 
+    if (cmd !== "list" && cmd !== "show") assertLogDir();
     const { openDb } = await import("./crew-db.mjs");
     db = await openDb();
     const repo = repoRoot(opts.cwd ? resolve(opts.cwd) : process.cwd());

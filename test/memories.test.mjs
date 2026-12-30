@@ -513,7 +513,7 @@ test("migration v5 -> v7: every kind and field preserved, odd values coerced, ba
   const file = await mkV5();
   const before = await readRaw(file, `SELECT ${NOTE_COLS} FROM note ORDER BY id`);
   const db = await openAt(file);
-  assert.equal(version(db), 8);
+  assert.equal(version(db), 9);
   assert.deepEqual(rows(db, `SELECT ${NOTE_COLS} FROM note ORDER BY id`), before.slice(6));
   const t = rows(db, "SELECT * FROM todo ORDER BY id");
   assert.equal(t.length, 2);
@@ -562,7 +562,7 @@ test("migration v5 -> v7: every kind and field preserved, odd values coerced, ba
 test("migration v5 -> v7: no backup when nothing moves", { skip }, async () => {
   const file = await mkV5(V5_ROWS.slice(6));
   const db = await openAt(file);
-  assert.equal(version(db), 8);
+  assert.equal(version(db), 9);
   assert.equal(count(db, "note"), 3);
   assert.deepEqual(backups(file), []);
 });

@@ -20,6 +20,7 @@ import { TODO_KEEP_DAYS, TODO_STATUSES, getTodo, isOverdue, listTodos, updateTod
 import { approveMemory, getMemory, listMemories, memoryRev, restoreMemory, retireMemory } from "../lib/memories.mjs";
 import { canonRepo, repoRoot, SCOPES } from "../lib/notes.mjs";
 import { addRule, listRules, removeRule, updateRule } from "../lib/rules.mjs";
+import { listIdeas, removeIdea, removeOpinion, setOpinion, setStatus } from "../lib/ideas.mjs";
 import { MOMENTS, NETWORK_PATH_ERROR, PREVIEW_PROMPT_MAX, isNetworkPath, previewContext } from "../lib/preview.mjs";
 import { VERSION, dashboardDir, liveLeaseCount, manualServerInfoPath, portBusyPath, replaceOutdated, serverInfoPath } from "./lifecycle.mjs";
 
@@ -90,10 +91,10 @@ const hasTable = (db, name) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE t
 // `memories` are the approved ones, `pending` those waiting for approval (newest first).
 // `rules` are all of them: pending, active and off.
 // Without repo: every repo plus global. With repo: that repo plus global. `repos` is never filtered.
-// Repos that have todos, memories or rules.
+// Repos that have todos, memories, rules or ideas.
 function storeRepos(db) {
   const repos = new Set();
-  for (const table of ["todo", "memory", "rule"]) {
+  for (const table of ["todo", "memory", "rule", "idea_round"]) {
     if (!hasTable(db, table)) continue;
     for (const r of db.prepare(`SELECT DISTINCT repo FROM ${table} WHERE repo IS NOT NULL AND repo<>''`).all()) repos.add(r.repo);
   }
@@ -122,6 +123,48 @@ function project(db, { repo }) {
   }
   const rules = hasTable(db, "rule") ? listRules(db, where).map(ruleOut) : [];
   return { repos: [...repos].sort(), todos, memories, pending, rules };
+}
+
+// GET /api/ideas: the rounds and ideas (with their opinions) of a repo plus global; without repo: all.
+function ideas(db, { repo }) {
+  const found = hasTable(db, "idea") ? listIdeas(db, { repo, all: !repo }) : { rounds: [], ideas: [] };
+  return { repos: [...storeRepos(db)].sort(), ...found };
+}
+
+// PUT, DELETE /api/ideas/<id> and /api/ideas/<id>/opinion -> { id, opinion, allow } or null.
+function ideaPath(pathname) {
+  const m = /^\/api\/ideas\/([^/]*)(\/opinion)?$/.exec(pathname);
+  return m ? { id: m[1], opinion: !!m[2], allow: "PUT, DELETE" } : null;
+}
+
+// The opinion written here is always the user's own; an idea's text is never written.
+function writeIdea(db, res, ip, method, body) {
+  const bad = (message) => coded(res, 400, "BAD_INPUT", message);
+  if (!/^[1-9]\d{0,14}$/.test(ip.id)) return coded(res, 400, "BAD_ID", "id must be a positive integer");
+  const fields = method === "DELETE" ? [] : ip.opinion ? ["verdict", "reason"] : ["status"];
+  if (Object.keys(body).some((k) => !fields.includes(k))) return bad(fields.length ? `only ${fields.join(", ")} can be written` : "body must be {}");
+  const absent = fields.find((k) => typeof body[k] !== "string");
+  if (absent) return bad(`${absent} is required and must be a string`);
+  const id = Number(ip.id);
+  try {
+    db.exec("PRAGMA busy_timeout=400"); // see writeProject
+    if (!hasTable(db, "idea")) return coded(res, 404, "NOT_FOUND", `idea I${id} not found`);
+    if (ip.opinion) {
+      const { verdict, reason } = body;
+      return sendJson(res, 200, method === "PUT" ? setOpinion(db, id, { agent: "user", verdict, reason }) : removeOpinion(db, id, "user"));
+    }
+    if (method === "PUT") return sendJson(res, 200, setStatus(db, id, body.status));
+    removeIdea(db, id);
+    return sendJson(res, 200, { id, deleted: true });
+  } catch (e) {
+    if (e?.code === "NOT_FOUND") return coded(res, 404, "NOT_FOUND", e.message);
+    if (e instanceof RangeError) return bad(e.message);
+    return writeError(res, e, "idea");
+  } finally {
+    try {
+      db.exec("PRAGMA busy_timeout=5000"); // the value openDb sets
+    } catch {}
+  }
 }
 
 // /api/todos/<id> and /api/memories/<id>/(retire|restore|approve) -> { kind, id, allow, fields } or null.
@@ -256,6 +299,7 @@ async function handleContext(db, res, url) {
 
 const ROUTES = {
   "/api/project": project,
+  "/api/ideas": ideas,
   "/api/summary": summaryWithBudget,
   "/api/chains": chains,
   "/api/roles": byRole,
@@ -314,6 +358,8 @@ function parseQuery(params) {
     const v = params.get(key);
     if (v === null || v === "") continue;
     if (v.length > 500) return { error: `${key} must be at most 500 characters` };
+    // Before any file access: a share that does not answer blocks the whole server.
+    if (key === "repo" && isNetworkPath(v)) return { error: "repo must not be a network or device path", code: "BAD_INPUT" };
     opts[key] = v;
   }
   return { opts };
@@ -616,6 +662,14 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
       if (!currentDb) return fail(res, 503, "starting", { "Retry-After": "1" });
       return writeRule(currentDb, res, rp, method, input);
     }
+    const ip = ideaPath(url.pathname);
+    if (ip) {
+      if (!ip.allow.split(", ").includes(method)) return fail(res, 405, "method not allowed", { Allow: ip.allow });
+      const input = await readJsonBody(req, res);
+      if (input === null) return;
+      if (!currentDb) return fail(res, 503, "starting", { "Retry-After": "1" });
+      return writeIdea(currentDb, res, ip, method, input);
+    }
     const ap = agentPath(url.pathname);
     if (!ap) return fail(res, 404, "not found");
     if (ap.error) return fail(res, 400, ap.error);
@@ -684,6 +738,8 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
     if (pp) return fail(res, 405, "method not allowed", { Allow: pp.allow });
     const rp = rulePath(url.pathname);
     if (rp) return fail(res, 405, "method not allowed", { Allow: rp.allow });
+    const ip = ideaPath(url.pathname);
+    if (ip) return fail(res, 405, "method not allowed", { Allow: ip.allow });
 
     const asset = Object.hasOwn(STATIC, url.pathname) ? STATIC[url.pathname] : null;
     if (asset) {
@@ -715,7 +771,7 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
 
     const isData = DATA_ROUTES.has(url.pathname);
     const parsed = isData ? { opts: {} } : parseQuery(url.searchParams);
-    if (parsed.error) return fail(res, 400, parsed.error);
+    if (parsed.error) return parsed.code ? coded(res, 400, parsed.code, parsed.error) : fail(res, 400, parsed.error);
 
     // Throttled: at most one ingest per INGEST_MIN_MS. On failure keep serving indexed data.
     const now = Date.now();

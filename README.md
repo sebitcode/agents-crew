@@ -268,6 +268,8 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
 - `scripts/crew-todo.mjs` — todos CLI (add, done, start, block, reopen, edit, rm, search, list).
 - `scripts/crew-memory.mjs` — memories CLI (add, edit, supersede, retire, restore, approve, rm, show, search, list).
 - `scripts/crew-rules.mjs` — rules CLI (add, list, show, edit, approve, off, rm).
+- `scripts/crew-ideas.mjs` — ideas CLI (list, show, names, brief, save, opine, status, rm); library in
+  `scripts/lib/ideas.mjs`.
 - `scripts/lib/notes.mjs`, `scripts/lib/todos.mjs`, `scripts/lib/memories.mjs` — the three stores.
 - `scripts/crew-backup.mjs` — session backup CLI (list, run, show, prune); library in `scripts/lib/backup.mjs`.
 - `scripts/lib/` — shared code, including `crew-db.mjs` (SQLite index of the log).
@@ -415,6 +417,9 @@ number of blocked dispatches.
 - Log in another folder: set `AGENTS_CREW_LOG_DIR` to an absolute path. A folder inside the current repo
   (without git: inside the current folder, also below it), a relative or `/proc/` path, or a network or
   device path is ignored: `~/.agents-crew` is used instead, and the chat and the CLI say so.
+  Commands that write (todos, notes, memories, rules, ideas, `crew db vacuum|reindex|reset`, user
+  config and custom agents) do not use the default folder instead: they stop with an error and write
+  nothing.
 - The log rotates at 5 MB and keeps one old file (`log.1.jsonl`).
 - Codex and OpenCode have no crew subagents, so nothing is logged there.
 
@@ -465,6 +470,7 @@ Commands (from a clone, `pnpm crew:config`, `pnpm crew:stats`, `pnpm crew:dashbo
 - `/agents-crew:crew-design <screen or idea>` - compare UI variants in a mockup, pick one, then build it.
 - `/agents-crew:crew-memory [add <rule> --why <reason> --kind K --topic a,b | edit <id> | supersede <old> <new> | retire <id> | restore <id> | approve <id> | rm <id> | show <id> | search <query> | list [--pending]]` - memories.
 - `/agents-crew:crew-rules [add <rule> --why <reason> --audience lead|all|<role> | list [--all] | show <id>]` - rules (see [Rules](#rules)).
+- `/agents-crew:crew-ideas [list | show <id> | names | status <id> <status>]` - the dreamer's ideas and the opinions on them (see [Ideas](#ideas)).
 
 ### Stats database and dashboard
 
@@ -628,6 +634,7 @@ node <plugin-folder>/scripts/crew.mjs help
 | Command | What it does |
 |---------|--------------|
 | `crew rules` | Add, list, approve, turn off and remove your rules (see [Rules](#rules)) |
+| `crew ideas` | List the dreamer's ideas, set their status, remove them (see [Ideas](#ideas)) |
 | `crew log`, `crew stats`, `crew notes`, `crew todo`, `crew memory`, `crew backup`, `crew dashboard` | Same as the older `scripts/crew-*.mjs` scripts. Those paths still work. |
 | `crew setup [--check] [--yes] [--dry-run] [--only LIST]` | Install and check caveman, caveman-blocks (with Python) and CodeGraph. See [crew setup](#crew-setup) |
 | `crew config` | Show the effective routes and the config files in use |
@@ -640,7 +647,7 @@ node <plugin-folder>/scripts/crew.mjs help
 | `crew db backup [dest]` | Back up the database |
 | `crew db vacuum` | Compact the database |
 | `crew db reindex` | Rebuild the index from the log |
-| `crew db reset [--include-notes] [--yes]` | Clear the index. `--include-notes` also clears notes, todos, memories and rules |
+| `crew db reset [--include-notes] [--yes]` | Clear the index. `--include-notes` also clears notes, todos, memories, rules and ideas |
 | `crew server start [--port N]` | Start the dashboard server |
 | `crew server stop` | Stop the dashboard server |
 | `crew server restart` | Restart the dashboard server |
@@ -769,6 +776,24 @@ crew rules list
 - A rule is an instruction to the model, not enforcement. Put team rules in `AGENTS.md`.
 - A log folder inside the current repo or folder, or on a network path, is not used (see the log settings above).
 
+## Ideas
+
+Every idea of the `crew-dreamer` role is saved in `crew.db`, per project. You and the agents can give
+an opinion on each one. Ideas are never loaded into any context.
+
+```bash
+crew ideas list                 # this repo and global ones; --all, --status, --level, --json
+crew ideas show 1               # one idea with its opinions
+crew ideas status 1 liked       # new, liked, building, done or discarded
+crew ideas rm 1                 # needs your own terminal
+```
+
+- The lead saves the ideas word for word. It asks agents for an opinion (`for`, `doubts` or
+  `against`, with a reason) on the ideas you like or name. There is no vote and no score: you decide.
+- `crew ideas save` and `crew ideas opine` read their text only from `--file` (UTF-8 JSON).
+- You can also set the status of an idea, give your own opinion and remove ideas through the
+  dashboard API.
+
 ## Notes, todos and memories
 
 The crew keeps three stores in the stats database (`crew.db`). Each one has its own job:
@@ -881,7 +906,7 @@ refuses a secret. The usefulness of a memory is for the agent to judge. At most 
   next time this version opens it. `crew-notes.mjs add` with an old kind still works: it stores the
   item in its new table and prints a hint. A memory added that way has a placeholder reason
   (`Added with crew-notes`); fix it with `crew-memory.mjs edit <id> --why "<reason>"`.
-- `crew db reset --include-notes` clears notes, todos, memories and rules. Without the flag they stay.
+- `crew db reset --include-notes` clears notes, todos, memories, rules and ideas. Without the flag they stay.
 - `AGENTS_CREW_NOTES=off` turns off the injection for all three (session start, each prompt,
   subagents) and the reminders. The CLIs still work.
 
@@ -1005,7 +1030,7 @@ Install from GitHub:
 Commands: `/agents-crew:crew <task>`, `/agents-crew:crew-plan <task>`,
 `/agents-crew:crew-roles`, `/agents-crew:crew-log`, `/agents-crew:crew-stats`,
 `/agents-crew:crew-dashboard`, `/agents-crew:crew-config`,
-`/agents-crew:crew-note`, `/agents-crew:crew-todo`, `/agents-crew:crew-memory`, `/agents-crew:crew-rules`,
+`/agents-crew:crew-note`, `/agents-crew:crew-todo`, `/agents-crew:crew-memory`, `/agents-crew:crew-rules`, `/agents-crew:crew-ideas`,
 `/agents-crew:crew-design <screen or idea>`, `/agents-crew:crew-setup`, `/agents-crew:crew-init`.
 
 ## Codex

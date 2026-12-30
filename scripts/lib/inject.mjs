@@ -86,6 +86,7 @@ function storeRules() {
     "  Save only if ALL hold: changes a future action; useful for this project, or how the user works everywhere; needed again; not in AGENTS.md, code or a memory. From a user correction or instruction, or a verified costly mistake; never a guess. In doubt, do not save; no trivia, personal or off-topic data. Max 2 new per task, usually 0. --scope global only if asked or clearly their habit. --source lead saves await user approval: never run approve. --source user only if asked to remember that thing.",
     "  Topic triggers: synonyms; Spanish and English for Spanish users. Approved memory corrected again: raise importance; new text: add one, --why naming the old id; ask user to approve it and retire old. Repo beats global, then newest; supersede in one scope.",
     `- NOTE, decision, command or fact: ${cli("crew-notes.mjs")} add --source lead --kind decision|command|fact --keywords a,b --category <slug> --importance 1-5 "<text>"; rm <id>; edit <id>; search <q>; categories. Reuse a category below. Max 3 note changes per task.`,
+    `- IDEA, dreamer rounds and opinions: ${cli("crew-ideas.mjs")} names|save|list|brief|opine|status; first read crew-orchestrator section 10.`,
   ];
 }
 

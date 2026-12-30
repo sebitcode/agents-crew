@@ -599,6 +599,75 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
   .p-two[data-side=todos]>.p-rules,.p-two[data-side=rules]>.p-todos{display:none}
 }
 @media (pointer:coarse){.p-root button.p-fold{width:44px;height:44px;min-height:44px}.p-root button.p-sm,.p-root button.p-open,.p-root button.p-repo,.p-bar input[type=search]{min-height:44px}.p-root button.p-tick{width:44px;height:44px;min-height:44px}}
+/* Ideas tab. Same tokens; every class starts with idea- to leave the other tabs alone. The scene is the hero. */
+.ideas [hidden]{display:none!important}
+.idea-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:12px}
+.idea-bar label{max-width:100%;min-width:0}
+.idea-bar select{max-width:min(100%,260px);min-width:0}
+.ideas button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);font-weight:600;box-shadow:inset 0 -2px var(--accent)}
+.idea-note{margin:0 0 12px}
+.idea-round{margin-top:28px}
+.idea-round:first-child{margin-top:0}
+.idea-round h2{font-size:20px;line-height:1.35;margin:0 0 2px;color:var(--fg);text-transform:none;letter-spacing:-.011em;overflow-wrap:anywhere}
+.idea-wish,.idea-when{margin:0 0 4px;color:var(--muted);overflow-wrap:anywhere}
+.idea-when{font-size:12px;margin-bottom:10px}
+.idea-round>div{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,440px),1fr));gap:var(--gap);align-items:start}
+.idea-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:20px;margin:0;min-width:0;overflow-wrap:anywhere}
+.idea-card[data-status=discarded]{background:none;border:1px dashed var(--line-control)}
+.idea-card[data-status=discarded] :is(h3,.idea-scene,.idea-extra){color:var(--muted)}
+.idea-card h3{margin:0;font-size:16px;line-height:1.35;font-weight:600}
+.idea-card h3:focus{outline:none}
+.idea-card h3:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.idea-meta{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;margin:4px 0 12px;font-size:12px;color:var(--muted)}
+.idea-dots{display:inline-flex;gap:3px;margin-right:6px}
+.idea-dots i{width:7px;height:7px;border-radius:50%;border:1px solid currentColor}
+.idea-dots i.on{background:currentColor}
+.idea-level[data-level=dream]{color:var(--accent)}
+.idea-level[data-level=delirium]{color:var(--stale)}
+.idea-level{display:inline-flex;align-items:center}
+.idea-meta .badge.idea-liked{color:var(--accent)}
+.idea-clashes{display:inline-flex;gap:4px;align-items:center;color:var(--fg);font-weight:600}
+.idea-scene{margin:0 0 12px;font-size:17px;line-height:1.65;max-width:66ch}
+.idea-extra{margin:0 0 4px;max-width:72ch}
+.idea-extra b{color:var(--muted);font-weight:600;margin-right:6px}
+.idea-chips{display:flex;flex-wrap:wrap;gap:6px;list-style:none;margin:8px 0 0;padding:0}
+.idea-chip{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center;border:1px solid var(--line-control);border-radius:999px;padding:2px 10px;font-size:12px;max-width:100%}
+.idea-verdict{display:inline-flex;gap:4px;align-items:center;font-weight:600}
+.idea-verdict[data-verdict=for]{color:var(--done)}
+.idea-verdict[data-verdict=doubts]{color:var(--running)}
+.idea-verdict[data-verdict=against]{color:var(--blocked)}
+.idea-why{margin-top:10px}
+.idea-why summary{cursor:pointer;color:var(--accent);min-height:28px;padding:4px 0;border-radius:var(--r-sm);width:fit-content;max-width:100%}
+.idea-reasons{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(220px,50% - 6px)),1fr));gap:12px;list-style:none;margin:8px 0 0;padding:0}
+.idea-reasons li{background:var(--raised);border:1px solid var(--line);border-radius:var(--r-sm);padding:10px 12px;min-width:0}
+.idea-reasons p{margin:6px 0 0}
+.idea-acts{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.idea-main{display:flex;flex-wrap:wrap;gap:8px}
+.idea-rest{display:flex;flex:1 1 auto;gap:4px;align-items:center;min-width:0}
+.idea-rest label{flex:0 1 auto;min-width:0}
+.idea-rest select{min-width:0;max-width:100%}
+/* Row actions, quiet like those of Rules; Delete turns red only under the pointer or the focus. */
+.ideas .idea-rest button{background:none;border-color:transparent;color:var(--accent);padding:4px 8px}
+.ideas .idea-rest button:hover{border-color:var(--accent)}
+.ideas .idea-rest button.idea-del:hover,.ideas .idea-rest button.idea-del:focus-visible{color:var(--blocked);border-color:var(--blocked)}
+.idea-rest .idea-discard{margin-left:auto}
+.idea-sub{margin-top:12px;padding:12px;border:1px solid var(--line-control);border-radius:var(--r-sm);background:var(--raised)}
+.idea-sub p{margin:0 0 10px}
+.idea-sub .a-field textarea{background:var(--panel)}
+.idea-sub fieldset{border:0;margin:0 0 12px;padding:0;display:flex;flex-wrap:wrap;gap:4px 16px;min-width:0}
+.idea-sub legend{font-weight:500;padding:0;margin-bottom:4px}
+.idea-sub input[type=radio]{width:18px;height:18px;margin:0;accent-color:var(--btn)}
+.idea-sub fieldset label{min-height:32px}
+.idea-err{color:var(--blocked);margin:8px 0 0}
+.idea-err:empty{margin:0}
+@media (pointer:coarse){.idea-why summary,.idea-sub fieldset label{min-height:44px}.idea-why summary{padding:12px 0}}
+@media (max-width:480px){
+  .idea-card{padding:14px}
+  .idea-scene{font-size:16px}
+  .idea-bar{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:end}
+  .idea-bar label{display:flex;flex-direction:column;align-items:stretch;gap:2px}
+  .idea-bar select{width:100%;max-width:100%}
+}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
 </style>
 </head>
@@ -621,6 +690,7 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
   <div class="tabs" role="tablist" aria-label="Dashboard views">
     <button type="button" role="tab" id="tab-overview" aria-selected="true" aria-controls="view-overview" tabindex="0">Overview</button>
     <button type="button" role="tab" id="tab-project" aria-selected="false" aria-controls="view-project" tabindex="-1">Project</button>
+    <button type="button" role="tab" id="tab-ideas" aria-selected="false" aria-controls="view-ideas" tabindex="-1">Ideas</button>
     <button type="button" role="tab" id="tab-context" aria-selected="false" aria-controls="view-context" tabindex="-1">Context</button>
     <button type="button" role="tab" id="tab-data" aria-selected="false" aria-controls="view-data" tabindex="-1">Data</button>
     <button type="button" role="tab" id="tab-sessions" aria-selected="false" aria-controls="view-sessions" tabindex="-1">Sessions</button>
@@ -780,6 +850,35 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
     </div>
     <div class="sr" id="p-live" role="status"></div>
     <div class="sr" id="p-alert" role="alert"></div>
+  </div>
+
+  <div id="view-ideas" class="ideas" role="tabpanel" aria-labelledby="tab-ideas" hidden>
+    <div class="idea-bar">
+      <label for="idea-repo">Repo <select id="idea-repo"><option value="">All repos</option></select></label>
+      <label for="idea-status">Status <select id="idea-status">
+        <option value="">All but discarded</option><option value="new">New</option><option value="liked">Liked</option><option value="building">Building</option><option value="done">Done</option><option value="discarded">Discarded</option><option value="all">All</option>
+      </select></label>
+      <label for="idea-level">Level <select id="idea-level">
+        <option value="">All levels</option><option value="awake">Awake</option><option value="dream">Dream</option><option value="delirium">Delirium</option>
+      </select></label>
+      <button type="button" id="idea-clash" aria-pressed="false">Only clashes</button>
+    </div>
+    <p class="muted idea-note" id="idea-notoken" hidden>To like, discard, delete or give your opinion, open the dashboard with <code>crew server open</code>.</p>
+    <div class="panel" id="idea-banner" role="alert" hidden>
+      <p style="margin:0 0 10px"><strong id="idea-err-title"></strong> <span id="idea-err-text"></span></p>
+      <button type="button" id="idea-retry">Retry</button>
+    </div>
+    <p class="muted" id="idea-loading" hidden>Loading ideas…</p>
+    <div class="panel" id="idea-empty" hidden>
+      <p style="margin:0">No ideas yet. Ask in a chat: <code>dream up ideas for this project</code>.</p>
+    </div>
+    <div class="panel" id="idea-nomatch" hidden>
+      <p style="margin:0 0 10px">No idea matches these filters.</p>
+      <button type="button" id="idea-clear">Clear filters</button>
+    </div>
+    <div id="idea-list"></div>
+    <div class="sr" id="idea-live" role="status"></div>
+    <div class="sr" id="idea-alert" role="alert"></div>
   </div>
 
   <div id="view-context" class="cx" role="tabpanel" aria-labelledby="tab-context" hidden>

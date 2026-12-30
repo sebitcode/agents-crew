@@ -2,7 +2,7 @@
 // dashboard port and restart. Temp folders only; the account folder is a temp one (helpers.mjs).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import fs, { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { delimiter, join } from "node:path";
 import { after, test } from "node:test";
@@ -279,4 +279,64 @@ test("crew server restart starts at the first try after a crash", { skip }, asyn
     assert.equal(crew("stop").status, 0);
   }
   assert.ok(!readdirSync(join(logDir, "dashboard")).includes("server-manual.json"), "stopped");
+});
+
+// Every file of a folder with its time and content, to see that nothing was created or changed.
+const snapshot = (dir) =>
+  readdirSync(dir, { recursive: true })
+    .map(String)
+    .sort()
+    .map((name) => {
+      const s = statSync(join(dir, name));
+      return s.isFile() ? `${name} ${s.mtimeMs} ${readFileSync(join(dir, name)).toString("base64")}` : name;
+    });
+
+test("a refused log folder stops every command that writes; nothing is written anywhere", { skip }, async () => {
+  const home = tmp("hd-account-");
+  const own = join(home, ".agents-crew");
+  mkdirSync(own);
+  const repo = mkRepo();
+  const db = await crewDb.openDb(join(own, "crew.db"));
+  mem.addMemory(db, { repo, kind: "gotcha", rule: "Own memory", why: "w", triggers: [{ type: "always" }] });
+  todos.addTodo(db, { repo, text: "Own todo" });
+  notes.addNoteResult(db, { repo, kind: "fact", text: "Own note", category: "ui" });
+  db.close();
+  writeFileSync(join(own, "config.json"), "{}");
+  const file = join(tmp("hd-in-"), "ideas.json");
+  writeFileSync(file, JSON.stringify({ topic: "t", ideas: [{ name: "n", level: "awake", scene: "s", breaks: "b" }] }));
+
+  const shipped = join(repo, ".crew");
+  const e = env(shipped, { CREW_TEST_HOME: home, HOME: home, USERPROFILE: home, EDITOR: "node", VISUAL: "node" });
+  const crew = (...args) => spawnSync(process.execPath, [join(REPO, "scripts", "crew.mjs"), ...args], { cwd: repo, env: e, encoding: "utf8", timeout: 20000 });
+  const before = [snapshot(own), snapshot(repo)];
+  for (const args of [
+    ["todo", "add", "x"],
+    ["todo", "rm", "1"],
+    ["notes", "add", "x"],
+    ["notes", "prune"],
+    ["memory", "add", "x", "--why", "w", "--kind", "gotcha", "--session"],
+    ["memory", "retire", "1"],
+    ["rules", "add", "x"],
+    ["ideas", "save", "--file", file],
+    ["ideas", "status", "1", "liked"],
+    ["db", "vacuum"],
+    ["db", "reindex"],
+    ["db", "reset", "--yes"],
+    ["config", "set", "budget.daily_usd", "5"],
+    ["config", "unset", "budget.daily_usd"],
+    ["config", "edit"],
+    ["agents", "add", "crew-mine", "--description", "d"],
+    ["agents", "disable", "crew-scout"],
+  ]) {
+    const r = crew(...args);
+    assert.notEqual(r.status, 0, `${args.join(" ")}: ${r.stdout}`);
+    assert.match(r.stderr, /the data folder ".*\.crew" .*Nothing was written/, args.join(" "));
+    assert.deepEqual([snapshot(own), snapshot(repo)], before, args.join(" "));
+  }
+
+  // Reads keep the fall back to the account folder.
+  const listed = crew("todo", "list");
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.match(listed.stdout, /Own todo/);
+  assert.match(listed.stderr, /ignored, using ~\/\.agents-crew/);
 });

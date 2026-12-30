@@ -4,6 +4,24 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-29
+
+### Added
+- Ideas: every idea of the `crew-dreamer` role is saved, and agents and you can give an opinion on it
+  (`crew ideas`, `/agents-crew:crew-ideas`, the dashboard API `/api/ideas`). Ideas are never loaded into
+  any context.
+
+### Changed
+- The database is now schema version 9 (new tables `idea_round`, `idea` and `opinion`). Existing data
+  does not change.
+
+### Fixed
+- When the crew data folder is refused, commands that write (todos, notes, memories, rules, ideas,
+  `crew db vacuum|reindex|reset`, user config and custom agents) now stop with an error and write
+  nothing. Before, they warned and wrote to `~/.agents-crew`. Reads and hooks still fall back.
+- The dashboard refuses a network or device path in the `repo` parameter. A share that did not answer
+  could freeze the server.
+
 ## [0.6.0] - 2026-12-29
 
 ### Changed

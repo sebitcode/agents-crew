@@ -379,6 +379,7 @@
   // Never drops a request: a call while busy sets pending, re-run once afterwards.
   function refresh() {
     if (state.tab === "project") return pjLoad();
+    if (state.tab === "ideas") return idLoad();
     if (state.tab === "context") return cxLoad();
     if (state.tab === "data") return loadData();
     if (state.tab === "sessions") return loadSessions();
@@ -396,7 +397,7 @@
 
   function setAuto(on) {
     if (state.timer) { clearInterval(state.timer); state.timer = null; }
-    if (on) state.timer = setInterval(function () { if (!document.hidden && (state.tab === "overview" || state.tab === "project" || state.tab === "context" || state.tab === "sessions")) refresh(); }, 15000);
+    if (on) state.timer = setInterval(function () { if (!document.hidden && (state.tab === "overview" || state.tab === "project" || state.tab === "ideas" || state.tab === "context" || state.tab === "sessions")) refresh(); }, 15000);
   }
 
   // ---- Data tab: read-only browser over the raw SQLite tables ----
@@ -3994,8 +3995,426 @@
   $("p-undo").addEventListener("click", function () { if (pj.toast && pj.toast.undo) pj.toast.undo(); });
   $("p-close").addEventListener("click", function () { pj.toast = null; pjRenderToast(); pjFocus("h-todos"); });
 
+  // ---- Ideas tab: rounds, ideas and opinions. All of it is untrusted text: textContent only.
+  // Cards are kept and updated in place, so that a refresh never takes an open form, a confirm, the focus
+  // or an open "Reasons" away.
+  var ID_LEVELS = { awake: ["Awake", 1], dream: ["Dream", 2], delirium: ["Delirium", 3] };
+  var ID_STATUS = { new: "New", liked: "Liked", building: "Building", done: "Done", discarded: "Discarded" };
+  var ID_VERDICTS = { for: ["For", "\u2713"], doubts: ["Doubts", "?"], against: ["Against", "\u2715"] };
+  var idea = { data: null, sig: "", repo: "", status: "", level: "", clash: false, seq: 0, epoch: 0, error: null, cards: {}, rounds: {} };
+
+  function idSay(text, urgent) {
+    var box = $(urgent ? "idea-alert" : "idea-live");
+    box.textContent = "";
+    setTimeout(function () { box.textContent = text; }, 30);
+  }
+  function idAgent(a) { return a === "user" ? "You" : a; }
+  // Fixed order: agents by id, the user last.
+  function idOpinions(it) {
+    return it.opinions.slice().sort(function (a, b) {
+      return (a.agent === "user") - (b.agent === "user") || (a.agent < b.agent ? -1 : a.agent > b.agent ? 1 : 0);
+    });
+  }
+  function idMine(it) { return it.opinions.filter(function (o) { return o.agent === "user"; })[0] || null; }
+  function idClashes(it) {
+    var has = function (v) { return it.opinions.some(function (o) { return o.verdict === v; }); };
+    return has("for") && has("against");
+  }
+  function idStatusMatch(it, status) { return status === "all" || (status ? it.status === status : it.status !== "discarded"); }
+  function idOtherMatch(it) { return (!idea.level || it.level === idea.level) && (!idea.clash || idClashes(it)); }
+  function idVerdict(v) {
+    var d = ID_VERDICTS[v] || [v, "?"];
+    return el("span", { class: "idea-verdict", "data-verdict": v }, el("span", { "aria-hidden": "true", text: d[1] }), el("span", { text: d[0] }));
+  }
+  // Removes first, then inserts: a node that stays is never moved, so it keeps the focus.
+  function idPlace(parent, nodes) {
+    Array.prototype.slice.call(parent.childNodes).forEach(function (n) { if (nodes.indexOf(n) === -1) parent.removeChild(n); });
+    nodes.forEach(function (n, i) { if (parent.childNodes[i] !== n) parent.insertBefore(n, parent.childNodes[i] || null); });
+  }
+
+  function idWrite(c, method, path, body, done, failed) {
+    if (c.busy) return false;
+    c.busy = true; c.err.textContent = ""; idea.epoch++;
+    agApi(method, path, body).then(function (row) {
+      c.busy = false; idea.epoch++; idea.sig = "";
+      done(row);
+    }, function (e) {
+      c.busy = false; idea.epoch++; idea.sig = "";
+      var text = pjWriteError(e);
+      failed(text);
+      idSay(c.data.name + ": " + text, true);
+      if (e.status === 404) idLoad();
+    });
+    return true;
+  }
+  function idReplace(row) {
+    if (idea.data) idea.data.ideas = idea.data.ideas.map(function (x) { return x.id === row.id ? row : x; });
+    if (idea.cards[row.id]) idea.cards[row.id].data = row;
+  }
+  function idSetStatus(c, status) {
+    var before = c.data.status;
+    if (status === before) return;
+    var sent = idWrite(c, "PUT", "/api/ideas/" + c.id, { status: status }, function (row) {
+      if (status === "discarded") c.prev = before;
+      c.kept = true; // stays on screen until a filter changes, so that it can be undone
+      idReplace(row);
+      idRender();
+      idSay(row.name + ": " + ID_STATUS[row.status] + ".");
+    }, function (text) { c.select.value = c.data.status; c.err.textContent = "Not saved: " + text; });
+    if (!sent) c.select.value = before;
+  }
+
+  function idCloseSub(c, back) {
+    c.form = null; c.confirm = null;
+    c.kept = true; // the focus returns to this card: a filter must not take it away here
+    clear(c.sub);
+    c.sub.hidden = true;
+    c.opBtn.setAttribute("aria-expanded", "false");
+    c.del.setAttribute("aria-expanded", "false");
+    idRender();
+    if (back && back.parentNode) back.focus();
+  }
+  function idOpenSub(c, node, opener) {
+    c.form = null; c.confirm = null;
+    clear(c.sub);
+    c.sub.appendChild(node);
+    c.sub.hidden = false;
+    c.err.textContent = "";
+    c.opBtn.setAttribute("aria-expanded", opener === c.opBtn ? "true" : "false");
+    c.del.setAttribute("aria-expanded", opener === c.del ? "true" : "false");
+  }
+
+  function idAskDelete(c) {
+    if (c.confirm) return c.confirm.keep.focus();
+    if (c.form && c.form.dirty()) {
+      c.form.err.textContent = "Save or cancel your opinion first.";
+      c.form.reason.focus();
+      return idSay(c.form.err.textContent, true);
+    }
+    var name = c.data.name;
+    var yes = el("button", { type: "button", class: "danger", text: "Delete", "aria-label": "Delete " + name + " for good" });
+    var keep = el("button", { type: "button", text: "Keep", "aria-label": "Keep " + name });
+    var node = el("div", { role: "group", "aria-label": "Confirm deleting " + name },
+      el("p", { text: "Delete this idea and its opinions? This cannot be undone. Discard keeps it." }), el("div", { class: "a-row" }, yes, keep));
+    idOpenSub(c, node, c.del);
+    c.confirm = { keep: keep };
+    keep.addEventListener("click", function () { idCloseSub(c, c.del); });
+    yes.addEventListener("click", function () {
+      idWrite(c, "DELETE", "/api/ideas/" + c.id, {}, function () { idDeleted(c); }, function (text) { c.err.textContent = "Not deleted: " + text; });
+    });
+    keep.focus();
+  }
+  function idDeleted(c) {
+    var shown = Array.prototype.slice.call($("idea-list").childNodes).reduce(function (all, sec) {
+      return all.concat(Array.prototype.slice.call(sec.lastChild.childNodes));
+    }, []);
+    var at = shown.indexOf(c.node), near = shown[at + 1] || shown[at - 1];
+    var act = document.activeElement, here = !act || act === document.body || c.node.contains(act);
+    var name = c.data.name;
+    delete idea.cards[c.id];
+    if (idea.data) idea.data.ideas = idea.data.ideas.filter(function (x) { return x.id !== c.id; });
+    idRender();
+    var next = Object.keys(idea.cards).map(function (k) { return idea.cards[k]; }).filter(function (x) { return x.node === near; })[0];
+    if (here) (next ? next.title : $("idea-status")).focus();
+    idSay(name + " deleted.");
+  }
+
+  function idOpinionForm(c) {
+    if (c.form) return c.form.reason.focus();
+    var mine = idMine(c.data), name = c.data.name, key = "idea-op-" + c.id;
+    var radios = Object.keys(ID_VERDICTS).map(function (v) {
+      var input = el("input", { type: "radio", name: key, value: v });
+      input.checked = !!mine && mine.verdict === v;
+      return input;
+    });
+    var set = el("fieldset", null, el("legend", { text: "Verdict" }));
+    radios.forEach(function (r) { set.appendChild(el("label", null, r, el("span", { text: ID_VERDICTS[r.value][0] }))); });
+    var reason = el("textarea", { id: key, rows: "3", maxlength: "400", required: "", "aria-describedby": key + "-num" });
+    reason.value = mine ? mine.reason : "";
+    var num = el("span", { class: "r-num", id: key + "-num" });
+    var err = el("p", { class: "idea-err", role: "alert" });
+    var save = el("button", { type: "submit", class: "primary", text: "Save", "aria-label": "Save my opinion on " + name });
+    var cancel = el("button", { type: "button", text: "Cancel", "aria-label": "Cancel my opinion on " + name });
+    var row = el("div", { class: "a-row" }, save, cancel);
+    var remove = null;
+    if (mine) row.appendChild(remove = el("button", { type: "button", class: "danger", text: "Remove opinion", "aria-label": "Remove opinion on " + name }));
+    var node = el("form", { "aria-label": "My opinion on " + name, novalidate: "" }, set,
+      el("div", { class: "a-field r-field" }, el("label", { for: key, text: "Reason" }), reason, num), row, err);
+    var count = function () { num.textContent = reason.value.length + " / 400"; };
+    var chosen = function () { var r = radios.filter(function (x) { return x.checked; })[0]; return r ? r.value : ""; };
+    var base = { verdict: mine ? mine.verdict : "", reason: reason.value };
+    idOpenSub(c, node, c.opBtn);
+    var form = c.form = { reason: reason, err: err, dirty: function () { return chosen() !== base.verdict || reason.value !== base.reason; } };
+    var send = function (method, body, said) {
+      idWrite(c, method, "/api/ideas/" + c.id + "/opinion", body, function (saved) {
+        var act = document.activeElement, here = !act || act === document.body || node.contains(act);
+        c.kept = true;
+        idReplace(saved);
+        idSay(said);
+        if (c.form === form) idCloseSub(c, here ? c.opBtn : null); else idRender();
+      }, function (text) { err.textContent = "Not saved: " + text; });
+    };
+    count();
+    reason.addEventListener("input", function () { count(); reason.removeAttribute("aria-invalid"); err.textContent = ""; });
+    node.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var verdict = chosen();
+      if (!verdict) { err.textContent = "Choose a verdict."; return radios[0].focus(); }
+      if (!reason.value.trim()) {
+        err.textContent = "Write a reason.";
+        reason.setAttribute("aria-invalid", "true");
+        return reason.focus();
+      }
+      send("PUT", { verdict: verdict, reason: reason.value }, "Your opinion on " + name + " saved.");
+    });
+    cancel.addEventListener("click", function () { idCloseSub(c, c.opBtn); });
+    if (remove) remove.addEventListener("click", function () { send("DELETE", {}, "Your opinion on " + name + " removed."); });
+    (radios.filter(function (x) { return x.checked; })[0] || radios[0]).focus();
+  }
+
+  function idCard(id) {
+    var c = { id: id, sig: "", kept: false, busy: false, form: null, confirm: null, prev: "new" };
+    c.title = el("h3", { tabindex: "-1" });
+    c.meta = el("div", { class: "idea-meta" });
+    c.scene = el("p", { class: "idea-scene" });
+    c.breaks = el("span"); c.seed = el("span");
+    c.seedLine = el("p", { class: "idea-extra" }, el("b", { text: "Seed" }), c.seed);
+    c.chips = el("ul", { class: "idea-chips", "aria-label": "Opinions" });
+    c.summary = el("summary");
+    c.reasons = el("ul", { class: "idea-reasons" });
+    c.why = el("details", { class: "idea-why" }, c.summary, c.reasons);
+    c.like = el("button", { type: "button" }, el("span", { "aria-hidden": "true" }), el("span", { text: " Like" }));
+    c.discard = el("button", { type: "button", class: "idea-discard" });
+    c.select = el("select");
+    Object.keys(ID_STATUS).forEach(function (s) { c.select.appendChild(el("option", { value: s, text: ID_STATUS[s] })); });
+    c.selName = el("span", { class: "sr" });
+    c.opBtn = el("button", { type: "button", "aria-expanded": "false" });
+    c.del = el("button", { type: "button", class: "idea-del", text: "Delete", "aria-expanded": "false" });
+    c.sub = el("div", { class: "idea-sub", hidden: "" });
+    c.err = el("p", { class: "idea-err" });
+    c.node = el("article", { class: "idea-card" }, c.title, c.meta, c.scene,
+      // The chips follow "Reasons", so that hiding them does not move the control that was pressed.
+      el("p", { class: "idea-extra" }, el("b", { text: "Breaks the rule" }), c.breaks), c.seedLine, c.why, c.chips,
+      el("div", { class: "idea-acts" }, el("div", { class: "idea-main" }, c.like, c.opBtn),
+        el("div", { class: "idea-rest" }, el("label", null, c.selName, c.select), c.discard, c.del)),
+      c.sub, c.err);
+    c.why.addEventListener("toggle", function () { idChips(c); });
+    c.like.addEventListener("click", function () { idSetStatus(c, c.data.status === "liked" ? "new" : "liked"); });
+    c.discard.addEventListener("click", function () { idSetStatus(c, c.data.status === "discarded" ? c.prev : "discarded"); });
+    c.select.addEventListener("change", function () { idSetStatus(c, c.select.value); });
+    c.opBtn.addEventListener("click", function () { idOpinionForm(c); });
+    c.del.addEventListener("click", function () { idAskDelete(c); });
+    c.node.addEventListener("keydown", function (e) {
+      if (e.key !== "Escape") return;
+      if (c.confirm) { e.preventDefault(); idCloseSub(c, c.del); }
+      else if (c.form && !c.form.dirty()) { e.preventDefault(); idCloseSub(c, c.opBtn); }
+    });
+    return c;
+  }
+
+  // Open reasons say what the chips say.
+  function idChips(c) { c.chips.hidden = !!c.why.open && !c.why.hidden; }
+
+  function idFill(c) {
+    var it = c.data, sig = JSON.stringify(it);
+    if (sig === c.sig) return;
+    c.sig = sig;
+    var name = it.name, mine = idMine(it), level = ID_LEVELS[it.level] || [it.level, 1];
+    c.node.setAttribute("aria-label", name);
+    c.node.setAttribute("data-status", it.status);
+    c.title.textContent = name;
+    clear(c.meta);
+    var dots = el("span", { class: "idea-dots", "aria-hidden": "true" });
+    [1, 2, 3].forEach(function (n) { dots.appendChild(el("i", { class: n <= level[1] ? "on" : "" })); });
+    c.meta.appendChild(el("span", { class: "idea-level", "data-level": it.level }, dots, el("span", { text: level[0] })));
+    if (it.status !== "new") {
+      var pill = { liked: "badge idea-liked", building: "badge running", done: "badge done" }[it.status] || "";
+      c.meta.appendChild(el("span", { class: pill, text: ID_STATUS[it.status] || it.status }));
+    }
+    if (idClashes(it)) c.meta.appendChild(el("span", { class: "idea-clashes" }, el("span", { "aria-hidden": "true", text: "\u21C4" }), el("span", { text: "They clash" })));
+    c.meta.appendChild(el("span", { class: "mono", text: "I" + it.id }));
+    c.scene.textContent = it.scene;
+    c.breaks.textContent = it.breaks;
+    c.seed.textContent = it.seed || "";
+    c.seedLine.hidden = !it.seed;
+    var opinions = idOpinions(it);
+    clear(c.chips); clear(c.reasons);
+    opinions.forEach(function (o) {
+      c.chips.appendChild(el("li", { class: "idea-chip" }, el("span", { text: idAgent(o.agent) }), idVerdict(o.verdict)));
+      c.reasons.appendChild(el("li", null, el("strong", { text: idAgent(o.agent) + " " }), idVerdict(o.verdict), el("p", { text: o.reason })));
+    });
+    if (!opinions.length) c.chips.appendChild(el("li", { class: "muted", text: "No opinions yet." }));
+    if (!opinions.length && c.why.contains(document.activeElement)) c.title.focus();
+    c.why.hidden = !opinions.length;
+    idChips(c);
+    clear(c.summary);
+    c.summary.appendChild(el("span", { text: "Reasons (" + opinions.length + ")" }));
+    c.summary.appendChild(el("span", { class: "sr", text: " for " + name }));
+    var liked = it.status === "liked";
+    // A focused button is not hidden under the user's hands.
+    c.like.hidden = !(liked || it.status === "new") && document.activeElement !== c.like;
+    c.like.setAttribute("aria-pressed", liked ? "true" : "false");
+    c.like.setAttribute("aria-label", "Like " + name);
+    c.like.firstChild.textContent = liked ? "\u2665" : "\u2661";
+    c.discard.textContent = it.status === "discarded" ? "Restore" : "Discard";
+    c.discard.setAttribute("aria-label", c.discard.textContent + " " + name);
+    c.select.value = it.status;
+    c.selName.textContent = "Status of " + name;
+    c.opBtn.textContent = mine ? "Edit my opinion" : "Give my opinion";
+    c.opBtn.setAttribute("aria-label", c.opBtn.textContent + " on " + name);
+    c.del.setAttribute("aria-label", "Delete " + name);
+  }
+
+  function idRound(r, names) {
+    var s = idea.rounds[r.id];
+    if (!s) {
+      s = idea.rounds[r.id] = { title: el("h2"), wish: el("p", { class: "idea-wish" }), when: el("p", { class: "idea-when" }), list: el("div") };
+      s.node = el("section", { class: "idea-round" }, s.title, s.wish, s.when, s.list);
+    }
+    s.title.textContent = r.topic || "Round " + r.id;
+    s.wish.textContent = r.wish ? "Wish: " + r.wish : "";
+    s.wish.hidden = !r.wish;
+    s.when.textContent = pjDay(r.created) + " \u00B7 " + (r.repo ? repoName(r.repo, names) : "Global");
+    s.when.setAttribute("title", r.repo || "");
+    return s;
+  }
+
+  function idRenderRepos() {
+    var sel = $("idea-repo"), repos = idea.data ? idea.data.repos.slice() : [];
+    if (idea.repo && repos.indexOf(idea.repo) === -1) repos.push(idea.repo);
+    var sig = JSON.stringify(repos);
+    if (!idea.data || sel.getAttribute("data-sig") === sig) return;
+    sel.setAttribute("data-sig", sig);
+    clear(sel);
+    sel.appendChild(el("option", { value: "", text: "All repos" }));
+    var names = baseCounts(repos);
+    repos.forEach(function (r) { sel.appendChild(el("option", { value: r, text: repoName(r, names), title: r })); });
+    sel.value = idea.repo;
+  }
+  function idRenderError() {
+    var e = idea.error, box = $("idea-banner");
+    if (!e) {
+      var had = box.contains(document.activeElement);
+      box.hidden = true;
+      $("idea-err-title").textContent = ""; $("idea-err-text").textContent = "";
+      if (had) $("idea-status").focus();
+      return;
+    }
+    var title = idea.data ? "Could not refresh the ideas." : "Could not load the ideas.";
+    var text = e.message;
+    if (e.status === 503) {
+      title = "The crew database is not available.";
+      text = "The server has not opened it yet. Retry in a few seconds; if it keeps failing, run `crew server restart`.";
+    } else if (e.status === 404) text = "This dashboard server is older than this page. Run `crew server restart`.";
+    else if (!e.status) text = "The dashboard server did not answer. Check it with `crew server status`.";
+    if (idea.data) text += " The ideas below may be out of date.";
+    box.hidden = false;
+    // Only touched when it changes, so that a failing auto-refresh does not repeat itself.
+    if ($("idea-err-title").textContent !== title || $("idea-err-text").getAttribute("data-raw") !== text) {
+      $("idea-err-title").textContent = title;
+      pjRich($("idea-err-text"), text).setAttribute("data-raw", text);
+    }
+  }
+
+  // Returns how many ideas are on screen.
+  function idRender() {
+    idRenderRepos();
+    idRenderError();
+    $("idea-notoken").hidden = !!agToken();
+    $("idea-loading").hidden = !(!idea.data && !idea.error);
+    if (!idea.data) return 0;
+    var act = document.activeElement, rounds = {}, present = {};
+    idea.data.rounds.forEach(function (r) { rounds[r.id] = r; });
+    idea.data.ideas.forEach(function (it) {
+      var c = idea.cards[it.id] || (idea.cards[it.id] = idCard(it.id));
+      c.data = it;
+      c.round = rounds[it.round_id] || c.round || { id: it.round_id, topic: "", repo: null, created: "" };
+      present[it.id] = true;
+    });
+    var cards = Object.keys(idea.cards).map(function (k) { return idea.cards[k]; }), open = [];
+    cards.forEach(function (c) {
+      // Gone from the answer: kept only while an opinion is being written, so that the text is not lost.
+      if (!present[c.id] && !c.form) return delete idea.cards[c.id];
+      if (present[c.id] && c.gone) { c.gone = false; c.err.textContent = ""; }
+      if (!present[c.id]) c.gone = true;
+      if (!present[c.id]) c.err.textContent = "This idea is not in the list any more (deleted, or another repo is chosen). Copy your text if you need it.";
+      var match = idStatusMatch(c.data, idea.status) && idOtherMatch(c.data);
+      if (match || c.kept || c.form || c.confirm || c.node.contains(act)) open.push(c);
+    });
+    open.sort(function (a, b) {
+      return String(b.round.created).localeCompare(String(a.round.created)) || b.round.id - a.round.id || a.id - b.id;
+    });
+    var names = baseCounts(idea.data.rounds.map(function (r) { return r.repo; })), sections = [], lists = [];
+    open.forEach(function (c) {
+      idFill(c);
+      var s = idRound(c.round, names), at = sections.indexOf(s);
+      if (at === -1) { at = sections.push(s) - 1; lists.push([]); }
+      lists[at].push(c.node);
+    });
+    idPlace($("idea-list"), sections.map(function (s) { return s.node; }));
+    sections.forEach(function (s, i) { idPlace(s.list, lists[i]); });
+
+    var scope = idea.data.ideas.filter(idOtherMatch), sel = $("idea-status");
+    Array.prototype.slice.call(sel.getElementsByTagName("option")).forEach(function (o) {
+      var v = o.getAttribute("value");
+      var label = (v === "" ? "All but discarded" : v === "all" ? "All" : ID_STATUS[v]) + " (" + scope.filter(function (it) { return idStatusMatch(it, v); }).length + ")";
+      if (o.textContent !== label) o.textContent = label;
+    });
+    $("idea-empty").hidden = !(!idea.data.ideas.length && !open.length);
+    var nomatch = !!(idea.data.ideas.length && !open.length);
+    if (!nomatch && $("idea-nomatch").contains(document.activeElement)) sel.focus();
+    $("idea-nomatch").hidden = !nomatch;
+    return open.length;
+  }
+
+  function idLoad() {
+    var seq = ++idea.seq, epoch = idea.epoch, repo = idea.repo;
+    if (!idea.data) idRender();
+    return agApi("GET", "/api/ideas" + (repo ? "?repo=" + encodeURIComponent(repo) : "")).then(function (d) {
+      if (seq !== idea.seq) return;
+      // A write started or ended while this request ran: the answer may be older than it.
+      if (epoch !== idea.epoch) return idLoad();
+      var next = { repos: (d && d.repos) || [], rounds: (d && d.rounds) || [], ideas: (d && d.ideas) || [] };
+      var sig = JSON.stringify(next), same = sig === idea.sig && !idea.error;
+      idea.data = next; idea.sig = sig; idea.error = null;
+      $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+      if (!same) idRender();
+    }).catch(function (e) {
+      if (seq !== idea.seq) return;
+      idea.error = e || new Error("Unknown error");
+      idRender();
+    });
+  }
+
+  // A filter the user changes lets go of the cards that were only kept after an action.
+  function idFilter(say) {
+    Object.keys(idea.cards).forEach(function (k) { idea.cards[k].kept = false; });
+    var n = idRender();
+    if (say && idea.data) idSay(n === 1 ? "1 idea shown." : n + " ideas shown.");
+  }
+  $("idea-repo").addEventListener("change", function () {
+    idea.repo = $("idea-repo").value;
+    idFilter(false);
+    idLoad().then(function () { idFilter(true); });
+  });
+  $("idea-status").addEventListener("change", function () { idea.status = $("idea-status").value; idFilter(true); });
+  $("idea-level").addEventListener("change", function () { idea.level = $("idea-level").value; idFilter(true); });
+  $("idea-clash").addEventListener("click", function () {
+    idea.clash = !idea.clash;
+    $("idea-clash").setAttribute("aria-pressed", idea.clash ? "true" : "false");
+    idFilter(true);
+  });
+  $("idea-clear").addEventListener("click", function () {
+    idea.status = "all"; idea.level = ""; idea.clash = false;
+    $("idea-status").value = "all"; $("idea-level").value = "";
+    $("idea-clash").setAttribute("aria-pressed", "false");
+    idFilter(true);
+    $("idea-status").focus();
+  });
+  $("idea-retry").addEventListener("click", idLoad);
+
   // WAI-ARIA tabs: roving tabindex, arrow keys, Home/End. Activation follows focus.
-  var TABS = ["overview", "project", "context", "data", "sessions", "agents"];
+  var TABS = ["overview", "project", "ideas", "context", "data", "sessions", "agents"];
   function selectTab(name, focus) {
     state.tab = name;
     TABS.forEach(function (n) {
@@ -4005,7 +4424,7 @@
       $("view-" + n).hidden = !on;
     });
     if (focus) $("tab-" + name).focus();
-    if (name === "data") { data.tables = []; loadData(); } else if (name === "sessions") loadSessions(); else if (name === "agents") agLoad(); else if (name === "project") pjLoad(); else if (name === "context") cxLoad(); else refresh();
+    if (name === "data") { data.tables = []; loadData(); } else if (name === "sessions") loadSessions(); else if (name === "agents") agLoad(); else if (name === "project") pjLoad(); else if (name === "context") cxLoad(); else if (name === "ideas") idLoad(); else refresh();
   }
   TABS.forEach(function (n, i) {
     $("tab-" + n).addEventListener("click", function () { if (state.tab !== n) selectTab(n, false); });
@@ -4025,7 +4444,7 @@
   $("repo").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
   $("since").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
   $("more").addEventListener("click", function () { state.limit = Math.min(MAX_LIMIT, state.limit + STEP); refresh(); });
-  document.addEventListener("visibilitychange", function () { if (!document.hidden && state.timer && (state.tab === "overview" || state.tab === "project" || state.tab === "context" || state.tab === "sessions")) refresh(); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && state.timer && (state.tab === "overview" || state.tab === "project" || state.tab === "ideas" || state.tab === "context" || state.tab === "sessions")) refresh(); });
   setAuto($("auto").checked);
   refresh();
 })();

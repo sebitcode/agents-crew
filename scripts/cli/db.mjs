@@ -1,5 +1,6 @@
 // crew db ...: inspect and maintain the stats database.
 import { backupDb, dbInfo, openDb, reindex, resetDb, vacuumDb } from "../lib/crew-db.mjs";
+import { assertLogDir } from "../hooks/lib.mjs";
 import { confirm, out, parseArgs, printJson, runCli, UsageError } from "./common.mjs";
 
 const USAGE = `Usage: crew db <command>
@@ -7,9 +8,9 @@ const USAGE = `Usage: crew db <command>
   info [--json]                 size, schema version, rows per table
   backup [dest]                 consistent copy of the database
   vacuum                        compact the database file
-  reindex                       rebuild stats from the event logs (notes, todos, memories and rules stay)
+  reindex                       rebuild stats from the event logs (notes, todos, memories, rules and ideas stay)
   reset [--include-notes] [--yes]
-                                clear stats; notes, todos, memories and rules stay unless --include-notes`;
+                                clear stats; notes, todos, memories, rules and ideas stay unless --include-notes`;
 
 const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
 const countsLine = (c) => Object.entries(c).map(([k, v]) => `${k}=${v}`).join(" ") || "none";
@@ -33,9 +34,11 @@ async function handle(argv) {
   if (cmd !== "info" && flags.json) throw new UsageError(`--json is not valid for ${cmd}`);
   if (cmd !== "reset" && (flags["include-notes"] || flags.yes)) throw new UsageError(`option not valid for ${cmd}`);
 
+  if (cmd !== "info" && cmd !== "backup") assertLogDir();
+
   if (cmd === "reset" && !flags.yes) {
     if (!process.stdin.isTTY) throw new Error("not a terminal: use --yes to confirm reset");
-    const what = flags["include-notes"] ? "stats AND notes, todos, memories and rules" : "stats (notes, todos, memories and rules stay)";
+    const what = flags["include-notes"] ? "stats AND notes, todos, memories, rules and ideas" : "stats (notes, todos, memories, rules and ideas stay)";
     if (!(await confirm(`Clear ${what}?`))) {
       out("cancelled");
       return 1;

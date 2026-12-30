@@ -417,12 +417,20 @@ export function logDirFor(cwd) {
 }
 
 let refusedHere = false;
+let refusedDir; // what was refused: logDir() replaces the variable with the default folder
 export const logDirRefused = () => refusedHere;
+
+// For a command that writes: a refused folder is an error, not a fall back to the default store.
+export function assertLogDir() {
+  if (refusedDir === undefined && !logDirFor().refused) return;
+  throw new Error(`the data folder ${JSON.stringify(refusedDir ?? wantedLogDir())} (AGENTS_CREW_LOG_DIR or HOME) is inside this repo or the current folder, not a plain absolute path, or on a network or device path. Nothing was written. Use an absolute folder outside the repo, or unset the variable.`);
+}
 
 // Every log, database, agent and backup path starts here.
 export function logDir() {
   const { dir, refused } = logDirFor();
   if (refused) {
+    refusedDir ??= wantedLogDir();
     process.env.AGENTS_CREW_LOG_DIR = dir; // this process and its children stay on it
     if (!refusedHere) process.stderr.write(LOG_DIR_NOTE + "\n");
     refusedHere = true;

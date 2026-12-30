@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { editFile, getKey, parseValue, readFileData, setKey, targetFile, unsetKey } from "../lib/config-edit.mjs";
+import { assertLogDir } from "../hooks/lib.mjs";
 import { out, parseArgs, printJson, runCli, UsageError } from "./common.mjs";
 
 const USAGE = `Usage: crew config [--json]            show effective routes
@@ -34,6 +35,7 @@ async function handle(argv) {
   const { flags, pos } = parseArgs(rest, { bool: ["repo"] });
   const need = { get: 1, set: 2, unset: 1, edit: 0, path: 0 }[cmd];
   if (pos.length !== need) throw new UsageError(`${cmd} takes ${need} argument(s)`);
+  if (!flags.repo && ["set", "unset", "edit"].includes(cmd)) assertLogDir(); // the user file is in the data folder
   const { path } = targetFile({ repo: Boolean(flags.repo) });
 
   if (cmd === "path") out(path);

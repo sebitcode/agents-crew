@@ -15,7 +15,7 @@
 // DB: <log dir>/crew.db (AGENTS_CREW_LOG_DIR moves it). Needs Node 22.13+.
 
 import { resolve } from "node:path";
-import { agentCatalog } from "./hooks/lib.mjs";
+import { agentCatalog, assertLogDir } from "./hooks/lib.mjs";
 import { SCOPES, SOURCES, parseId, repoRoot } from "./lib/notes.mjs";
 import {
   ALWAYS_CAP, ALWAYS_CHARS, MEMORY_CAP, MEMORY_KINDS, addMemory, approveMemory, getMemory, listMemories, memoryLine, pruneMemories,
@@ -171,6 +171,14 @@ const report = (r) => {
     for (const s of w.similar) console.log(`  M${s.id} ${s.rule}`);
   }
 };
+
+if (!["show", "search", "list"].includes(cmd)) {
+  try {
+    assertLogDir();
+  } catch (e) {
+    fail(e.message);
+  }
+}
 
 let db;
 try {
