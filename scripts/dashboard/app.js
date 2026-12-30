@@ -4492,12 +4492,13 @@
   });
   $("idea-retry").addEventListener("click", idLoad);
 
-  // ---- Findings tab: what crew-hacker stored. All of it is untrusted text: textContent only.
+  // ---- Findings tab: defects the crew stored, of every kind. All of it is untrusted text: textContent only.
   // Rows are kept and updated in place, as the idea cards are. The repo filter is the one of the Overview.
   var FD_SEV = { critical: ["Critical", "critical"], high: ["High", "not_started"], medium: ["Medium", "running"], low: ["Low", "other"] };
   var FD_STATUS = { open: ["Open", "running"], fixed: ["Fixed", "stale"], verified: ["Verified", "done"], accepted: ["Accepted risk", "other"], false_positive: ["False positive", "off"] };
+  var FD_KIND = { security: "Security", bug: "Bug", ui: "UI", a11y: "Accessibility", performance: "Performance", quality: "Quality", docs: "Docs", test: "Test" };
   var FD_ASK = { accepted: "Why accept this risk?", false_positive: "Why is this a false positive?" };
-  var find = { data: null, sig: "", repo: "", repos: [], severity: "", status: "todo", seq: 0, epoch: 0, error: null, rejected: false, retrying: false, retried: "", cards: {} };
+  var find = { data: null, sig: "", repo: "", repos: [], kind: "", severity: "", status: "todo", seq: 0, epoch: 0, error: null, rejected: false, retrying: false, retried: "", cards: {} };
 
   function fdSay(text, urgent) {
     var box = $(urgent ? "find-alert" : "find-live");
@@ -4506,11 +4507,14 @@
   }
   function fdName(f) { return "F" + f.id; }
   function fdStatusMatch(f, s) { return s === "all" || (s === "todo" ? f.status === "open" || f.status === "fixed" : f.status === s); }
-  function fdSeverityMatch(f) { return !find.severity || f.severity === find.severity; }
+  // A crew older than the kinds sends none: all it stored is security.
+  function fdKind(f) { return f.kind || "security"; }
+  function fdScopeMatch(f) { return (!find.kind || fdKind(f) === find.kind) && (!find.severity || f.severity === find.severity); }
   // The order of the server: open first, then by severity, then by id.
+  // At the same status and severity, security goes first.
   function fdRank(c) {
     var f = c.pin || c.data;
-    return (f.status === "open" ? 0 : 10) + Object.keys(FD_SEV).indexOf(f.severity);
+    return (f.status === "open" ? 0 : 10) + Object.keys(FD_SEV).indexOf(f.severity) + (fdKind(f) === "security" ? 0 : 0.5);
   }
   function fdBadge(map, value, cls) {
     var d = map[value] || [value, "other"];
@@ -4812,6 +4816,7 @@
       fdBadge(FD_SEV, f.severity, " find-sev"),
       el("span", { class: "find-id", text: fdName(f) }),
       el("span", { class: "find-title", text: f.title || "(no title)" }),
+      el("span", { class: "badge other", text: FD_KIND[fdKind(f)] || fdKind(f) }),
       fdBadge(FD_STATUS, f.status),
       el("span", { class: "badge " + (f.reproduced ? "other" : "off"), text: f.reproduced ? "Reproduced" : "Suspected" }),
       f.reopened ? el("span", { class: "badge running", text: f.reopened > 1 ? "Reopened " + f.reopened + " times" : "Reopened" }) : null,
@@ -4827,7 +4832,8 @@
     fact("Scenario", f.scenario || "Not given");
     fact("Steps to reproduce", steps.length ? el.apply(null, ["ol", null].concat(steps.map(function (s) { return el("li", { text: s }); }))) : "No steps recorded");
     fact("Proposed fix", f.fix || "Not given");
-    fact("Category", f.category || "Not given");
+    // The row already names the kind: a category that only repeats it is left out.
+    if (f.category !== fdKind(f)) fact("Category", f.category || "Not given");
     fact("Repo", f.repo || "Unknown");
     fact("Found by", f.found_by || "Unknown");
     fact("Created", fmtTime(f.created));
@@ -4862,7 +4868,7 @@
         c.err.textContent = "This finding is not in the list any more (removed, or another repo is chosen). Copy your text if you need it.";
         if (first) fdSay(fdName(c.data) + ": " + c.err.textContent, true);
       }
-      var match = fdSeverityMatch(c.data) && fdStatusMatch(c.data, find.status);
+      var match = fdScopeMatch(c.data) && fdStatusMatch(c.data, find.status);
       if (!match && c.node.contains(act)) c.kept = true;
       c.stay.hidden = !(c.kept && !match && !c.gone && !c.form && !c.confirm);
       if (c.gone || match || c.kept || c.form || c.confirm) shown.push(c);
@@ -4878,11 +4884,18 @@
     // A refresh that hides the focused button would drop the focus on the page.
     if (act && act.hidden && list.contains(act)) shown.forEach(function (c) { if (c.node.contains(act)) c.row.focus(); });
     if (!find.data) {
-      $("find-empty").hidden = true; $("find-nomatch").hidden = true;
+      $("find-empty").hidden = true; $("find-nomatch").hidden = true; $("find-open").hidden = true;
       return 0;
     }
 
-    var scope = all.filter(fdSeverityMatch);
+    // Of the chosen repo, whatever the other filters say.
+    var open = all.filter(function (f) { return f.status === "open"; });
+    var secure = open.filter(function (f) { return fdKind(f) === "security"; }).length;
+    var summary = "Open: " + secure + " security, " + (open.length - secure) + " other.";
+    if ($("find-open").textContent !== summary) $("find-open").textContent = summary;
+    $("find-open").hidden = !all.length;
+
+    var scope = all.filter(fdScopeMatch);
     Array.prototype.forEach.call($("find-status").getElementsByTagName("option"), function (o) {
       var v = o.getAttribute("value");
       var label = (v === "todo" ? "Open and fixed" : v === "all" ? "All" : FD_STATUS[v][0]) + " (" + scope.filter(function (f) { return fdStatusMatch(f, v); }).length + ")";
@@ -4892,7 +4905,7 @@
     $("find-none").textContent = find.repo ? "No findings stored for this repo." : "No findings stored yet.";
     $("find-empty").hidden = !none;
     if (!nomatch && $("find-nomatch").contains(document.activeElement)) $("find-status").focus();
-    var todo = find.status === "todo" && !find.severity;
+    var todo = find.status === "todo" && !find.severity && !find.kind;
     $("find-nomatch-text").textContent = todo ? "No open or fixed findings." : "No finding matches these filters.";
     $("find-clear").textContent = todo ? "Show all" : "Clear filters";
     $("find-nomatch").hidden = !nomatch;
@@ -4942,7 +4955,7 @@
       var c = find.cards[k];
       c.kept = false; c.pin = null;
       // An open row that the new filter leaves out closes.
-      if (!c.form && !(fdSeverityMatch(c.data) && fdStatusMatch(c.data, find.status))) c.open = false;
+      if (!c.form && !(fdScopeMatch(c.data) && fdStatusMatch(c.data, find.status))) c.open = false;
     });
     var n = fdRender();
     if (say && find.data) fdSay(n === 1 ? "1 finding shown." : n + " findings shown.");
@@ -4954,11 +4967,12 @@
     state.session = null; state.limit = STEP;
     fdLoad().then(function () { if (find.data) fdFilter(true); });
   });
+  $("find-kind").addEventListener("change", function () { find.kind = $("find-kind").value; fdFilter(true); });
   $("find-severity").addEventListener("change", function () { find.severity = $("find-severity").value; fdFilter(true); });
   $("find-status").addEventListener("change", function () { find.status = $("find-status").value; fdFilter(true); });
   $("find-clear").addEventListener("click", function () {
-    find.status = "all"; find.severity = "";
-    $("find-status").value = "all"; $("find-severity").value = "";
+    find.status = "all"; find.severity = ""; find.kind = "";
+    $("find-status").value = "all"; $("find-severity").value = ""; $("find-kind").value = "";
     fdFilter(true);
     $("find-status").focus();
   });

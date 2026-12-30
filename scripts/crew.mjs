@@ -15,7 +15,7 @@ const USAGE = `Usage: crew <command> [args]
   memory     rules and preferences that prevent mistakes
   rules      mandatory instructions you set, loaded first
   ideas      the dreamer's ideas and the opinions on them
-  findings   security weaknesses the crew found in this project
+  findings   defects the crew found in this project (security, bug, ui and more)
   backup     back up and read session transcripts
   dashboard  print the dashboard URL or why it is off
   server     start | stop | restart | status | open the dashboard server

@@ -6,6 +6,25 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Findings store for every auditing role, not only security. Each finding has a `category`: `CWE-<n>`
+  for security, or `bug`, `ui`, `a11y`, `performance`, `quality`, `docs` or `test`. A finding with no
+  category counts as security. Each finding has a `kind` (`security` or its category).
+- `crew findings list --kind <kind>`. It combines with `--status` and `--all`.
+- Who saves and who retests: `crew-hacker` and `crew-security` save vulnerabilities (`crew-hacker`
+  retests). `crew-reviewer`, `crew-debugger` and `crew-tester` save bugs and test gaps (`crew-tester`
+  retests). `crew-ui-reviewer`, `crew-legend` and `crew-pedant` retest their own findings. If the
+  retesting role made the fix, a new `crew-reviewer` retests. A security weakness found by any role
+  is saved with its CWE and retested by `crew-hacker`.
+- The lead saves only defects still unfixed when a task ends. It saves `low` ones only when you asked
+  for an audit.
+
+### Changed
+- In the crew panel, the agent history is part of the Crew DB row, and Bg guard has a row only when it is off.
+- The dashboard Findings tab filters by kind. Open security findings are counted separately.
+- The crew panel shows "N serious security" (red) and "M serious non-security".
+- Existing findings have a CWE or no category, so they stay security. No database migration.
+
 ## [0.8.0] - 2026-12-30
 
 ### Added

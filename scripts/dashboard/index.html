@@ -674,6 +674,7 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
 .find-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:12px}
 .find-bar label{max-width:100%;min-width:0}
 .find-bar select{max-width:min(100%,260px);min-width:0}
+.find-open{margin:0 0 8px;font-size:12px}
 .find-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
 .find-item{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);min-width:0;overflow-wrap:anywhere}
 .find-h{margin:0;font-size:14px;font-weight:400}
@@ -708,8 +709,9 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
 @media (max-width:480px){
   .find-bar{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:end}
   .find-bar label{display:flex;flex-direction:column;align-items:stretch;gap:2px}
-  .find-bar label[for=find-status]{grid-column:1/-1}
   .find-bar select{width:100%;max-width:100%}
+  .find-bar label[for=find-repo],.find-bar label[for=find-status]{grid-column:1/-1}
+  .find-title{flex-basis:100%}
   .find-dl{grid-template-columns:minmax(0,1fr);gap:2px}
   .find-dl dd{margin-bottom:8px}
 }
@@ -936,6 +938,9 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
     <div id="find-main">
       <div class="find-bar">
         <label for="find-repo">Repo <select id="find-repo"><option value="">All repos</option></select></label>
+        <label for="find-kind">Kind <select id="find-kind">
+          <option value="">All kinds</option><option value="security">Security</option><option value="bug">Bug</option><option value="ui">UI</option><option value="a11y">Accessibility</option><option value="performance">Performance</option><option value="quality">Quality</option><option value="docs">Docs</option><option value="test">Test</option>
+        </select></label>
         <label for="find-severity">Severity <select id="find-severity">
           <option value="">All severities</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
         </select></label>
@@ -948,8 +953,9 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
         <button type="button" id="find-retry">Retry</button>
       </div>
       <p class="muted" id="find-loading" hidden>Loading findings…</p>
+      <p class="muted find-open" id="find-open" hidden></p>
       <div class="panel" id="find-empty" hidden>
-        <p style="margin:0"><span id="find-none">No findings stored yet.</span> Ask in a chat: <code>ask crew-hacker to look for vulnerabilities in this project</code>.</p>
+        <p style="margin:0"><span id="find-none">No findings stored yet.</span> Ask in a chat for a review, an audit or a security test, for example: <code>review this project and save the findings</code>.</p>
       </div>
       <div class="panel" id="find-nomatch" hidden>
         <p style="margin:0 0 10px" id="find-nomatch-text">No finding matches these filters.</p>

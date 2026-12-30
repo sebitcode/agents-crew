@@ -1,4 +1,4 @@
-// Findings: weaknesses crew-hacker (or another role, or the user) proved or suspects (table finding,
+// Findings: defects an auditing crew role (or the user) proved or suspects, security or other (table finding,
 // schema v10). Never injected into any context, never executed: the text is untrusted data. accepted,
 // false_positive, leaving either and rm are the user's, from a terminal. Text enters only through a JSON
 // file, never arguments or stdin (but the user's --reason). No dependencies (node:sqlite, through crew-db.mjs).
@@ -14,6 +14,8 @@ import { BRIEF_HEADER, MAX_FILE_BYTES, field, list, noteUnknown, opinionAgent, o
 
 export const SEVERITIES = ["critical", "high", "medium", "low"]; // highest first
 export const STATUSES = ["open", "fixed", "verified", "accepted", "false_positive"];
+export const CATEGORIES = ["bug", "ui", "a11y", "performance", "quality", "docs", "test"]; // besides CWE-<n>
+export const KINDS = ["security", ...CATEGORIES];
 const USER_STATUSES = ["accepted", "false_positive"];
 export const FINDING_LIMITS = { title: 120, path: 300, scenario: 600, step: 300, fix: 400, reason: 400 };
 export const MAX_STEPS = 10;
@@ -23,6 +25,9 @@ export const MAX_FINDINGS = 30; // per file
 const refuse = (code, message) => Object.assign(new RangeError(message), { code });
 const missing = (id) => refuse("NOT_FOUND", `finding F${id} not found`);
 const needsTerminal = (what) => new RangeError(`${what} needs a terminal (this shell has none, e.g. an agent shell). Run it in your own terminal.`);
+
+// Derived, never stored: anything that is not one of CATEGORIES (CWE-<n>, null, legacy) is security.
+const kindOf = (category) => (CATEGORIES.includes(category) ? category : "security");
 
 const validId = (id) => {
   const n = parseId(id, "F");
@@ -50,7 +55,9 @@ function parseItem(item, i, ignored) {
   noteUnknown(item, ["title", "severity", "reproduced", "category", "path", "line", "scenario", "reproduction", "fix", "same_as"], "findings[].", ignored);
   const { reproduced = false, category = null, line = null, reproduction = null, same_as = null } = item;
   if (typeof reproduced !== "boolean") throw new RangeError(`${at}.reproduced must be true or false`);
-  if (category !== null && !(typeof category === "string" && /^CWE-[1-9]\d{0,4}$/.test(category))) throw new RangeError(`${at}.category must be CWE-<number> or null`);
+  if (category !== null && !CATEGORIES.includes(category) && !(typeof category === "string" && /^CWE-[1-9]\d{0,4}$/.test(category))) {
+    throw new RangeError(`${at}.category must be CWE-<number>, ${CATEGORIES.join(", ")} or null`);
+  }
   if (line !== null && !(Number.isSafeInteger(line) && line > 0)) throw new RangeError(`${at}.line must be a positive integer or null`);
   if (reproduction !== null && !Array.isArray(reproduction)) throw new RangeError(`${at}.reproduction must be a list of steps`);
   const steps = reproduction ?? [];
@@ -108,7 +115,8 @@ function steps(json) {
 function fullOut(r) {
   const f = { ...rowOut(r), scenario: cleanText(r.scenario), reproduction: steps(r.reproduction), fix: shown(r.fix), reason: shown(r.reason) };
   const { created, updated, last_seen, ...seen } = f;
-  return { ...f, rev: createHash("sha256").update(JSON.stringify(Object.values(seen))).digest("hex").slice(0, 16) };
+  // kind is added after the hash: it is derived from category, and a rev read before it existed stays valid.
+  return { ...f, kind: kindOf(f.category), rev: createHash("sha256").update(JSON.stringify(Object.values(seen))).digest("hex").slice(0, 16) };
 }
 
 export function getFinding(db, id) {
@@ -117,15 +125,17 @@ export function getFinding(db, id) {
 }
 
 // { repo, counts, findings } of a project (all: every repo), open first, then by severity.
-// counts ignores the status filter. full: with the long texts, as getFinding gives them.
-export function listFindings(db, { repo, all = false, status, full = false } = {}) {
+// counts ignores the status filter, but follows the kind filter. full: with the long texts, as getFinding gives them.
+export function listFindings(db, { repo, all = false, status, kind, full = false } = {}) {
   if (status !== undefined) check("status", status, STATUSES);
+  if (kind !== undefined) check("kind", kind, KINDS);
   const keys = all ? null : projectKeys(repo);
   const found = db
     .prepare("SELECT * FROM finding ORDER BY id")
     .all()
     .filter((r) => all || sameProject(r.repo, keys))
     .map(fullOut)
+    .filter((f) => kind === undefined || f.kind === kind)
     .map((f) => {
       if (full) return f;
       const { scenario, reproduction, fix, reason, ...line } = f;
@@ -180,6 +190,10 @@ export function saveFindings(db, data, { repo } = {}) {
       if (typeof item.sameAs === "number") {
         row = db.prepare("SELECT * FROM finding WHERE id=?").get(item.sameAs);
         if (!row || !ours(row)) throw refuse("NOT_FOUND", `findings[${i}].same_as: no finding F${item.sameAs} in this repo`);
+        // A merge keeps the stored text and category, so across this line the report would be lost.
+        if ((kindOf(item.category) === "security") !== (kindOf(row.category) === "security")) {
+          throw new RangeError(`findings[${i}].same_as: F${item.sameAs} is a ${kindOf(row.category)} finding, this one is ${kindOf(item.category)}. Set its same_as to "none". Nothing was saved.`);
+        }
       } else {
         const near = db.prepare("SELECT * FROM finding WHERE path=? AND category IS ? ORDER BY id").all(item.path, item.category).filter(ours);
         row = near.find((r) => r.title === item.title);
@@ -239,7 +253,7 @@ export function removeFinding(db, id, rev) {
 
 const USAGE = `Usage: crew findings <command>
 
-  [list] [--status S] [--all] [--json]
+  [list] [--status S] [--kind K] [--all] [--json]
   show <id...> [--json]
   save --file F            F: {"found_by":"crew-hacker","findings":[{"title":"","severity":"high","reproduced":true,
                                "category":"CWE-22","path":"","line":12,"scenario":"","reproduction":[""],"fix":"","same_as":null}]}
@@ -248,11 +262,13 @@ const USAGE = `Usage: crew findings <command>
 
 Status: ${STATUSES.join(", ")}. accepted and false_positive need --reason; they, leaving them, and rm need your own terminal.
 Severity: ${SEVERITIES.join(", ")}.
+Category: CWE-<number>, ${CATEGORIES.join(", ")} or null.
+Kind (list --kind): ${KINDS.join(", ")}. It is the category, or security for CWE-<number> and null.
 Text is read only from --file (UTF-8 JSON, at most ${MAX_FILE_BYTES / 1024} KB, ${MAX_FINDINGS} findings). Findings are never loaded into any context.
 Needs Node 22.13+ (node:sqlite).`;
 
 const COMMANDS = ["list", "show", "save", "status", "rm"];
-const FLAGS_OF = { list: ["status", "all", "json"], show: ["json"], save: ["file"], status: ["reason"] };
+const FLAGS_OF = { list: ["status", "kind", "all", "json"], show: ["json"], save: ["file"], status: ["reason"] };
 
 const where = (f) => (f.line === null ? f.path : `${f.path}:${f.line}`);
 const findingLine = (f) =>
@@ -284,7 +300,7 @@ export async function runFindings(argv, { isTTY = !!process.stdin.isTTY, out = c
     code = 1;
   };
   try {
-    const { flags, pos } = parseArgs(argv, { bool: ["all", "json"], str: ["status", "file", "reason", "cwd"] });
+    const { flags, pos } = parseArgs(argv, { bool: ["all", "json"], str: ["status", "kind", "file", "reason", "cwd"] });
     if (flags.help) {
       out(USAGE);
       return 0;
@@ -312,7 +328,7 @@ export async function runFindings(argv, { isTTY = !!process.stdin.isTTY, out = c
     db = await openDb();
     const repo = repoRoot(flags.cwd ? resolve(flags.cwd) : process.cwd());
     if (cmd === "list") {
-      const found = listFindings(db, { repo, all: !!flags.all, status: flags.status });
+      const found = listFindings(db, { repo, all: !!flags.all, status: flags.status, kind: flags.kind });
       if (flags.json) out(JSON.stringify(found, null, 2));
       else if (!found.findings.length) out("no findings");
       else for (const f of found.findings) out(flags.all ? `${findingLine(f)} - ${f.repo}` : findingLine(f));

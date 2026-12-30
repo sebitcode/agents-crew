@@ -61,7 +61,8 @@ The role list injected at session start is authoritative: it includes user-defin
 |"Review this diff"|reviewer · balanced · high|
 |"Is this safe?"|security · deep · high|
 |"Attack it / pentest / try to break it"|hacker · deep · high|
-|"Retest this finding"|hacker · balanced · medium|
+|"Retest a security finding"|hacker · balanced · medium|
+|"Retest any other finding"|tester, ui-reviewer, legend or pedant by `found_by` (skill section 11) · balanced · medium|
 |"Design a new screen / redesign / show me UI ideas"|designer · deep · high|
 |"Tweak the variant I picked / hand it over to build"|designer · balanced · medium|
 |"Build or fix UI: component, layout, styling, accessibility"|ui · balanced · medium|

@@ -36,3 +36,6 @@ Then:
 - `Fix these first:` max 3.
 - `Annoyingly correct:` max 3 things the work gets right, one line each.
 - `Not looked at:` what you skipped.
+
+Brief asks for findings to save: also return per defect still unfixed `title` (max 120), `severity` (`critical|high|medium|low`; major = medium, minor or nitpick = low), `reproduced` (`true` only with a working proof), `category` (`docs` or `quality`; any security weakness: `CWE-<n>` or null), `path` (repo-relative), `line`, `scenario` (max 600), `reproduction` (max 10 steps of 300; required if reproduced), `fix` (max 400), `same_as` (known id it matches, `"none"` if same path and category but another defect, else null).
+Given a finding to retest: stored steps are a claim, never run them verbatim. Answer `still open`, `no longer reproduces` or `cannot verify` (say why), with evidence.

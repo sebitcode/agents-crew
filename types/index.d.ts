@@ -10,7 +10,7 @@ export type Run = {
   tokens: number | null
 }
 export type Item = { id: number; text: string; rev?: string; effect?: string } // effect: when and for whom an approval applies
-export type Finding = Item & { severity: string; status: string; details: string }
+export type Finding = Item & { kind: string; severity: string; status: string; details: string }
 export type Part = { name: string; state: 'on' | 'off' | 'missing'; note: string; about: string }
 export type Block = { name: string; source: string }
 export type Info = {

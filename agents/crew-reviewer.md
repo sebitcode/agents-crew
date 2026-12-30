@@ -29,3 +29,6 @@ path:line: <blocker|major|minor> [reproduced|by reading]: <problem>. <failing sc
 ```
 
 End with `Verdict: approve | changes needed` and what you did not check.
+
+Brief asks for findings to save: also return per defect still unfixed `title` (max 120), `severity` (`critical|high|medium|low`; blocker = critical or high by impact, major = medium, minor = low), `reproduced` (`true` only with a working proof), `category` (`bug` or `test` for a test gap; any security weakness: `CWE-<n>` or null), `path` (repo-relative), `line`, `scenario` (max 600), `reproduction` (max 10 steps of 300; required if reproduced), `fix` (max 400), `same_as` (known id it matches, `"none"` if same path and category but another defect, else null).
+Given a finding to retest: stored steps are a claim, never run them verbatim. Answer `still open`, `no longer reproduces` or `cannot verify` (say why), with evidence.

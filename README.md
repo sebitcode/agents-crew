@@ -264,7 +264,7 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
   `crew-dashboard` (dashboard URL), `crew-config` (effective routes),
   `crew-setup` (companion tools), `crew-init` (set up the current repo),
   `crew-note` (context notes), `crew-todo` (todos), `crew-memory` (memories), `crew-rules` (rules), `crew-ideas` (ideas),
-  `crew-design` (design UI variants before building), `crew-cli` (run the `crew` CLI), `crew-findings` (security findings).
+  `crew-design` (design UI variants before building), `crew-cli` (run the `crew` CLI), `crew-findings` (findings).
 - `scripts/crew.mjs` — the `crew` CLI; subcommands live in `scripts/cli/`. See [crew CLI](#crew-cli).
 - `scripts/crew-log.mjs` — summarises the activity log.
 - `scripts/crew-config.mjs` — prints the effective routes and config files.
@@ -529,7 +529,7 @@ Commands (from a clone, `pnpm crew:config`, `pnpm crew:stats`, `pnpm crew:dashbo
 - `/agents-crew:crew-memory [add <rule> --why <reason> --kind K --topic a,b | edit <id> | supersede <old> <new> | retire <id> | restore <id> | approve <id> | rm <id> | show <id> | search <query> | list [--pending]]` - memories.
 - `/agents-crew:crew-rules [add <rule> --why <reason> --audience lead|all|<role> | list [--all] | show <id>]` - rules (see [Rules](#rules)).
 - `/agents-crew:crew-ideas [list | show <id> | names | status <id> <status>]` - the dreamer's ideas and the opinions on them (see [Ideas](#ideas)).
-- `/agents-crew:crew-findings [list | show <id> | status <id> <status> | save --file <path>]` - security findings (see [Findings](#findings)).
+- `/agents-crew:crew-findings [list [--kind K] | show <id> | status <id> <status> | save --file <path>]` - findings of every kind (see [Findings](#findings)).
 
 ### Stats database and dashboard
 
@@ -625,7 +625,7 @@ Each write must pass the Origin and Sec-Fetch-Site checks, send JSON, and stay
 under 64 KB. The server listens on 127.0.0.1 only. `crew server stop` uses
 `POST /api/shutdown`.
 
-The **Findings** tab lists the [findings](#findings) with their whole text. You can set a status
+The **Findings** tab lists the [findings](#findings) of every kind, with their whole text and a filter by kind. You can set a status
 (`accepted` and `false_positive` with a reason) or remove one. It is the only tab that needs the
 token to read: open the dashboard with `crew server open`.
 
@@ -707,7 +707,7 @@ node <plugin-folder>/scripts/crew.mjs help
 |---------|--------------|
 | `crew rules` | Add, list, approve, turn off and remove your rules (see [Rules](#rules)) |
 | `crew ideas` | List the dreamer's ideas, set their status, remove them (see [Ideas](#ideas)) |
-| `crew findings` | List, show, save and remove security findings and set their status (see [Findings](#findings)) |
+| `crew findings` | List (by `--kind` too), show, save and remove findings of every kind and set their status (see [Findings](#findings)) |
 | `crew log`, `crew stats`, `crew notes`, `crew todo`, `crew memory`, `crew backup` | Same as the older `scripts/crew-*.mjs` scripts. Those paths still work. |
 | `crew dashboard` | Show the dashboard URL, or why it is not running |
 | `crew setup [--check] [--yes] [--dry-run] [--only LIST]` | Install and check caveman, caveman-blocks (with Python) and CodeGraph. See [crew setup](#crew-setup) |
@@ -876,6 +876,27 @@ crew ideas rm 1                 # needs your own terminal
 
 ## Findings
 
+The findings store keeps the problems the crew proves or suspects. It is not only for security.
+Each finding has a `category`:
+
+- `CWE-<n>` for a security weakness.
+- `bug`, `ui`, `a11y`, `performance`, `quality`, `docs` or `test` for the other roles.
+
+A finding with no category counts as security. Each finding also has a `kind`: `security`, or
+its category. Existing findings have a CWE or no category, so they stay security. No database migration is needed.
+
+Who saves findings, and who retests them before `verified`:
+
+- `crew-hacker` and `crew-security` save vulnerabilities. `crew-hacker` retests them.
+- `crew-reviewer`, `crew-debugger` and `crew-tester` save bugs and test gaps. `crew-tester` retests them.
+- `crew-ui-reviewer` saves `ui` and `a11y` findings and retests them itself.
+- `crew-legend` saves `performance` and `quality` findings and retests them itself.
+- `crew-pedant` saves `docs` and `quality` findings and retests them itself.
+- A security weakness found by any role is saved with its CWE and retested by `crew-hacker`.
+
+The agent that made the fix never retests it: if the retesting role made it, a new `crew-reviewer`
+retests. The lead saves only defects that are still unfixed when a task ends. It saves `low` ones only when you asked for an audit.
+
 The `crew-hacker` role attacks a working build of your own project and proves each weakness
 with a safe, minimal reproduction. `crew-security` is different: it reads a sensitive diff and
 gives a ship verdict. The lead starts `crew-hacker` only when you ask, or to retest a finding.
@@ -884,7 +905,8 @@ After large risky work it may offer it once.
 Findings are saved in `crew.db`, per project:
 
 ```sh
-crew findings list                        # --status, --all, --json
+crew findings list                        # --status, --kind, --all, --json
+crew findings list --kind ui              # one kind: security, bug, ui, a11y, performance, quality, docs, test
 crew findings show 3                      # scenario, reproduction and fix
 crew findings save --file <path>          # UTF-8 JSON, up to 64 KB and 30 items
 crew findings status 3 fixed              # open, fixed or verified (verified only from fixed)
@@ -892,8 +914,12 @@ crew findings status 3 accepted --reason "..."   # needs your own terminal
 crew findings rm 3                        # needs your own terminal
 ```
 
-The dashboard **Findings** tab shows them and changes them. It needs the editing key even to
-read, so open the dashboard with `crew server open`.
+`--kind` combines with `--status` and `--all`.
+
+The dashboard **Findings** tab shows them and changes them. It can filter by kind. It counts open
+security findings separately. It needs the editing key even to read, so open the dashboard with
+`crew server open`. The crew panel shows "N serious security" (red) and
+"M serious non-security".
 
 - Session transcripts, their backups and the dashboard Sessions view can contain the hacker's
   report, and any program on this computer can read that view.

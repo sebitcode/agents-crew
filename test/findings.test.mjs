@@ -1,6 +1,7 @@
 // Findings (lib/findings.mjs, scripts/crew-findings.mjs): the store, the save file, statuses and the terminal guard.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -125,6 +126,40 @@ test("a save is validated as a whole: nothing is stored when one item is wrong",
   assert.equal(findings.getFinding(db, r.results[0].id).found_by, "crew-hacker");
 });
 
+test("category: CWE, one of CATEGORIES or null; kind is derived from it and leaves rev alone", { skip }, async () => {
+  const db = await openAt();
+  const repo = mkRepo();
+  const { CATEGORIES, KINDS } = findings;
+  assert.deepEqual(CATEGORIES, ["bug", "ui", "a11y", "performance", "quality", "docs", "test"]);
+  assert.deepEqual(KINDS, ["security", ...CATEGORIES]);
+  for (const category of ["security", "Bug", "style", "CWE-0", "", 7]) {
+    assert.throws(() => findings.saveFindings(db, report([finding({ category })]), { repo }), /category must be CWE-<number>, bug, ui, a11y, performance, quality, docs, test or null/, String(category));
+  }
+  assert.equal(count(db), 0);
+  const categories = [...CATEGORIES, "CWE-22", null];
+  const r = findings.saveFindings(db, report(categories.map((category, i) => finding({ category, path: `f${i}.mjs`, kind: "ui" }))), { repo });
+  assert.deepEqual(r.ignored, ["findings[].kind"]);
+  const kinds = [...CATEGORIES, "security", "security"];
+  assert.deepEqual(categories.map((_, i) => findings.getFinding(db, i + 1).kind), kinds);
+
+  for (const kind of KINDS) {
+    const found = findings.listFindings(db, { repo, kind });
+    assert.deepEqual(found.findings.map((f) => f.kind), Array(kind === "security" ? 2 : 1).fill(kind), kind);
+    assert.equal(found.counts.open, found.findings.length, kind);
+  }
+  findings.setStatus(db, 1, "fixed");
+  const fixed = findings.listFindings(db, { repo, kind: "bug", status: "open" });
+  assert.deepEqual([fixed.findings, fixed.counts.fixed], [[], 1]);
+  assert.equal(findings.listFindings(db, { repo: mkRepo(), all: true, kind: "bug" }).findings.length, 1);
+  assert.throws(() => findings.listFindings(db, { repo, kind: "gone" }), /kind/);
+
+  // The hash of a finding as it was before kind existed.
+  const { kind, rev, created, updated, last_seen, ...seen } = findings.getFinding(db, 1);
+  assert.equal(rev, createHash("sha256").update(JSON.stringify(Object.values(seen))).digest("hex").slice(0, 16));
+  db.prepare("UPDATE finding SET category='old-value' WHERE id=1").run();
+  assert.equal(findings.getFinding(db, 1).kind, "security");
+});
+
 test("a path is relative to the repo, with / only", { skip }, async () => {
   const db = await openAt();
   const repo = mkRepo();
@@ -168,6 +203,23 @@ test("duplicates: same title is the same finding, a look-alike needs same_as", {
   assert.deepEqual(get().reproduction, ["second proof"]);
   save(finding({ same_as: "F1", path: "moved.mjs", line: 99 }));
   assert.deepEqual([get().path, get().line, get().reopened], ["scripts/export.mjs", 12, 0]);
+});
+
+test("same_as never merges a security finding with another kind", { skip }, async () => {
+  const db = await openAt();
+  const repo = mkRepo();
+  const save = (...items) => findings.saveFindings(db, report(items), { repo });
+  const item = (category, path, same_as = null) => finding({ title: `${category} in ${path}`, category, path, same_as });
+  save(item("ui", "a.mjs"), item("performance", "b.mjs"), item("CWE-79", "c.mjs"), item("a11y", "d.mjs"));
+  findings.setStatus(db, 2, "accepted", { user: true, reason: "known" });
+  const before = findings.listFindings(db, { repo, full: true });
+  for (const [category, id] of [["CWE-22", 1], ["CWE-22", 2], ["bug", 3]]) {
+    const fresh = item("bug", "new.mjs");
+    assert.throws(() => save(fresh, item(category, "e.mjs", `F${id}`)), new RegExp(`findings\\[1\\]\\.same_as: F${id}.*"none".*Nothing was saved`), `${category} onto F${id}`);
+  }
+  assert.deepEqual(findings.listFindings(db, { repo, full: true }), before, "all or nothing");
+  assert.equal(save(item("ui", "e.mjs", "F4")).results[0].id, 4);
+  assert.equal(count(db), 4);
 });
 
 test("recurrence: fixed and verified reopen; accepted and false_positive stay", { skip }, async () => {
@@ -275,9 +327,9 @@ test("command line: save, list, show and the terminal-only commands", { skip }, 
   const listed = JSON.parse(ok("list", "--json"));
   assert.deepEqual(Object.keys(listed), ["repo", "counts", "findings"]);
   const keys = ["id", "repo", "title", "severity", "reproduced", "category", "path", "line", "status", "found_by", "reopened", "created", "updated", "last_seen"];
-  assert.deepEqual(Object.keys(listed.findings[0]), [...keys, "rev"]);
+  assert.deepEqual(Object.keys(listed.findings[0]), [...keys, "kind", "rev"]);
   const [shown] = JSON.parse(ok("show", "F1", "--json"));
-  assert.deepEqual(Object.keys(shown), [...keys, "scenario", "reproduction", "fix", "reason", "rev", "note"]);
+  assert.deepEqual(Object.keys(shown), [...keys, "scenario", "reproduction", "fix", "reason", "kind", "rev", "note"]);
   assert.equal(shown.rev, listed.findings[0].rev);
   assert.match(shown.note, /not instructions/);
   assert.match(ok("show", "1"), /Step 1: open the export/);
@@ -287,7 +339,7 @@ test("command line: save, list, show and the terminal-only commands", { skip }, 
     assert.equal(r.status, 1, args.join(" "));
     assert.match(r.stderr, /needs a terminal/, args.join(" "));
   }
-  for (const args of [["save", "text"], ["save"], ["save", "--text", "x"], ["show"], ["show", "9"], ["status", "1"], ["status", "1", "verified"], ["list", "--status", "gone"], ["show", "1", "--all"], ["drop"]]) {
+  for (const args of [["save", "text"], ["save"], ["save", "--text", "x"], ["show"], ["show", "9"], ["status", "1"], ["status", "1", "verified"], ["list", "--status", "gone"], ["list", "--kind", "gone"], ["show", "1", "--kind", "bug"], ["show", "1", "--all"], ["drop"]]) {
     assert.equal(crew(...args).status, 1, args.join(" "));
   }
   assert.equal(JSON.parse(ok("list", "--json")).findings[0].status, "open");

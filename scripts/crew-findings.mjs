@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Findings: weaknesses the crew proved or suspects in this project (lib/findings.mjs).
-//   node scripts/crew-findings.mjs [list] [--status S] [--all] [--json]
+// Findings: defects the crew proved or suspects in this project (lib/findings.mjs).
+//   node scripts/crew-findings.mjs [list] [--status S] [--kind K] [--all] [--json]
 //   node scripts/crew-findings.mjs show <id...> [--json]
 //   node scripts/crew-findings.mjs save --file F
 //   node scripts/crew-findings.mjs status <id> open|fixed|verified|accepted|false_positive [--reason "..."]

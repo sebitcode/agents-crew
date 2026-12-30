@@ -867,7 +867,7 @@ describe("dashboard findings API (in process)", { skip }, async () => {
     assert.deepEqual((await list("?repo=" + encodeURIComponent(canonRepo(repoB)))).repos, all.repos, "the picker keeps every repo");
     assert.deepEqual(all.counts, { open: 3, fixed: 0, verified: 0, accepted: 0, false_positive: 0 });
     assert.deepEqual(all.findings.map((f) => f.id), [2, 3, 1]);
-    assert.deepEqual(Object.keys(all.findings[0]), ["id", "repo", "title", "severity", "reproduced", "category", "path", "line", "status", "found_by", "reopened", "created", "updated", "last_seen", "scenario", "reproduction", "fix", "reason", "rev"]);
+    assert.deepEqual(Object.keys(all.findings[0]), ["id", "repo", "title", "severity", "reproduced", "category", "path", "line", "status", "found_by", "reopened", "created", "updated", "last_seen", "scenario", "reproduction", "fix", "reason", "kind", "rev"]);
     assert.deepEqual([all.findings[0].category, all.findings[0].line, all.findings[0].reason, all.findings[0].reproduction], [null, null, null, ["SECRETSTEP"]]);
     const b = await list("?repo=" + encodeURIComponent(canonRepo(repoB)));
     assert.deepEqual([b.findings.map((f) => f.id), b.counts.open], [[3], 1]);

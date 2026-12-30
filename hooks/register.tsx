@@ -11,13 +11,12 @@ const ABOUT = {
   blocks: 'Scripts the agents wrote once and can run again instead of rewriting them. Kept in .blocks/, which goes in git.',
   dashboard: 'Local web page with chats, agents, costs, context and approvals. Only reachable from this computer.',
   backups: 'Compressed copies of your chats, to read or recover them later. Turn off: AGENTS_CREW_BACKUP=off.',
-  db: 'Local database with rules, notes, todos, memories and ideas. Shared by all your repos.',
-  log: 'Record of every agent: role, model, time and tokens. Feeds CREW NOW. Turn off: AGENTS_CREW_LOG=off.',
+  db: 'Local database with rules, notes, todos, memories, ideas and findings, shared by all your repos. Also the record of every agent (role, model, time, tokens) that feeds CREW NOW, which stays empty with the record off. Turn off the record: AGENTS_CREW_LOG=off.',
   guard: 'Stops crew agents from leaving processes running in the background. Turn off: AGENTS_CREW_BG_GUARD=off.',
 }
 const BLOCK_CHARS = 4000 // of a block's source
 const LOG_TAIL = 512 * 1024
-const info = atom({ plugin: 'agents-crew', key: 'info' } as const, null, { shape: 'info-8' })
+const info = atom({ plugin: 'agents-crew', key: 'info' } as const, null, { shape: 'info-9' })
 const runs = atom({ plugin: 'agents-crew', key: 'runs' } as const, [], { shape: 'runs-1' })
 const now = atom({ plugin: 'agents-crew', key: 'now' } as const, 0)
 // What the person expanded: sections (NOTES), rows (T27, Memory 6) and long lists (all-NOTES).
@@ -112,10 +111,23 @@ async function loadBlocks($: EngineInterface, cwd: string): Promise<Block[] | nu
   }))
 }
 
+const SEVERITIES = ['critical', 'high', 'medium', 'low']
+// A crew older than the kinds sends none: all it stored is security.
+const kindOf = (r: Row): string => str(r.kind) || 'security'
+const notOpen = (r: Row): number => (r.status === 'open' ? 0 : 1)
+const notSecurity = (r: Row): number => (kindOf(r) === 'security' ? 0 : 1)
+
 // What still needs work: open first, then fixed ones that nobody verified.
-async function loadFindings(crewJson: (...args: string[]) => Promise<unknown>): Promise<Finding[]> {
+export async function loadFindings(crewJson: (...args: string[]) => Promise<unknown>): Promise<Finding[]> {
   const { findings } = (await crewJson('findings', 'list')) as { findings: Row[] }
-  const ids = findings.filter(f => f.status === 'open' || f.status === 'fixed').slice(0, 100).map(f => String(f.id))
+  // The cut takes open before fixed, then security before others, so that neither pushes out what matters more.
+  // The list then reads open first, by severity, security before others.
+  const ids = findings
+    .filter(f => f.status === 'open' || f.status === 'fixed')
+    .sort((a, b) => notOpen(a) - notOpen(b) || notSecurity(a) - notSecurity(b))
+    .slice(0, 100)
+    .sort((a, b) => notOpen(a) - notOpen(b) || SEVERITIES.indexOf(str(a.severity)) - SEVERITIES.indexOf(str(b.severity)) || notSecurity(a) - notSecurity(b))
+    .map(f => String(f.id))
   if (ids.length === 0) return []
   const full = (await crewJson('findings', 'show', ...ids)) as Row[]
   return full.map(f => {
@@ -126,7 +138,7 @@ async function loadFindings(crewJson: (...args: string[]) => Promise<unknown>): 
       ...(steps.length > 0 ? ['Steps:', ...steps] : []),
       ...(str(f.fix) ? [`Fix: ${str(f.fix)}`] : []),
     ].join('\n')
-    return { id: Number(f.id), text: str(f.title), rev: str(f.rev), severity: str(f.severity), status: str(f.status), details }
+    return { id: Number(f.id), text: str(f.title), rev: str(f.rev), kind: kindOf(f), severity: str(f.severity), status: str(f.status), details }
   })
 }
 
@@ -218,10 +230,10 @@ async function loadInfo($: EngineInterface): Promise<void> {
     { name: 'Blocks', state: found ? 'on' : 'missing', note: found ? `${blocks.length} in this repo` : 'not set up in this repo', about: ABOUT.blocks },
     dashboard,
     backups,
-    { name: 'Crew DB', state: db === null ? 'missing' : 'on', note: db === null ? 'not found' : megabytes(db), about: ABOUT.db },
-    { name: 'Agent history', state: isLogOff ? 'off' : 'on', note: isLogOff ? 'CREW NOW stays empty' : '', about: ABOUT.log },
-    { name: 'Bg guard', state: isGuardOff ? 'off' : 'on', note: '', about: ABOUT.guard },
+    { name: 'Crew DB', state: db === null ? 'missing' : isLogOff ? 'off' : 'on', note: `${db === null ? 'not found' : megabytes(db)}${isLogOff ? ' · agent history off' : ''}`, about: ABOUT.db },
   ]
+  // On is the normal state and needs no row.
+  if (isGuardOff) system.push({ name: 'Bg guard', state: 'off', note: '', about: ABOUT.guard })
   const next: Info = { version, mode, memories, rules, todos, activeRules, activeMemories, notes, ideas, findings, system, blocks, needsBlocks, error }
   await update($, info, () => next)
 }
@@ -473,16 +485,18 @@ export const register: Register = on => {
         )}
       </Box>
     )
-    const serious = (i.findings ?? []).filter(f => f.status === 'open' && (f.severity === 'critical' || f.severity === 'high')).length
+    const grave = (i.findings ?? []).filter(f => f.status === 'open' && (f.severity === 'critical' || f.severity === 'high'))
+    const serious = grave.filter(f => f.kind === 'security').length
     const finding = (f: Finding) => {
       const key = `F${f.id}`
       const isWide = isOpen.includes(key)
       const label = f.status === 'open' ? f.severity : 'fixed'
+      const kind = f.kind === 'security' ? '' : ` ${f.kind}`
       const closing = (['accepted', 'false_positive'] as const).find(s => isOpen.includes(`${s}-${key}`))
       return (
         <Box flexDirection="column">
           <Button key={key} plain onPress={() => toggle($, key)}>
-            <Text>{isWide ? '-' : '+'} {key} <Text color={f.status === 'open' ? SEVERITY_COLOR[f.severity] ?? 'inactive' : 'success'}>{label}</Text> {isWide ? f.text : cut(f.text, width - key.length - label.length - 4)}</Text>
+            <Text>{isWide ? '-' : '+'} {key} <Text color={f.status === 'open' ? SEVERITY_COLOR[f.severity] ?? 'inactive' : 'success'}>{label}</Text><Text dimColor>{kind}</Text> {isWide ? f.text : cut(f.text, width - key.length - label.length - kind.length - 4)}</Text>
           </Button>
           {isWide && (
             <Box flexDirection="column" paddingLeft={2}>
@@ -558,11 +572,12 @@ export const register: Register = on => {
           <Box flexDirection="column">
             <Button key="FINDINGS" plain onPress={() => toggle($, 'FINDINGS')}>
               <Text bold color="claude">{isOpen.includes('FINDINGS') ? '-' : '+'} FINDINGS {i.findings.length}</Text>
-              {serious > 0 && <Text color="error"> · {serious} serious</Text>}
+              {serious > 0 && <Text color="error"> · {serious} serious security</Text>}
+              {grave.length > serious && <Text color="warning"> · {grave.length - serious} serious non-security</Text>}
             </Button>
             {isOpen.includes('FINDINGS') && (
               <Box flexDirection="column" paddingLeft={2}>
-                {i.findings.length === 0 && <Text dimColor>None open. Ask for crew-hacker to test this project.</Text>}
+                {i.findings.length === 0 && <Text dimColor>None open. Ask for a review, an audit or a security test.</Text>}
                 {i.findings.slice(0, isOpen.includes('all-FINDINGS') ? undefined : LIMIT).map(f => finding(f))}
                 {more('all-FINDINGS', i.findings.length, LIMIT)}
               </Box>

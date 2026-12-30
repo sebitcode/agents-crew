@@ -1071,3 +1071,39 @@ test("budget follows the repo filter; CSV ignores offset; backups say when they 
   config(dir, "config.json", { backup: { enabled: false } });
   assert.equal((await get("/api/backups")).disabled, true);
 });
+
+test("dashboard Findings tab: kind filter, and the open count by security and other", async () => {
+  const { doc } = fakeDom();
+  const finding = (id, kind) => ({ id, kind, repo: "c:/x", title: `Finding ${id}`, severity: "high", status: "open", reproduced: false, category: kind, path: null, line: null, reproduction: [], rev: "r" });
+  // The last one has no kind, as from an older crew: it counts as security.
+  const answer = { repos: ["c:/x"], findings: [finding(1, "bug"), finding(2, "security"), finding(3, undefined)] };
+  const fetch = async (path) => {
+    const body = path.startsWith("/api/findings") ? structuredClone(answer) : [];
+    return { ok: true, status: 200, headers: { get: () => null }, json: async () => body, text: async () => JSON.stringify(body) };
+  };
+  runInNewContext(readFileSync(new URL(repoUrl("scripts/dashboard/app.js")), "utf8"), {
+    document: doc, window: { matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener() {}, scrollTo() {} },
+    fetch, console, URL, URLSearchParams, Intl, structuredClone, AbortController,
+    location: { hash: "", pathname: "/", search: "" }, history: { replaceState() {} },
+    sessionStorage: { getItem: () => "token", setItem() {} }, localStorage: { getItem: () => null, setItem() {} },
+    navigator: {}, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
+  });
+  const $ = (id) => doc.getElementById(id);
+  const shown = () => $("find-list").all().filter((n) => n.className === "find-title").map((n) => n.textContent);
+  const pick = (value) => { $("find-kind").value = value; $("find-kind").fire("change"); };
+  $("find-status").value = "todo";
+  $("tab-findings").fire("click");
+  await new Promise((r) => setTimeout(r, 20));
+  // Security goes first at the same status and severity.
+  assert.deepEqual(shown(), ["Finding 2", "Finding 3", "Finding 1"]);
+  assert.equal($("find-open").textContent, "Open: 2 security, 1 other.");
+  pick("bug");
+  assert.deepEqual(shown(), ["Finding 1"]);
+  pick("security");
+  assert.deepEqual(shown(), ["Finding 2", "Finding 3"]);
+  pick("docs");
+  assert.deepEqual(shown(), []);
+  assert.equal($("find-nomatch").hidden, false);
+  $("find-clear").fire("click");
+  assert.equal(shown().length, 3);
+});
