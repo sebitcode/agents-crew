@@ -354,13 +354,13 @@ async function refusesImposter(pid) {
   );
 }
 
-test("crew server open: a leftover file with a dead pid does not make a server ours", { timeout: 60000 }, async () => {
+test("crew server open: a leftover file with a dead pid does not make a server ours", { skip: noSqlite, timeout: 60000 }, async () => {
   const gone = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
   await new Promise((resolve) => gone.once("exit", resolve));
   await refusesImposter(gone.pid);
 });
 
-test("crew server open: the pid of another user's process does not make a server ours", { timeout: 60000 }, async () => {
+test("crew server open: the pid of another user's process does not make a server ours", { skip: noSqlite, timeout: 60000 }, async () => {
   const theirs = 999999;
   const kill = process.kill;
   process.kill = (pid, signal) => {

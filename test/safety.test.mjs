@@ -320,7 +320,8 @@ describe("other links to a network host", () => {
     quick(() => assert.equal(cg.ensureId(box.repo), null));
   });
 
-  test("a .git file that names another machine", () => {
+  // Elsewhere //host/share is a local path.
+  test("a .git file that names another machine", { skip: !win }, () => {
     const box = sandbox();
     renameSync(join(box.repo, ".git"), join(box.root, "moved-git"));
     writeFileSync(join(box.repo, ".git"), "gitdir: //192.0.2.1/share/x\n");
