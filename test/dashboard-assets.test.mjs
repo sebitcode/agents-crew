@@ -38,8 +38,8 @@ after(() => {
   rmTemp(base);
 });
 
-const until = async (what, check) => {
-  for (let i = 0; i < 300; i++) {
+const until = async (what, check, tries = 300) => {
+  for (let i = 0; i < tries; i++) {
     if (check()) return;
     await sleep(10);
   }
@@ -385,7 +385,8 @@ describe("dashboard assets API", { skip }, async () => {
     open.pop().req.destroy();
     await until("one closed", () => openHandles === 15);
     assert.equal((await file(at, { Range: "bytes=0-1" })).status, 206);
-    await until("the idle ones are closed", () => openHandles === 0);
+    // Node gives a socket that still sent something a second period, so up to twice idleMs.
+    await until("the idle ones are closed", () => openHandles === 0, 1000);
     assert.equal((await file(at, { Range: "bytes=0-1" })).status, 206);
     for (const o of open) o.req.destroy();
   });
