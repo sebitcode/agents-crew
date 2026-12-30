@@ -214,6 +214,8 @@ Use only events that exist on every selected platform:
 - Start every command with `node` and quote the path:
   `node "${CLAUDE_PLUGIN_ROOT}/scripts/hooks/<name>.mjs"`.
 - Set `timeout` (seconds). Keep hooks fast; SessionStart runs on every session.
+- Claude Code limits each hook output to 10,000 characters, and the hooks of one event run at the same
+  time, in no set order. SessionStart has two: each text must make sense alone, and only one of them writes.
 - A hook must never crash the session: catch errors, exit 0 when unsure.
 - Codex runs plugin hooks only after the user trusts the plugin, and plugins
   with hooks cannot go in the public Codex directory. Hooks must never be

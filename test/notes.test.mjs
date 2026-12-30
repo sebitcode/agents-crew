@@ -291,7 +291,9 @@ test("notes: session-start injects notes and the instruction line", { skip }, as
 
   const r = runHook("session-start.mjs", { session_id: "n1", cwd: join(repo, "src") }, crewEnv(logDir));
   assert.equal(r.status, 0, r.stderr);
-  const ctx = r.json?.hookSpecificOutput?.additionalContext ?? "";
+  const d = runHook("session-data.mjs", { session_id: "n1", cwd: join(repo, "src") }, crewEnv(logDir));
+  assert.equal(d.status, 0, d.stderr);
+  const ctx = [r, d].map((x) => x.json?.hookSpecificOutput?.additionalContext ?? "").join("\n");
   assert.match(ctx, /Context notes \(2 of 2\):/);
   assert.match(ctx, /^- N1 \[decision\/general ★4\] tests need Node 22$/m);
   assert.match(ctx, /^- N2 \[command\/general ★4 global\] answer in Spanish$/m);
@@ -577,17 +579,17 @@ test("notes: effective importance boosts recent use and decays idle notes", { sk
   assert.equal(notes.listNotes(db, { repo }).find((r) => r.id === idle).importance, 5);
 });
 
-test("notes: contextNotes ranks by effective importance, caps at 4 by default", { skip }, async () => {
+test("notes: contextNotes ranks by effective importance, caps at 12 by default", { skip }, async () => {
   const { db } = await mkDb();
   const repo = mkRepo();
   const ids = [];
-  for (let i = 0; i < 10; i++) ids.push(notes.addNote(db, { repo, kind: "fact", text: `plain fact ${i}`, importance: 3 }));
+  for (let i = 0; i < 14; i++) ids.push(notes.addNote(db, { repo, kind: "fact", text: `plain fact ${i}`, importance: 3 }));
   const crit = notes.addNote(db, { repo, kind: "fact", text: "critical fact", importance: 5 });
   const minor = notes.addNote(db, { repo, kind: "decision", text: "minor decision", importance: 1 });
   const c = notes.contextNotes(db, repo, 2400, { touch: false });
-  assert.equal(notes.DEFAULT_CONTEXT_NOTES, 4);
-  assert.equal(c.shown, 4);
-  assert.equal(c.count, 12);
+  assert.equal(notes.DEFAULT_CONTEXT_NOTES, 12);
+  assert.equal(c.shown, 12);
+  assert.equal(c.count, 16);
   assert.equal(c.ids[0], crit); // importance beats kind priority
   assert.ok(!c.ids.includes(minor));
   assert.ok(c.lines[0].includes("★5"));
@@ -603,7 +605,7 @@ test("notes: contextNotes ranks by effective importance, caps at 4 by default", 
   for (let i = 0; i < 12; i++) notes.addNote(db3, { repo, text: `${i} ` + "w".repeat(290) });
   assert.ok(notes.contextNotes(db3, repo, 1200, { touch: false, maxNotes: 20 }).shown <= 3);
   const wide = notes.contextNotes(db3, repo, undefined, { touch: false, maxNotes: 20 });
-  assert.ok(wide.shown >= 4 && wide.shown <= 7, String(wide.shown));
+  assert.ok(wide.shown >= 8 && wide.shown <= 12, String(wide.shown));
   assert.ok(wide.lines.join("\n").length <= notes.DEFAULT_CONTEXT_CHARS);
 });
 
@@ -778,7 +780,7 @@ test("notes: user-prompt does not repeat notes already shown at session start", 
   const logDir = tmp("notes-up-ss-");
   const repo = mkRepo();
   assert.equal(cli(logDir, ["add", "--cwd", repo, "--keywords", "deploy,staging", "Deploys go through staging first"]).status, 0);
-  const ss = runHook("session-start.mjs", { session_id: "ss-1", cwd: repo }, crewEnv(logDir));
+  const ss = runHook("session-data.mjs", { session_id: "ss-1", cwd: repo }, crewEnv(logDir));
   assert.match(ss.json.hookSpecificOutput.additionalContext, /N1 \[fact\/general/);
   const r = runHook("user-prompt.mjs", { prompt: "how do I run the deploy to staging now", session_id: "ss-1", cwd: repo }, crewEnv(logDir));
   assert.doesNotMatch(upCtx(r), /Relevant notes/);
@@ -946,6 +948,8 @@ test("notes: session start after compaction adds the line and resets the pressur
   assert.equal(up().stdout, ""); // startup does not reset
   const c = start("compact");
   assert.equal(c.status, 0, c.stderr);
+  // The data hook of the same start resets the mark.
+  assert.equal(runHook("session-data.mjs", { source: "compact", session_id: "pr-ss", cwd: tmp("notes-pr-chat-") }, crewEnv(logDir)).status, 0);
   assert.match(upCtx(c), /Context was just compacted\. Before continuing, save from the summary above: unfinished work into todos, user corrections and preferences into memories \(max 2 new, in doubt none\), durable facts and decisions into notes \(silent, max 5 changes in all\)\./);
   assert.match(upCtx(up()), PRESSURE); // mark reset: fires again
   assert.doesNotMatch(upCtx(start("compact", { AGENTS_CREW_NOTES: "off" })), /Context was just compacted/);

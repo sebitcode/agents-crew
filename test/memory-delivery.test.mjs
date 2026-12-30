@@ -76,6 +76,9 @@ function hook(dir, name, input) {
   assert.equal(r.status, 0, r.stderr);
   return r;
 }
+// The two SessionStart outputs: the protocol and rules, then the stored data.
+const startParts = (dir, input) => ["session-start.mjs", "session-data.mjs"].map((name) => ctxOf(hook(dir, name, input)));
+const startCtx = (dir, input) => startParts(dir, input).join("\n");
 
 const ALWAYS = [{ type: "always" }];
 const topic = (value) => ({ type: "topic", value });
@@ -90,7 +93,7 @@ const uniq = () => {
 const add = (db, repo, o = {}) => mem.addMemory(db, { repo, kind: "gotcha", rule: uniq(), why: "it broke once", triggers: ALWAYS, force: true, ...o }).id;
 const ids = (r) => r.shown.map((m) => m.id);
 const match = (db, repo, prompt) => mem.matchMemories(db, { repo, event: "prompt", prompt });
-const full = /max 12\. Merge some \(edit\), retire one, or use a topic\/path trigger instead/;
+const full = /max 20\. Merge some \(edit\), retire one, or use a topic\/path trigger instead/;
 
 // ---- subagents ----
 
@@ -121,19 +124,19 @@ test("subagent gets role memories first, then every always one, without duplicat
 
 // ---- the always cap ----
 
-test("always cap 12: add, approve, restore and edit are refused; global checks the fullest repo", { skip }, async () => {
+test("always cap 20: add, approve, restore and edit are refused; global checks the fullest repo", { skip }, async () => {
   const { db } = await mkDb();
   const repo = mkRepo();
   const other = mkRepo();
-  assert.equal(mem.ALWAYS_CAP, 12);
+  assert.equal(mem.ALWAYS_CAP, 20);
   const retired = add(db, repo);
   mem.retireMemory(db, retired);
   const waiting = add(db, repo, { source: "lead" });
   const plain = add(db, repo, { triggers: [topic("deploy")] });
-  for (let i = 0; i < 9; i++) add(db, repo);
+  for (let i = 0; i < 17; i++) add(db, repo);
   for (let i = 0; i < 2; i++) add(db, repo, { scope: "global" });
   add(db, other);
-  // repo is at 9 + 2 = 11: one more fits.
+  // repo is at 17 + 2 = 19: one more fits.
   add(db, repo);
   assert.throws(() => add(db, repo), full);
   assert.throws(() => add(db, repo, { scope: "global" }), full, "global + the repo with the most");
@@ -152,22 +155,22 @@ test("always cap 12: add, approve, restore and edit are refused; global checks t
   assert.equal(mem.approveMemory(db, waiting).pending, 0);
 });
 
-test("over the cap (migrated DB): session shows the first 12 and names the hidden ones", { skip }, async () => {
+test("over the cap (migrated DB): session shows the first 20 and names the hidden ones", { skip }, async () => {
   const { db, dir } = await mkDb();
   const repo = mkRepo();
   const all = [];
-  for (let i = 0; i < 12; i++) all.push(add(db, repo));
+  for (let i = 0; i < 20; i++) all.push(add(db, repo));
   const extra = add(db, repo, { source: "lead", importance: 1 });
   const extra2 = add(db, repo, { source: "lead", importance: 2 });
   db.exec("UPDATE memory SET pending=0"); // as rows that existed before the cap
-  for (let i = 0; i < 5; i++) todos.addTodo(db, { repo, text: `todo ${i} ${"t".repeat(100)}` });
+  for (let i = 0; i < 10; i++) todos.addTodo(db, { repo, text: `todo ${i} ${"t".repeat(100)}` });
   notes.addNote(db, { repo, text: "a short note" });
   db.close();
-  const ctx = ctxOf(hook(dir, "session-start.mjs", { session_id: "o", cwd: repo }));
+  const ctx = startCtx(dir, { session_id: "o", cwd: repo });
   for (const id of all) assert.match(ctx, new RegExp(`^- M${id} `, "m"));
-  assert.match(ctx, /^Memories \(12 of 14\):$/m);
+  assert.match(ctx, /^Memories \(20 of 22\):$/m);
   assert.match(ctx, new RegExp(`^\\+2 more: M${extra2}, M${extra}\\. Show: node ".+crew-memory\\.mjs" show M${extra2} M${extra}$`, "m"));
-  assert.equal(ctx.match(/^- T\d/gm).length, 5);
+  assert.equal(ctx.match(/^- T\d/gm).length, 10);
   assert.match(ctx, /a short note/);
 });
 
@@ -454,7 +457,7 @@ test("api: /api/project lists pending apart; approve 200, 404, 409 behind the wr
     assert.equal((await approve(999)).status, 404);
     mem.retireMemory(db, second);
     assert.equal((await approve(second)).status, 409);
-    for (let i = 0; i < 10; i++) add(db, repo);
+    for (let i = 0; i < 18; i++) add(db, repo);
     const third = add(db, repo, { source: "lead" });
     const over = await approve(third);
     assert.equal(over.status, 409);
@@ -495,51 +498,51 @@ test("session start tells the lead how to save and the user what waits", { skip 
 // ---- the always text budget ----
 
 const sized = (n, chars) => `${word(n)} `.padEnd(chars, "w");
-const tooLong = /max 2400\. Shorten it, merge some \(edit\), or use a topic\/path trigger instead/;
+const tooLong = /max 3600\. Shorten it, merge some \(edit\), or use a topic\/path trigger instead/;
 
-test("always text 2400 chars: add, approve, restore and edit are refused; shortening is not", { skip }, async () => {
+test("always text 3600 chars: add, approve, restore and edit are refused; shortening is not", { skip }, async () => {
   const { db } = await mkDb();
   const repo = mkRepo();
   const other = mkRepo();
-  assert.equal(mem.ALWAYS_CHARS, 2400);
+  assert.equal(mem.ALWAYS_CHARS, 3600);
   const retired = add(db, repo, { rule: sized(1, 300) });
   mem.retireMemory(db, retired);
   const waiting = add(db, repo, { rule: sized(2, 300), source: "lead" });
   const plain = add(db, repo, { rule: sized(3, 300), triggers: [topic("deploy")] });
   const own = [];
-  for (let i = 0; i < 7; i++) own.push(add(db, repo, { rule: sized(10 + i, 300) }));
+  for (let i = 0; i < 11; i++) own.push(add(db, repo, { rule: sized(30 + i, 300) }));
   const glob = add(db, repo, { scope: "global", rule: sized(4, 200) });
   add(db, other, { rule: sized(5, 100) });
   add(db, repo, { rule: sized(9, 50) });
-  // 7 * 300 + 50 + 200 = 2350 visible in repo
-  assert.throws(() => add(db, repo, { rule: sized(6, 51) }), /hold 2350 characters and this one adds 51; max 2400/);
+  // 11 * 300 + 50 + 200 = 3550 visible in repo
+  assert.throws(() => add(db, repo, { rule: sized(6, 51) }), /hold 3550 characters and this one adds 51; max 3600/);
   assert.throws(() => add(db, repo, { scope: "global", rule: sized(7, 51) }), tooLong, "global + the fullest repo");
   assert.ok(add(db, other, { rule: sized(8, 300) }), "the other repo has room");
   assert.throws(() => mem.approveMemory(db, waiting), tooLong);
   assert.throws(() => mem.restoreMemory(db, retired), tooLong);
   assert.throws(() => mem.updateMemory(db, plain, { triggers: ALWAYS }), tooLong);
   assert.throws(() => mem.updateMemory(db, glob, { rule: sized(4, 251) }), tooLong);
-  assert.equal(mem.updateMemory(db, glob, { rule: sized(4, 250) }).ok, true, "exactly 2400");
+  assert.equal(mem.updateMemory(db, glob, { rule: sized(4, 250) }).ok, true, "exactly 3600");
   assert.equal(mem.updateMemory(db, own[0], { importance: 5 }).ok, true);
   db.prepare("UPDATE memory SET pending=0 WHERE id=?").run(waiting); // over, as after a migration
   const short = add(db, repo, { rule: sized(20, 40), triggers: [topic("deploy")] });
   assert.throws(() => mem.updateMemory(db, short, { triggers: ALWAYS }), RangeError);
-  assert.equal(mem.updateMemory(db, own[0], { rule: sized(10, 250) }).ok, true, "shorter, still over");
+  assert.equal(mem.updateMemory(db, own[0], { rule: sized(30, 250) }).ok, true, "shorter, still over");
 });
 
-test("session start: 2400 chars of rules all load, todos are cut and notes still show", { skip }, async () => {
+test("session start: 3600 chars of rules all load, todos are cut and notes still show", { skip }, async () => {
   const { db, dir } = await mkDb();
   const repo = mkRepo();
   const rules = [];
-  for (let i = 0; i < 8; i++) rules.push(add(db, repo, { rule: sized(i, 300) }));
-  for (let i = 0; i < 6; i++) todos.addTodo(db, { repo, text: `todo ${i} ${"t".repeat(250)}` });
+  for (let i = 0; i < 12; i++) rules.push(add(db, repo, { rule: sized(i, 300) }));
+  for (let i = 0; i < 11; i++) todos.addTodo(db, { repo, text: `todo ${i} ${"t".repeat(250)}` });
   for (let i = 0; i < 4; i++) notes.addNote(db, { repo, text: `note ${i} ${"n".repeat(280)}` });
   db.close();
-  const ctx = ctxOf(hook(dir, "session-start.mjs", { session_id: "b", cwd: repo }));
+  const ctx = ctxOf(hook(dir, "session-data.mjs", { session_id: "b", cwd: repo }));
   for (const id of rules) assert.match(ctx, new RegExp(`^- M${id} `, "m"));
-  assert.match(ctx, /^TODO \(5 of 6 pending; full text: crew todo list\):$/m);
+  assert.match(ctx, /^TODO \(10 of 11 pending; full text: crew todo list\):$/m);
   const lines = ctx.match(/^- T\d.*$/gm);
-  assert.equal(lines.length, 5);
+  assert.equal(lines.length, 10);
   for (const line of lines) {
     assert.match(line, /t\.\.\.$/);
     assert.ok(line.slice(line.indexOf("todo ")).length <= 120);
@@ -547,36 +550,37 @@ test("session start: 2400 chars of rules all load, todos are cut and notes still
   assert.ok(ctx.length < 9500, String(ctx.length));
 });
 
-test("over 2400 chars (migrated DB): rules show in order while they fit, the rest by id", { skip }, async () => {
+test("over 3600 chars (migrated DB): rules show in order while they fit, the rest by id", { skip }, async () => {
   const { db, dir } = await mkDb();
   const repo = mkRepo();
   const all = [];
-  for (let i = 0; i < 10; i++) all.push(add(db, repo, { rule: sized(i, 300), source: "lead", importance: i < 8 ? 3 : 1 }));
+  for (let i = 0; i < 14; i++) all.push(add(db, repo, { rule: sized(i, 300), source: "lead", importance: i < 12 ? 3 : 1 }));
   db.exec("UPDATE memory SET pending=0");
   const r = mem.matchMemories(db, { repo, event: "session" });
-  assert.equal(r.shown.length, 8);
-  assert.deepEqual(r.cutIds, [all[9], all[8]]);
-  assert.equal(mem.matchMemories(db, { repo, event: "subagent", role: "crew-ui" }).shown.length, 8);
+  assert.equal(r.shown.length, 12);
+  assert.deepEqual(r.cutIds, [all[13], all[12]]);
+  assert.equal(mem.matchMemories(db, { repo, event: "subagent", role: "crew-ui" }).shown.length, 12);
   db.close();
-  const ctx = ctxOf(hook(dir, "session-start.mjs", { session_id: "c", cwd: repo }));
-  assert.match(ctx, new RegExp(`^\\+2 more: M${all[9]}, M${all[8]}\\. Show: `, "m"));
+  const ctx = ctxOf(hook(dir, "session-data.mjs", { session_id: "c", cwd: repo }));
+  assert.match(ctx, new RegExp(`^\\+2 more: M${all[13]}, M${all[12]}\\. Show: `, "m"));
 });
 
 // ---- the context size limit ----
 
-test("default roster and full stores: under 9500 chars and a note still shows", { skip }, async () => {
+test("default roster and full stores: each part under 9500 chars and a note still shows", { skip }, async () => {
   const { db, dir } = await mkDb();
   const repo = mkRepo();
   for (let i = 0; i < 8; i++) add(db, repo, { rule: sized(i, 300) });
   for (let i = 0; i < 5; i++) todos.addTodo(db, { repo, text: `todo ${"lorem ipsum ".repeat(20)}${i}` });
   for (let i = 0; i < 4; i++) notes.addNote(db, { repo, text: `note ${word(i)} ${"lorem ipsum ".repeat(23)}` });
   db.close();
-  const ctx = ctxOf(hook(dir, "session-start.mjs", { session_id: "d", cwd: repo, source: "compact" }));
-  assert.ok(ctx.length <= 9500, String(ctx.length));
-  assert.match(ctx, /^- N\d/m);
+  const [start, data] = startParts(dir, { session_id: "d", cwd: repo, source: "compact" });
+  assert.ok(start.length <= 9500, String(start.length));
+  assert.ok(data.length <= 9500, String(data.length));
+  assert.match(data, /^- N\d/m);
 });
 
-test("a roster too big to fit: names stay, and everything that can be cut is cut", { skip }, async () => {
+test("a roster too big to fit: names stay, and the data part keeps everything", { skip }, async () => {
   const { db, dir } = await mkDb();
   const repo = mkRepo();
   mkdirSync(join(dir, "agents"), { recursive: true });
@@ -586,16 +590,49 @@ test("a roster too big to fit: names stay, and everything that can be cut is cut
   for (let i = 0; i < 3; i++) todos.addTodo(db, { repo, text: `finish part ${i}` });
   notes.addNote(db, { repo, text: "zebra note", keywords: "zebra" });
   db.close();
-  const ctx = ctxOf(hook(dir, "session-start.mjs", { session_id: "big", cwd: repo, source: "compact" }));
-  for (const id of users) assert.ok(ctx.includes(id), id);
-  assert.doesNotMatch(ctx, new RegExp(`^- M${rule} `, "m"), "the memory is cut, not put back");
-  assert.match(ctx, new RegExp(`^\\+1 more: M${rule}\\. Show: `, "m"));
-  assert.match(ctx, /^TODO: 3 pending, left out for size/m);
-  assert.match(ctx, /^Stores \(/m);
-  assert.match(ctx, /^1 context notes left out for size/m);
-  assert.doesNotMatch(ctx, /zebra note/);
-  const out = ctxOf(hook(dir, "user-prompt.mjs", { session_id: "big", cwd: repo, prompt: "tell me about the zebra" }));
-  assert.match(out, /zebra note/);
+  const [start, data] = startParts(dir, { session_id: "big", cwd: repo, source: "compact" });
+  for (const id of users) assert.ok(start.includes(id), id);
+  assert.match(start, /^Stores \(/m);
+  assert.match(data, new RegExp(`^- M${rule} `, "m"));
+  assert.equal(data.match(/^- T\d/gm).length, 3);
+  assert.match(data, /zebra note/);
+});
+
+test("data over its limit: notes go first, and a later prompt may bring one", { skip }, async () => {
+  const { db, dir } = await mkDb();
+  const repo = mkRepo();
+  for (let i = 0; i < 20; i++) add(db, repo, { rule: sized(i, 180) });
+  for (let i = 0; i < 10; i++) todos.addTodo(db, { repo, text: `finish part ${i} ${"t".repeat(120)}`, due: "7d" });
+  for (let i = 0; i < 12; i++) notes.addNote(db, { repo, text: `zebra ${word(i)} ${"n".repeat(270)}`, category: `category-number-${i}` });
+  db.close();
+  const data = ctxOf(hook(dir, "session-data.mjs", { session_id: "over", cwd: repo }));
+  assert.ok(data.length <= 9500, String(data.length));
+  assert.equal(data.match(/^- M\d/gm).length, 20);
+  assert.equal(data.match(/^- T\d/gm).length, 10);
+  const shown = data.match(/^- N\d+(?= )/gm).map((l) => Number(l.slice(3)));
+  assert.ok(shown.length < 12, String(shown.length));
+  assert.match(data, new RegExp(`^${12 - shown.length} context notes left out for size: node ".+crew-notes\\.mjs" list$`, "m"));
+  const state = JSON.parse(readFileSync(join(dir, "notes-state", "over.json"), "utf8"));
+  assert.deepEqual(state.injected.sort(), shown.sort(), "the ones left out are not marked as injected");
+});
+
+test("the data builder then turns todos into a count line and drops memories from the tail", async () => {
+  const { sessionDataBlocks, joinBlocks } = await import(repoUrl("scripts/lib/inject.mjs"));
+  const shown = Array.from({ length: 20 }, (_, i) => ({ id: i + 1, kind: "gotcha", importance: 3, scope: "repo", rule: "m".repeat(600) }));
+  const built = sessionDataBlocks({
+    notes: {
+      state: "on", count: 1, shown: 1, lines: ["- N1 zebra"], ids: [1],
+      todos: { count: 10, lines: ["TODO (10 of 10 pending):", "- T1 [open P3] one"] },
+      memories: { lines: ["Memories:", ...shown.map((m) => `- M${m.id} [gotcha ★3 repo] ${m.rule}`)], shown, cutIds: [] },
+    },
+  });
+  const text = joinBlocks(built.blocks);
+  assert.ok(text.length <= 9500, String(text.length));
+  assert.deepEqual([built.shown, built.todosLeftOut], [0, true]);
+  assert.match(text, /^1 context notes left out for size: node ".+crew-notes\.mjs" list$/m);
+  assert.match(text, /^TODO: 10 pending, left out for size: node ".+crew-todo\.mjs" list$/m);
+  assert.ok(built.memories > 0 && built.memories < 20, String(built.memories));
+  assert.match(text, new RegExp(`^\\+${20 - built.memories} more: M${built.memories + 1}, .*M20\\. Show: `, "m"));
 });
 
 test("140 custom agents: the cuts keep the text under the host's 10000 characters", { skip }, async () => {
@@ -614,10 +651,11 @@ test("140 custom agents: the cuts keep the text under the host's 10000 character
     console.log(`140 agents ${source}: ${ctx.length} chars`);
     assert.ok(ctx.length <= 10_000, `${source}: ${ctx.length}`);
     assert.match(ctx, /^Stores \(/m);
+    assert.doesNotMatch(ctx, /^- [MT]\d/m);
   }
 });
 
-test("worst case stays under 9500 chars: notes go first, then role descriptions", { skip }, async () => {
+test("worst case: each part stays under 9500 chars, rules and role names stay", { skip }, async () => {
   const { db, dir } = await mkDb();
   const repo = mkRepo();
   const long = (s, n) => `${s} ${"lorem ipsum ".repeat(100)}`.slice(0, n);
@@ -636,14 +674,15 @@ test("worst case stays under 9500 chars: notes go first, then role descriptions"
   const sizes = {};
   const roster = readdirSync(join(REPO, "agents")).map((f) => f.slice(0, -3));
   for (const source of ["compact", "startup"]) {
-    const ctx = ctxOf(hook(dir, "session-start.mjs", { session_id: `w-${source}`, cwd: repo, source }));
-    sizes[source] = ctx.length;
+    const [ctx, data] = startParts(dir, { session_id: `w-${source}`, cwd: repo, source });
+    sizes[source] = [ctx.length, data.length];
     assert.ok(ctx.length <= 9500, `${source}: ${ctx.length}`);
-    for (const id of rules) assert.match(ctx, new RegExp(`^- M${id} `, "m"));
-    assert.equal(ctx.match(/^- T\d/gm).length, 5);
+    assert.ok(data.length <= 9500, `${source}: ${data.length}`);
+    for (const id of rules) assert.match(data, new RegExp(`^- M${id} `, "m"));
+    assert.equal(data.match(/^- T\d/gm).length, 5);
     for (const id of [...users, ...roster]) assert.ok(ctx.includes(id), id);
     for (const re of [/^Stores \(/m, /^- TODO, pending/m, /^- MEMORY, a lesson or habit/m, /^- NOTE, decision/m, /Approved memory corrected again/]) assert.match(ctx, re);
-    for (const note of ctx.match(/^- N\d.*$/gm) ?? []) assert.ok(note.length > 100, "a note is whole or left out");
+    for (const note of data.match(/^- N\d.*$/gm) ?? []) assert.ok(note.length > 100, "a note is whole or left out");
   }
   console.log("worst case additionalContext:", JSON.stringify(sizes));
 });
@@ -713,7 +752,7 @@ test("sweep: the user's equal note approves a pending memory; a lead note change
   const no = add(db, repo, { rule: "only the lead says it", source: "lead", triggers: topics });
   const kept = add(db, repo, { rule: "already approved", triggers: topics });
   const capped = add(db, full12, { rule: "no room for this always", source: "lead" });
-  for (let i = 0; i < 12; i++) add(db, full12);
+  for (let i = 0; i < 20; i++) add(db, full12);
   const ins = db.prepare("INSERT INTO note(scope,repo,kind,text,source,keywords,importance,category) VALUES('repo',?,'gotcha',?,?,'deploy',5,'general')");
   ins.run(repo, "the user says it too", "user");
   ins.run(repo, "only the lead says it", "lead");
@@ -730,7 +769,7 @@ test("sweep: the user's equal note approves a pending memory; a lead note change
   assert.deepEqual(state(kept), [0, "user", 5]);
   assert.deepEqual(state(capped), [1, "user", 5]);
   assert.equal(Number(next.prepare("SELECT COUNT(*) AS n FROM note").get().n), 0);
-  assert.equal(mem.listMemories(next, { all: true }).length, 16);
+  assert.equal(mem.listMemories(next, { all: true }).length, 24);
 });
 
 // ---- .net against domains ----
@@ -760,7 +799,7 @@ test("session: lead only, dropped next to always, and [session, role] still reac
   assert.deepEqual(get("crew-scout"), [always]);
   assert.deepEqual(ids(match(db, repo, "anything at all")), []);
   db.close();
-  const lead = ctxOf(hook(dir, "session-start.mjs", { session_id: "se", cwd: repo }));
+  const lead = ctxOf(hook(dir, "session-data.mjs", { session_id: "se", cwd: repo }));
   assert.match(lead, new RegExp(`^- M${session} `, "m"));
   const sub = ctxOf(hook(dir, "subagent-start.mjs", { session_id: "se", agent_type: "agents-crew:crew-scout", cwd: repo }));
   assert.doesNotMatch(sub, new RegExp(`- M${session} `));
@@ -777,8 +816,8 @@ test("session and always share the cap: add, approve, restore and edit", { skip 
   mem.retireMemory(db, retired);
   const waiting = add(db, repo, { triggers: SESSION, source: "lead" });
   const plain = add(db, repo, { triggers: [topic("deploy")] });
-  for (let i = 0; i < 6; i++) add(db, repo, { triggers: SESSION });
-  for (let i = 0; i < 6; i++) add(db, repo);
+  for (let i = 0; i < 10; i++) add(db, repo, { triggers: SESSION });
+  for (let i = 0; i < 10; i++) add(db, repo);
   for (const triggers of [SESSION, ALWAYS]) assert.throws(() => add(db, repo, { triggers }), full);
   assert.throws(() => mem.approveMemory(db, waiting), full);
   assert.throws(() => mem.restoreMemory(db, retired), full);
@@ -786,4 +825,20 @@ test("session and always share the cap: add, approve, restore and edit", { skip 
   // Already counted: changing session to always adds nothing.
   const one = mem.listMemories(db, { repo, pending: false }).find((m) => m.triggers[0].type === "session");
   assert.equal(mem.updateMemory(db, one.id, { triggers: ALWAYS }).ok, true);
+});
+
+test("memories that cannot be read: a subagent keeps the user's rules, and a chat start says so", { skip }, async () => {
+  const dir = tmp("mem-broken-");
+  const repo = mkRepo();
+  const db = await crewDb.openDb(join(dir, "crew.db"));
+  const rules = await import(repoUrl("scripts/lib/rules.mjs"));
+  rules.addRule(db, { text: "Never push without asking.", audience: "all", scope: "global", status: "active" });
+  db.exec("DROP TABLE memory");
+  db.close();
+  const sub = ctxOf(hook(dir, "subagent-start.mjs", { session_id: "s1", cwd: repo, agent_type: "agents-crew:crew-builder" }));
+  assert.match(sub, /Never push without asking\./);
+  assert.match(sub, /Blocked:/);
+  const [start, data] = startParts(dir, { session_id: "s1", cwd: repo, source: "startup" });
+  assert.match(start, /Never push without asking\./);
+  assert.match(data, /could not be loaded/);
 });

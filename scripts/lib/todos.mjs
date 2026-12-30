@@ -11,7 +11,7 @@ import {
 export const TODO_STATUSES = ["open", "doing", "blocked", "done"];
 export const DEFAULT_PRIORITY = 3;
 export const TODO_KEEP_DAYS = 30;
-export const SESSION_TODOS = 5; // unfinished todos shown at session start
+export const SESSION_TODOS = 10; // unfinished todos shown at session start
 
 const DAY_MS = 86_400_000;
 const COLS = "id, scope, repo, text, status, priority, due, keywords, category, source, created, updated, done_at";

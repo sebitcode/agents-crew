@@ -28,16 +28,16 @@ try {
   if (role && crewMode() !== "off") {
     const t = toolkit(input.cwd ?? process.cwd());
     const { lines: rules, unopened } = await loadRules(input.cwd ?? process.cwd(), role);
-    let memoryLines = [];
+    let memories = null;
     if (!unopened && String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {
       try {
         const { subagentMemories } = await import("../lib/memories.mjs");
-        memoryLines = await subagentMemories(input.cwd ?? process.cwd(), role);
+        memories = await subagentMemories(input.cwd ?? process.cwd(), role);
       } catch {
         // Optional.
       }
     }
-    const blocks = subagentBlocks({ t, agentType: input.agent_type, memoryLines, rules });
+    const blocks = subagentBlocks({ t, agentType: input.agent_type, memories, rules });
     if (blocks.length) emit("SubagentStart", joinBlocks(blocks));
   }
 } catch {

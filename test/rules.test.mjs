@@ -89,19 +89,20 @@ test("limits: 160 chars, why 200, secrets, duplicates, unknown audience", { skip
   assert.equal(add(db, repo, { audience: "agents-crew:crew-ui" }).audience, "crew-ui");
 });
 
-test("cap: 10 active per project counts global and repo, in both directions", { skip }, async () => {
+test("cap: 15 active per project counts global and repo, in both directions", { skip }, async () => {
   const db = await openAt();
   const a = mkRepo();
   const b = mkRepo();
-  for (let i = 0; i < 7; i++) add(db, a);
+  assert.equal(rules.RULE_CAP, 15);
+  for (let i = 0; i < 12; i++) add(db, a);
   for (let i = 0; i < 3; i++) add(db, a, { scope: "global" });
-  assert.throws(() => add(db, a), /10 rules already active in .*max 10/);
+  assert.throws(() => add(db, a), /15 rules already active in .*max 15/);
   // A global rule counts in the fullest repo.
   assert.throws(() => add(db, b, { scope: "global" }), { code: "LIMIT" });
   // Pending ones do not count until they are activated.
   const wait = add(db, a, { status: "pending" });
   assert.throws(() => rules.updateRule(db, wait.id, wait.rev, { status: "active" }), { code: "LIMIT" });
-  for (let i = 0; i < 7; i++) add(db, b);
+  for (let i = 0; i < 12; i++) add(db, b);
   assert.throws(() => add(db, b), { code: "LIMIT" });
   // Off frees a place; turning it on again is checked.
   const [first] = rules.listRules(db, { repo: a });

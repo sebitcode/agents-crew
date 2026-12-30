@@ -4,6 +4,24 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- A second SessionStart hook, `scripts/hooks/session-data.mjs`, adds the stored memories, todos and context
+  notes in a text of its own. Claude Code limits each hook output, so these no longer share their room with
+  the protocol, roles and rules. Codex may ask you to trust the plugin's hooks again.
+
+### Changed
+- More loads at the start of a chat. Todos: 10 (was 5). Session and always memories: 20 and 3,600
+  characters (was 12 and 2,400). Context notes: 12 notes and 4,000 characters (was 4 and 2,400). Active
+  rules per project: 15 (was 10). With many rules, the role descriptions get shorter.
+- A subagent with many rules and memories gets the last memories left out and named by id, so that its text
+  stays under 9,500 characters.
+
+### Fixed
+- A prompt no longer misses a matching note because the notes already shown at session start filled the
+  search limit.
+
 ## [0.9.0] - 2026-12-30
 
 ### Added

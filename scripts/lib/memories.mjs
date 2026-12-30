@@ -30,8 +30,8 @@ export const MEMORY_CAP = 40; // active memories per scope group (global, and ea
 export const SIMILARITY = 0.5;
 export const BUSY_TRIGGER = 8; // more active memories than this on one trigger: warn
 export const HARD_LIMIT = 8; // importance 5 memories may exceed an event's limit, up to this
-export const ALWAYS_CAP = 12; // approved `always` or `session` memories visible in one repo (global + that repo)
-export const ALWAYS_CHARS = 2400; // total rule text of those, so that all of them fit in the context
+export const ALWAYS_CAP = 20; // approved `always` or `session` memories visible in one repo (global + that repo)
+export const ALWAYS_CHARS = 3600; // total rule text of those, so that all of them fit in the context
 // subagent: the limit is for role memories; every `always` one is added on top (up to the two caps).
 export const EVENTS = {
   session: { types: ["always", "session"], limit: ALWAYS_CAP }, // `session`: the lead only, never a subagent
@@ -667,28 +667,27 @@ export function formatMemories({ shown, total, cut, cutIds }) {
   ];
 }
 
-// For SubagentStart. Fail-soft: returns [] on any problem and never creates the DB.
+// For SubagentStart: the matchMemories() result, or null on any problem. Never creates the DB.
 export async function subagentMemories(cwd, role) {
   try {
-    if (!sqliteVersionOk()) return [];
+    if (!sqliteVersionOk()) return null;
     const file = join(logDir(), "crew.db");
-    if (!existsSync(file)) return [];
+    if (!existsSync(file)) return null;
     const { openDb, HOOK_BUSY_MS } = await import("./crew-db.mjs");
     const db = await openDb(file, { busyTimeout: HOOK_BUSY_MS });
     try {
       db.exec("PRAGMA busy_timeout=300");
       const r = matchMemories(db, { repo: repoRoot(cwd), event: "subagent", role });
-      const lines = formatMemories(r);
       try {
         touchMemories(db, r.shown.map((m) => m.id));
       } catch {
         // Usage counters only.
       }
-      return lines;
+      return r;
     } finally {
       db.close();
     }
   } catch {
-    return [];
+    return null;
   }
 }

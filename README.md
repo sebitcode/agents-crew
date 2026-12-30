@@ -288,8 +288,9 @@ Edit `skills/crew-orchestrator/references/routing.md` to change routes and
 - `hooks/hooks.json` (Claude Code) and `hooks/codex-hooks.json` (Codex) — the same optional hooks, which
   make the lead orchestrate by default.
 - `hooks/register.tsx`, `types/` — the crew panel. See [Crew panel](#crew-panel-claude-code).
-- `scripts/hooks/` — hook scripts; `session-end.mjs` releases the dashboard lease and backs up the transcript,
-  `subagent-start.mjs` tells crew roles which tools to use.
+- `scripts/hooks/` — hook scripts; `session-data.mjs` adds the stored memories, todos and notes to a new chat,
+  `session-end.mjs` releases the dashboard lease and backs up the transcript, `subagent-start.mjs` tells crew
+  roles which tools to use.
 - `.claude-plugin/`, `.codex-plugin/`, `.agents/plugins/` — manifests and marketplaces.
 - `install.sh`, `install.ps1` — one-line install shims; they run `scripts/install.mjs`. See [Install](#install).
 - `scripts/install.mjs` — installer for Claude Code, Codex and OpenCode (`pnpm crew:install`).
@@ -322,7 +323,9 @@ chat, resume, `/clear` and compaction: each role with what it does, when to use
 it, its default tier and effort, and whether it edits files, plus the tier to
 model mapping (about 2,000 tokens). The roster is built at run time from
 `agents/*.md` and the skill's `routing.md` and `platforms.md`, so it always
-matches them. A short reminder is also added on each prompt, so the lead keeps
+matches them. A second `SessionStart` hook adds your stored memories, todos and notes: the host limits each
+hook output to 10,000 characters, so the two have their own room (see
+[Limits per event](#limits-per-event)). A short reminder is also added on each prompt, so the lead keeps
 delegating after long sessions. In Claude Code a
 `PreToolUse` gate blocks any crew dispatch whose `model` or `effort` is
 missing or not a valid value, so every specialist runs on a deliberate route. The hooks are optional: without them, the
@@ -886,7 +889,7 @@ crew rules list
 - `add` only proposes a rule. Approve it with `crew rules approve <id>` in your own terminal, or add and
   approve rules in the dashboard Project tab. `edit`, `off` and `rm` also need a terminal or the dashboard.
   Agents have no terminal, so they can only propose. This stops accidents, not a hostile program.
-- A rule has at most 160 characters. At most 10 rules are active in one project (global plus repo).
+- A rule has at most 160 characters. At most 15 rules are active in one project (global plus repo).
   An optional `--why` (200 characters) is for you; it is never sent to the model.
 - Rules are never cut to save space. `AGENTS_CREW_NOTES=off` does not turn them off; `AGENTS_CREW_MODE=off` does.
 - A rule is an instruction to the model, not enforcement. Put team rules in `AGENTS.md`.
@@ -1073,12 +1076,16 @@ that shell has no terminal. This prevents mistakes; it is not a security barrier
 
 ### Limits per event
 
-- Session start: every approved `session` and `always` memory, up to 12 per repo (global plus that repo) and
-  2400 characters in all. One that does not fit is refused when you add or approve it. Also up to 5 todos and 4 notes.
+- Session start: every approved `session` and `always` memory, up to 20 per repo (global plus that repo) and
+  3600 characters in all. One that does not fit is refused when you add or approve it. Also up to 10 todos,
+  and notes up to 12 and 4,000 characters. Memories, todos and notes come from a hook of their own, apart
+  from the protocol, roles and rules. Each of the two texts stays under 9,500 characters: if the data is over,
+  notes are left out first, then todos, then memories, and the text says so.
 - Each prompt: up to 6 matching memories (8 when importance is 5), each shown once per session.
   Notes fill the rest, up to 3 entries in all. A prompt under 12 characters gets memories only.
 - Subagent start: up to 5 memories for that role (8 when importance is 5), plus every approved
-  `always` memory (up to 12).
+  `always` memory (up to 20). If rules and memories together pass 9,500 characters, the last memories are
+  left out and named by id.
 - Memories that do not fit end with `+N more: M3, M5`. Read them with `crew memory show <id...>`.
   `crew memory search <query> --all` lists every match.
 

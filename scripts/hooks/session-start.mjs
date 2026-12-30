@@ -6,6 +6,8 @@
 // without loading the skill first. The roster is built at run time from
 // agents/*.md, routing.md and platforms.md, so it never drifts from them.
 // Optional: the crew-orchestrator skill works without it.
+// The stored memories, todos and context notes are not here: session-data.mjs, a second SessionStart hook,
+// prints them, so that each of the two outputs has the host's whole size limit.
 // Set AGENTS_CREW_MODE=off to disable (the CodeGraph index below still runs).
 // Also indexes the repo with CodeGraph in the background when `codegraph` is on PATH
 // (scripts/lib/codegraph-auto.mjs). AGENTS_CREW_CODEGRAPH_AUTO=off disables it.
@@ -89,14 +91,13 @@ if (mode !== "off") {
   } catch {}
 }
 let context = "";
-let notes = null; // context notes: { state, count, shown, lines } or null
+let notes = null; // counts of the stored notes, todos and memories (lib/notes.mjs sessionSummary) or null
 let rulesPending = 0;
 if (mode !== "off") {
   // The text itself is built in lib/inject.mjs, shared with the dashboard preview.
   const crew = sessionRoster(input.cwd ?? process.cwd());
   config = crew.config;
   activeCount = crew.activeCount;
-  let forget; // drops left-out notes and memories from the session's injected list
   // The user's rules load on their own, also with AGENTS_CREW_NOTES=off.
   const rules = await loadRules(input.cwd ?? process.cwd());
   rulesPending = rules.pending;
@@ -104,20 +105,9 @@ if (mode !== "off") {
   if (String(process.env.AGENTS_CREW_NOTES ?? "on").toLowerCase() !== "off") {
     try {
       const nl = await import("../lib/notes.mjs");
-      // The injected text may be gone from context: let memories and notes be injected again.
-      if (input.source === "compact" || input.source === "clear") nl.resetInjected(input.session_id);
-      if (!rules.unopened) notes = await nl.sessionNotes(input.cwd ?? process.cwd(), undefined, input.session_id);
-      forget = (ids, memoryIds) => {
-        nl.forgetInjected(input.session_id, ids);
-        if (!input.session_id || !memoryIds.length) return;
-        const st = nl.readNoteState(input.session_id);
-        st.memories = st.memories.filter((id) => !memoryIds.includes(id));
-        nl.writeNoteState(input.session_id, st);
-      };
-      if (input.source === "compact") {
-        nl.resetPressure(input.session_id);
-        compactLine = nl.COMPACT_LINE;
-      }
+      // Read only: session-data.mjs runs now too and does every write.
+      if (!rules.unopened) notes = await nl.sessionSummary(input.cwd ?? process.cwd());
+      if (input.source === "compact") compactLine = nl.COMPACT_LINE;
     } catch {}
   }
   logDir();
@@ -133,9 +123,6 @@ if (mode !== "off") {
     rules: rules.lines,
   });
   context = joinBlocks(built.blocks);
-  try {
-    forget?.((notes?.ids ?? []).slice(built.shown), (notes?.memories?.shown ?? []).slice(built.memories).map((m) => m.id));
-  } catch {}
 }
 
 // Session backups: optional, fail-soft, time-boxed. The module loads only when enabled.

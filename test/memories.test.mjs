@@ -752,7 +752,7 @@ const role = (h, extra) => ctxOf(h("subagent-start.mjs", { session_id: "h", agen
 
 test("hooks: session start, prompt once per session, reset on compact, role memories", { skip }, async () => {
   const { hook } = await hookSetup();
-  const ss = ctxOf(hook("session-start.mjs", { session_id: "h" }));
+  const ss = ctxOf(hook("session-data.mjs", { session_id: "h" }));
   assert.match(ss, /Memories:\n- M1 \[gotcha ★3 repo\] always reply briefly/);
   assert.match(ss, /TODO \(1 of 1 pending\):\n- T1 \[open P3\] finish the changelog/);
   assert.doesNotMatch(ss, /deploy from main only|use design tokens|SECRETOTHER/);
@@ -761,7 +761,7 @@ test("hooks: session start, prompt once per session, reset on compact, role memo
   assert.doesNotMatch(p1, /always reply briefly|SECRETOTHER/);
   assert.doesNotMatch(prompt(hook, "h"), /deploy from main only/);
   assert.match(prompt(hook, "fresh"), /deploy from main only/);
-  hook("session-start.mjs", { session_id: "h", source: "compact" });
+  hook("session-data.mjs", { session_id: "h", source: "compact" });
   assert.match(prompt(hook, "h"), /deploy from main only/);
   const sub = role(hook);
   assert.match(sub, /use design tokens/);
@@ -788,13 +788,14 @@ test("hooks: an old state file without a memories list is tolerated", { skip }, 
 test("hooks: AGENTS_CREW_NOTES=off injects nothing and no hook creates the DB", { skip }, async () => {
   const { hook } = await hookSetup();
   const off = { AGENTS_CREW_NOTES: "off" };
-  const all = [ctxOf(hook("session-start.mjs", { session_id: "o" }, off)), prompt(hook, "o", off), role(hook, off)].join("\n");
+  const all = [ctxOf(hook("session-start.mjs", { session_id: "o" }, off)), ctxOf(hook("session-data.mjs", { session_id: "o" }, off)), prompt(hook, "o", off), role(hook, off)].join("\n");
   assert.doesNotMatch(all, /Memories|always reply briefly|deploy from main|design tokens|finish the changelog|Stores \(/);
 
   const empty = tmp("mem-nodb-");
   const repo = mkRepo();
   for (const [name, input] of [
     ["session-start.mjs", {}],
+    ["session-data.mjs", {}],
     ["user-prompt.mjs", { prompt: "how should we deploy the service today" }],
     ["subagent-start.mjs", { agent_type: "agents-crew:crew-ui" }],
   ]) {
@@ -809,7 +810,7 @@ test("hooks: a write-locked DB still injects memories, todos and notes", { skip 
   const locker = await openAt(join(logDir, "crew.db"));
   locker.exec("BEGIN IMMEDIATE");
   try {
-    const ss = ctxOf(hook("session-start.mjs", { session_id: "l" }));
+    const ss = ctxOf(hook("session-data.mjs", { session_id: "l" }));
     assert.match(ss, /always reply briefly/, "session memory");
     assert.match(ss, /finish the changelog/, "session todo");
     assert.match(ss, /staging deploy lives in ci\.yml/, "session note");

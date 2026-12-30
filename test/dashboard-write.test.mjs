@@ -764,7 +764,7 @@ describe("dashboard rules API", { skip }, async () => {
     const over = await post({ ...good, text: "One too many." });
     assert.equal(over.status, 409);
     assert.equal(over.json.code, "LIMIT");
-    assert.match(over.json.error, /max 10/);
+    assert.match(over.json.error, /max 15/);
     assert.equal((await put(first.id, { rev: off.json.rev, status: "active" })).status, 409);
 
     const other = await openDb(file);

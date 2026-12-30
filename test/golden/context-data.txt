@@ -1,0 +1,7 @@
+Agents Crew data: stored memories, todos and context notes for this chat.
+Memories:
+- M1 [gotcha ★3 repo] Keep answers short
+TODO (1 of 1 pending):
+- T1 [open P3] Finish the golden test
+Context notes (1 of 1):
+- N1 [fact/ui ★4] The dashboard binds to 127.0.0.1 only.

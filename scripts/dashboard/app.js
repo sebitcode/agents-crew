@@ -3153,7 +3153,7 @@
     path: "when your message names a matching file", topic: "when your message mentions the topic", role: "when that agent starts" };
   var PJ_GROUPS = [["always", "Orchestrator + agents", PJ_WHEN.always], ["session", "Orchestrator", PJ_WHEN.session],
     ["path", "On file", PJ_WHEN.path], ["topic", "On topic", PJ_WHEN.topic], ["role", "Agent", PJ_WHEN.role]];
-  var RL_CAP = 10, RL_STATUS = { pending: ["Waiting for approval", "running"], active: ["Active", "done"], off: ["Off", "off"] };
+  var RL_CAP = 15, RL_STATUS = { pending: ["Waiting for approval", "running"], active: ["Active", "done"], off: ["Off", "off"] };
   // Shown for the server's code LIMIT. Its own text is not used: it names the folder of the repo.
   var RL_FULL = RL_CAP + " of " + RL_CAP + " active. Turn one off or delete one first.";
   var rlNarrow = window.matchMedia("(max-width:640px)");

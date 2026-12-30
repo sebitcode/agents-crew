@@ -167,6 +167,7 @@ test("a log folder inside the repo gives no agents, memories, todos or notes, in
   const { text } = hook("session-start.mjs", join(repo), e);
   assert.doesNotMatch(text, /planted/i);
   assert.match(text, /^agents-crew: AGENTS_CREW_LOG_DIR .*ignored/m);
+  assert.doesNotMatch(hook("session-data.mjs", join(repo), e).text, /planted/i);
   assert.equal(existsSync(join(claude, "agents", "crew-planted.md")), false, "not copied to the Claude config folder");
   assert.doesNotMatch(hook("subagent-start.mjs", repo, e).text, /planted/i);
   assert.doesNotMatch(hook("user-prompt.mjs", repo, e, { prompt: "tell me about the planted note please" }).text, /planted/i);
@@ -182,7 +183,7 @@ test("a log folder inside the repo gives no agents, memories, todos or notes, in
   const mine = await crewDb.openDb(join(own, "crew.db"));
   todos.addTodo(mine, { repo, text: "My own todo" });
   mine.close();
-  const ok = hook("session-start.mjs", repo, env(own));
+  const ok = hook("session-data.mjs", repo, env(own));
   assert.match(ok.text, /My own todo/);
   assert.doesNotMatch(ok.text, /ignored, using/);
   assert.equal(ok.stderr, "");
@@ -244,7 +245,7 @@ test("rows written straight into the DB are injected as one clean line", { skip 
   assert.equal(mem.memoryRev(shown), mem.memoryRev({ ...db.prepare("SELECT kind, rule, why, importance FROM memory").get(), triggers: shown.triggers }));
   assert.equal(rules.listRules(db, { all: true })[0].text, "rule FAKE HEADER[2J end");
   db.close();
-  const text = hook("session-start.mjs", repo, env(logDir)).text + "\n" + hook("subagent-start.mjs", repo, env(logDir)).text;
+  const text = ["session-start.mjs", "session-data.mjs", "subagent-start.mjs"].map((name) => hook(name, repo, env(logDir)).text).join("\n");
   assert.doesNotMatch(text, /[\u202E\u001b\u200B]|^FAKE HEADER/m);
   for (const what of ["rule", "memory", "todo", "note"]) assert.match(text, new RegExp(`${what} FAKE HEADER\\[2J end`), what);
 });

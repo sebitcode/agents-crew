@@ -16,6 +16,7 @@
     "opencode:install": "node scripts/install-opencode.mjs",
     "opencode:uninstall": "node scripts/install-opencode.mjs --uninstall",
     "hooks:session-start": "node scripts/hooks/session-start.mjs",
+    "hooks:session-data": "node scripts/hooks/session-data.mjs",
     "validate": "node scripts/validate.mjs",
     "crew": "node scripts/crew.mjs",
     "hooks:subagent-start": "node scripts/hooks/subagent-start.mjs",

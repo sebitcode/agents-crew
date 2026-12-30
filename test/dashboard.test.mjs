@@ -195,7 +195,7 @@ test("dashboard server", async (t) => {
     const js = (await (await fetch(base + "/app.js")).text()).replace(/\r\n/g, "\n");
     const take = (name) => new RegExp(`\n  function ${name}\\(.*(?:\\}(?=\n)|[\\s\\S]*?\n  \\}(?=\n))`).exec(js)[0];
     const load = (names, scope = {}) => new Function(...Object.keys(scope), names.map(take).join("") + `\nreturn { ${names.join(", ")} };`)(...Object.values(scope));
-    const full = "10 of 10 active. Turn one off or delete one first.";
+    const full = "15 of 15 active. Turn one off or delete one first.";
     const app = load(["pjAudience", "rlSavedText", "rlNext", "rlWarning", "rlBadge", "pjWriteError"], { RL_FULL: full, RL_STATUS: { active: ["Active", "done"], off: ["Off", "off"] } });
 
     // A conflict never reads as a success, and it is announced.

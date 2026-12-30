@@ -30,6 +30,7 @@ function frontmatter(text) {
 }
 
 // Claude Code shows a file preview instead of more than 10000 chars of context: stay below this.
+// The limit counts per hook output, so session start prints two: see sessionBlocks and sessionDataBlocks.
 export const CONTEXT_LIMIT = 9500;
 const STATUS_NOTE = "User sees a plugin status summary at start. Its Enable items are suggestions: user decides; never run them yourself.";
 const clip = (text, width) => (text.length > width ? `${text.slice(0, width - 3).trimEnd()}...` : text);
@@ -74,9 +75,10 @@ function roleLines({ rows, extra }, width) {
   return [...rows.map((r) => (width ? `${r.head} | ${clip(r.text, width)}` : r.head)), ...extra];
 }
 
+const cli = (name) => `node "${join(ROOT, "scripts", name).replace(/\\/g, "/")}"`;
+
 // How the lead uses the three stores (notes on): exact commands and what belongs where.
 function storeRules() {
-  const cli = (name) => `node "${join(ROOT, "scripts", name).replace(/\\/g, "/")}"`;
   return [
     "Stores (manage silently; mention only if asked or for approval; no secrets or chatter):",
     `- RULE, a standing must/never the user stated (mandatory): ${cli("crew-rules.mjs")} add "<text>" [--why "<reason>"] [--audience lead|all|<role>] [--scope global]; it waits for approval; team rules go in AGENTS.md.`,
@@ -91,25 +93,22 @@ function storeRules() {
   ];
 }
 
-// crew: sessionRoster(). t: toolkit(). ui: ensureServer() result or undefined. notes: sessionNotes() or
-// null. reportSession: the session id for the report-data line, or null. items: preview only,
-// { rules, memories, todos, notes } in the order of their lines. rules: the lines of lib/rules.mjs.
-// Returns { blocks, shown, memories, todosLeftOut }; shown: how many context notes fitted, memories: how
-// many of notes.memories.shown did. Without the status note.
+// `matched` (lib/memories.mjs matchMemories) with only its first n memories: the ids of the others join
+// its "+N more" line.
+function headOf({ shown, cutIds }, n) {
+  const dropped = [...shown.slice(n).map((m) => m.id), ...cutIds];
+  return { shown: shown.slice(0, n), total: n + dropped.length, cut: dropped.length, cutIds: dropped };
+}
+
+// crew: sessionRoster(). t: toolkit(). ui: ensureServer() result or undefined. notes: sessionSummary() (or
+// sessionNotes()) or null. reportSession: the session id for the report-data line, or null. items: preview
+// only, { rules }. rules: the lines of lib/rules.mjs. Returns { blocks }. Without the status note.
 export function sessionBlocks({ crew, t, ui, notes, reportSession, compactLine = "", source, rules = [], logNote = "", items }) {
   const { models, config: cfg } = crew;
   const tk = toolkitLines(t, "lead");
-  // Over CONTEXT_LIMIT, notes go first (last ones first), then role descriptions get shorter. Only then
-  // todos become one count line and memories are dropped from the tail. User rules, store rules and role
-  // names stay.
   const stored = notes?.state === "on";
-  let memoryLines = stored ? notes.memories.lines : [];
-  let todoLines = stored ? notes.todos.lines : [];
-  let kept = stored ? (notes.memories.shown?.length ?? 0) : 0;
-  let todosLeftOut = false;
-  const build = (width, shown) => {
-    const part = (id, title, from, lines, its) => block(id, title, from, lines.filter((l) => l !== ""), its);
-    const stores = stored;
+  const build = (width) => {
+    const part = (id, title, from, lines) => block(id, title, from, lines.filter((l) => l !== ""));
     return [
       rulesBlock(rules, items?.rules),
       part("protocol", "Crew protocol", "agents-crew: session start hook", [
@@ -135,15 +134,7 @@ export function sessionBlocks({ crew, t, ui, notes, reportSession, compactLine =
       part("dashboard", "Dashboard", "dashboard server", ui && (ui.state === "running" || ui.state === "starting")
         ? [`Dashboard: ${ui.url} (auto, closes when last chat ends).`]
         : []),
-      part("memories", "Memories", "crew.db memories", memoryLines, items?.memories?.slice(0, kept)),
-      part("todos", "Todos", "crew.db todos", todoLines, todosLeftOut ? [] : items?.todos),
-      part("notes", "Context notes", "crew.db notes", stores
-        ? [
-            ...(shown ? [`Context notes (${shown} of ${notes.count}):`, ...notes.lines.slice(0, shown)] : []),
-            ...(shown < (notes.shown ?? 0) ? [`${notes.shown - shown} context notes left out for size: see the NOTE commands below.`] : []),
-          ]
-        : [], items?.notes?.slice(0, shown)),
-      part("stores", "Store rules", "agents-crew: session start hook", stores
+      part("stores", "Store rules", "agents-crew: session start hook", stored
         ? [...storeRules(), ...(notes.categories?.length ? [`Categories here: ${notes.categories.join(", ")}`] : [])]
         : []),
       part("compaction", "After compaction", "agents-crew: session start hook", compactLine ? [compactLine] : []),
@@ -151,37 +142,66 @@ export function sessionBlocks({ crew, t, ui, notes, reportSession, compactLine =
     ].filter(Boolean);
   };
 
+  // Over CONTEXT_LIMIT, role descriptions get shorter. User rules, store rules and role names stay.
   const fits = (blocks) => joinBlocks(blocks).length + STATUS_NOTE.length + 1 <= CONTEXT_LIMIT;
-  let shown = notes?.shown ?? 0;
-  let width = Infinity;
-  let blocks = build(width, shown);
-  // One note stays while shorter role descriptions can make room for it: the text holds the install path
-  // several times, so a long one must not cost a user every note.
-  const floor = Math.min(1, shown);
-  const narrow = () => {
-    for (const w of [160, 90, 40, 0, -1]) {
-      if (fits(blocks)) break;
-      blocks = build((width = w), shown);
-    }
-  };
-  while (!fits(blocks) && shown > floor) blocks = build(width, --shown);
-  narrow();
-  if (!fits(blocks) && shown > 0) {
-    blocks = build((width = Infinity), (shown = 0));
-    narrow();
+  let blocks = build(Infinity);
+  for (const width of [160, 90, 40, 0, -1]) {
+    if (fits(blocks)) break;
+    blocks = build(width);
   }
-  // Shorter roles may have freed room for some notes again.
-  while (shown < (notes?.shown ?? 0) && fits(build(width, shown + 1))) blocks = build(width, ++shown);
+  return { blocks };
+}
+
+// ---- Session start, data: a hook output of its own, so it makes sense alone and in any order ----
+
+export const DATA_HEADER = "Agents Crew data: stored memories, todos and context notes for this chat.";
+
+// notes: sessionNotes() or null. items: preview only, { memories, todos, notes } in the order of their
+// lines. Returns { blocks, shown, memories, todosLeftOut }; shown: how many context notes fitted, memories:
+// how many of notes.memories.shown did. No blocks when there is nothing to show.
+export function sessionDataBlocks({ notes, items }) {
+  // null: there is a database, but it could not be read (busy or damaged).
+  if (notes === null) {
+    const text = "Agents Crew data: the stored memories, todos and notes could not be loaded. Tell the user once.";
+    return { blocks: [block("data-error", "Stored data", "crew.db", [text])], shown: 0, memories: 0, todosLeftOut: false };
+  }
+  const stored = notes?.state === "on";
+  let memoryLines = stored ? notes.memories.lines : [];
+  let todoLines = stored ? notes.todos.lines : [];
+  let kept = stored ? (notes.memories.shown?.length ?? 0) : 0;
+  let todosLeftOut = false;
+  let shown = stored ? notes.shown : 0;
+  const build = () => {
+    const noteLines = stored
+      ? [
+          ...(shown ? [`Context notes (${shown} of ${notes.count}):`, ...notes.lines.slice(0, shown)] : []),
+          ...(shown < notes.shown ? [`${notes.shown - shown} context notes left out for size: ${cli("crew-notes.mjs")} list`] : []),
+        ]
+      : [];
+    const blocks = [
+      block("memories", "Memories", "crew.db memories", memoryLines, items?.memories?.slice(0, kept)),
+      block("todos", "Todos", "crew.db todos", todoLines, todosLeftOut ? [] : items?.todos),
+      block("notes", "Context notes", "crew.db notes", noteLines, items?.notes?.slice(0, shown)),
+    ].filter(Boolean);
+    return blocks.length ? [block("data", "Session data", "agents-crew: session data hook", [DATA_HEADER]), ...blocks] : [];
+  };
+
+  // Over CONTEXT_LIMIT, notes go first (last ones first), then todos become one count line, then memories
+  // are dropped from the tail.
+  const fits = (blocks) => joinBlocks(blocks).length <= CONTEXT_LIMIT;
+  let blocks = build();
+  while (!fits(blocks) && shown > 0) {
+    shown--;
+    blocks = build();
+  }
   if (!fits(blocks) && todoLines.length > 1) {
     todosLeftOut = true;
-    todoLines = [`TODO: ${notes.todos.count} pending, left out for size: see the TODO command below.`];
-    blocks = build(width, shown);
+    todoLines = [`TODO: ${notes.todos.count} pending, left out for size: ${cli("crew-todo.mjs")} list`];
+    blocks = build();
   }
   while (!fits(blocks) && kept > 0) {
-    const { shown: list, cutIds } = notes.memories;
-    const dropped = [...list.slice(--kept).map((m) => m.id), ...cutIds];
-    memoryLines = formatMemories({ shown: list.slice(0, kept), total: kept + dropped.length, cut: dropped.length, cutIds: dropped });
-    blocks = build(width, shown);
+    memoryLines = formatMemories(headOf(notes.memories, --kept));
+    blocks = build();
   }
   return { blocks, shown, memories: kept, todosLeftOut };
 }
@@ -219,15 +239,25 @@ export function promptNoteBlocks({ memoryLines = [], notes = [], nudge = "", ite
 // ---- Subagent start ----
 
 // agentType: as dispatched ("agents-crew:crew-x", or bare for a user agent); it picks the tool list.
-export function subagentBlocks({ t, agentType, memoryLines = [], rules = [], items }) {
+// memories: matchMemories() result or null. Over CONTEXT_LIMIT memories are dropped from the tail; the
+// preview reads how many stayed from the items of their block.
+export function subagentBlocks({ t, agentType, memories = null, rules = [], items }) {
   const lines = toolkitLines(t, "crew", agentTools(agentType));
-  return [
+  let kept = memories?.shown.length ?? 0;
+  let memoryLines = memories ? formatMemories(memories) : [];
+  const build = () => [
     rulesBlock(rules, items?.rules),
     block("toolkit", "Toolkit", "tools found on PATH and in the repo", lines.length ? ["Toolkit:", ...lines] : []),
-    block("memories", "Memories", "crew.db memories", memoryLines, items?.memories),
+    block("memories", "Memories", "crew.db memories", memoryLines, items?.memories?.slice(0, kept)),
     // Problems that fail silently show up only if the agent that hits them says so.
     block("report", "Report", "agents-crew: subagent hook", [
       "Report: end with `Blocked:` and, one line each, every instruction you could not follow, tool you lacked or workaround you used. Nothing: `Blocked: none`.",
     ]),
   ].filter(Boolean);
+  let blocks = build();
+  while (joinBlocks(blocks).length > CONTEXT_LIMIT && kept > 0) {
+    memoryLines = formatMemories(headOf(memories, --kept));
+    blocks = build();
+  }
+  return blocks;
 }

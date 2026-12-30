@@ -13,7 +13,7 @@ import { RULES_FAILED, rulesFrom } from "./rules.mjs";
 import { formatMemories, listMemories, matchMemories, triggerLabel, triggerTest } from "./memories.mjs";
 import { CAP, COMPACT_STEP, COMPACT_THRESHOLD, SHORT_PROMPT, emptySessionNotes, overCapNotes, readPrompt, readSessionNotes, repoRoot } from "./notes.mjs";
 import { SESSION_TODOS } from "./todos.mjs";
-import { joinBlocks, promptFlags, promptNoteBlocks, sessionBlocks, sessionRoster, statusNoteBlock, statusShown, subagentBlocks, triageBlock } from "./inject.mjs";
+import { joinBlocks, promptFlags, promptNoteBlocks, sessionBlocks, sessionDataBlocks, sessionRoster, statusNoteBlock, statusShown, subagentBlocks, triageBlock } from "./inject.mjs";
 
 export const MOMENTS = ["session", "prompt", "subagent"];
 export const PREVIEW_PROMPT_MAX = 4000;
@@ -120,7 +120,8 @@ function rulesPart(db, cwd, role, dbError) {
   return { rules: r.lines, items: r.shown.map((x) => ({ kind: "rule", id: x.id, trigger: x.audience, text: x.text })) };
 }
 
-// The session start moment. { blocks, excluded, injected: { memories, notes } (ids a later prompt skips) }.
+// The session start moment: the start hook's blocks, then the data hook's. { blocks, excluded,
+// injected: { memories, notes } (ids a later prompt skips) }.
 async function sessionPart(db, cwd, differs, dbError) {
   const repo = repoRoot(cwd);
   const excluded = [];
@@ -162,8 +163,10 @@ async function sessionPart(db, cwd, differs, dbError) {
     }
   } else differs.push("AGENTS_CREW_NOTES=off here: no memories, todos or notes.");
 
-  const built = sessionBlocks({ crew, t, ui, notes, reportSession: SESSION_PLACEHOLDER, source: "startup", rules, logNote: logDirFor(cwd).refused ? LOG_DIR_NOTE : "", items: { ...items, rules: ruleItems } });
-  const blocks = statusShown("startup") ? [...built.blocks, statusNoteBlock()] : built.blocks;
+  const start = sessionBlocks({ crew, t, ui, notes, reportSession: SESSION_PLACEHOLDER, source: "startup", rules, logNote: logDirFor(cwd).refused ? LOG_DIR_NOTE : "", items: { rules: ruleItems } });
+  // Notes off is not a failed read (null).
+  const built = sessionDataBlocks({ notes: notesOn() ? notes : undefined, items });
+  const blocks = [...start.blocks, ...(statusShown("startup") ? [statusNoteBlock()] : []), ...built.blocks];
   const injected = { memories: [], notes: [] };
   if (items) {
     injected.memories = notes.memories.shown.map((m) => m.id).slice(0, built.memories);
@@ -232,28 +235,31 @@ async function promptPart(db, cwd, value, differs, dbError) {
 
 function subagentPart(db, cwd, role, differs, dbError) {
   if (agentCatalog().disabled.has(role)) differs.push(`${role} is disabled: the lead is told not to dispatch it.`);
-  let memoryLines = [];
+  let memories = null;
+  let repo;
   let items;
-  let excluded = [];
   const { rules, items: ruleItems } = rulesPart(db, cwd, role, dbError);
   if (notesOn() && (db || dbError)) {
     try {
       if (dbError) throw dbError;
-      const repo = repoRoot(cwd);
-      const matched = matchMemories(db, { repo, event: "subagent", role });
-      memoryLines = formatMemories(matched);
-      items = { memories: memoryItems(matched.shown, triggerTest("subagent", { role })) };
-      excluded = excludedMemories(db, repo, {
-        shown: matched.shown.map((m) => m.id),
-        cutIds: matched.cutIds,
-        cutReason: "over the memory limit of a subagent",
-        missReason: (m) => `no trigger for ${role}: ${m.triggers.map(triggerLabel).join(", ")}`,
-      });
+      repo = repoRoot(cwd);
+      memories = matchMemories(db, { repo, event: "subagent", role });
+      items = { memories: memoryItems(memories.shown, triggerTest("subagent", { role })) };
     } catch {
       differs.push("crew.db could not be read as it is, so memories are left out. A chat may still load them.");
     }
   }
-  return { blocks: subagentBlocks({ t: toolkit(cwd), agentType: subagentType(role), memoryLines, rules, items: { ...items, rules: ruleItems } }), excluded };
+  const blocks = subagentBlocks({ t: toolkit(cwd), agentType: subagentType(role), memories, rules, items: { ...items, rules: ruleItems } });
+  if (!memories) return { blocks, excluded: [] };
+  const ids = memories.shown.map((m) => m.id);
+  const kept = blocks.find((b) => b.id === "memories")?.items?.length ?? 0;
+  const excluded = excludedMemories(db, repo, {
+    shown: ids.slice(0, kept),
+    cutIds: [...ids.slice(kept), ...memories.cutIds],
+    cutReason: "over the memory limit of a subagent, or left out to stay within the context limit",
+    missReason: (m) => `no trigger for ${role}: ${m.triggers.map(triggerLabel).join(", ")}`,
+  });
+  return { blocks, excluded };
 }
 
 // repo: one the dashboard lists (the caller checks). role: a known role id, for "subagent".

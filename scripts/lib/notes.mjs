@@ -19,9 +19,9 @@ export const SCOPES = ["repo", "global"];
 export const SOURCES = ["lead", "user"];
 export const MAX_TEXT = 300;
 export const CAP = 40; // per repo and for global
-export const DEFAULT_CONTEXT_CHARS = 2400; // about 600 tokens of notes; memories and todos have their own limits
+export const DEFAULT_CONTEXT_CHARS = 4000; // about 1000 tokens of notes; memories and todos have their own limits
 export const TODO_TEXT = 120; // chars of each todo shown at session start
-export const DEFAULT_CONTEXT_NOTES = 4;
+export const DEFAULT_CONTEXT_NOTES = 12; // so that the characters are the limit for notes of normal length
 export const DEFAULT_CATEGORY = "general";
 export const DEFAULT_IMPORTANCE = 3;
 export const MAX_KEYWORDS = 8;
@@ -608,11 +608,12 @@ export function readNoteState(session) {
   }
 }
 
-// Notes left out of the session context after all (size limit): a prompt may still inject them.
-export function forgetInjected(session, ids) {
-  if (!session || !ids.length) return;
+// Notes and memories left out of the session context after all (size limit): a prompt may still inject them.
+export function forgetInjected(session, ids, memoryIds = []) {
+  if (!session || (!ids.length && !memoryIds.length)) return;
   const st = readNoteState(session);
   st.injected = st.injected.filter((id) => !ids.includes(id));
+  st.memories = st.memories.filter((id) => !memoryIds.includes(id));
   writeNoteState(session, st);
 }
 
@@ -762,8 +763,9 @@ export function readPrompt(db, repo, prompt, st, mem, { skip } = {}) {
   let found = [];
   let rest = [];
   if (!short) {
-    const hits = searchNotes(db, { repo, query: prompt, limit: 8, skip });
-    const fresh = hits.filter((n) => !st.injected.includes(n.id));
+    // The ids already injected must not fill the limit: a session start injects more of them than it.
+    const hits = searchNotes(db, { repo, query: prompt, limit: 8 + st.injected.length, skip });
+    const fresh = hits.filter((n) => !st.injected.includes(n.id)).slice(0, 8);
     const room = Math.max(0, 3 - matched.shown.length);
     found = fresh.slice(0, room);
     rest = fresh.slice(room);
@@ -864,12 +866,26 @@ export const COMPACT_LINE = "Context was just compacted. Before continuing, save
 
 export const emptySessionNotes = () => ({ state: "on", count: 0, shown: 0, lines: [], todos: { count: 0, lines: [] }, memories: { count: 0, lines: [], pending: 0 } });
 
+// The counts and categories of a session start: what its status summary and store rules need. No writes.
+// skip: note ids to leave out (notes a prune drops).
+export async function readSessionSummary(db, repo, { skip } = {}) {
+  const mem = await import("./memories.mjs");
+  const td = await import("./todos.mjs");
+  const count = db
+    .prepare("SELECT id FROM note WHERE (scope='global' OR (scope='repo' AND repo IS ?)) AND (expires IS NULL OR expires >= ?)")
+    .all(repo ? canonRepo(repo) : null, nowIso())
+    .filter((r) => !skip?.has(Number(r.id))).length;
+  const categories = listCategories(db, repo, { skip }).slice(0, 10).map((x) => cleanText(`${x.category}(${x.count})`));
+  return { state: "on", count, categories, todos: { count: td.pendingTodos(db, repo).length }, memories: { count: mem.countMemories(db, repo), pending: mem.countPending(db, repo) } };
+}
+
 // What session start shows, read from the DB. No writes. skip: note ids to leave out (preview only).
 export async function readSessionNotes(db, repo, maxChars = DEFAULT_CONTEXT_CHARS, { skip } = {}) {
   const mem = await import("./memories.mjs");
   const td = await import("./todos.mjs");
+  const summary = await readSessionSummary(db, repo, { skip });
   const matched = mem.matchMemories(db, { repo, event: "session" });
-  const memories = { count: mem.countMemories(db, repo), lines: mem.formatMemories(matched), pending: mem.countPending(db, repo), shown: matched.shown, cutIds: matched.cutIds };
+  const memories = { ...summary.memories, lines: mem.formatMemories(matched), shown: matched.shown, cutIds: matched.cutIds };
   const pending = td.pendingTodos(db, repo);
   const first = pending.slice(0, td.SESSION_TODOS);
   const long = first.some((r) => r.text.length > TODO_TEXT);
@@ -877,16 +893,12 @@ export async function readSessionNotes(db, repo, maxChars = DEFAULT_CONTEXT_CHAR
   const header = `TODO (${first.length} of ${pending.length} pending${long ? "; full text: crew todo list" : ""}):`;
   const todos = { count: pending.length, lines: first.length ? [header, ...first.map((r) => td.todoLine(short(r)))] : [], shown: first, cut: pending.slice(first.length) };
   const c = contextNotes(db, repo, maxChars, { touch: false, skip });
-  const categories = listCategories(db, repo, { skip }).slice(0, 10).map((x) => cleanText(`${x.category}(${x.count})`));
-  return { state: "on", count: c.count, shown: c.shown, lines: c.lines, ids: c.ids, categories, todos, memories };
+  return { ...summary, shown: c.shown, lines: c.lines, ids: c.ids, todos, memories };
 }
 
-// For session start. Fail-soft: never throws. Does not create the DB: with no DB file there is
-// nothing to show. Returns { state: "on", count, shown, lines, categories, todos: { count, lines },
-// memories: { count, lines, pending } } or { state: "unsupported" } or null. Each has its own budget, so
-// none takes another's room: memories ALWAYS_CAP and ALWAYS_CHARS, todos SESSION_TODOS lines of TODO_TEXT
-// chars, notes maxChars.
-export async function sessionNotes(cwd, maxChars = DEFAULT_CONTEXT_CHARS, session) {
+// read(db, repo) for a session start hook. Fail-soft: never throws. Does not create the DB: with no DB file
+// there is nothing to show. Returns its result, { state: "unsupported" } or null.
+async function atSessionStart(cwd, read) {
   try {
     if (!sqliteVersionOk()) return { state: "unsupported" };
     const file = join(logDir(), "crew.db");
@@ -899,23 +911,7 @@ export async function sessionNotes(cwd, maxChars = DEFAULT_CONTEXT_CHARS, sessio
     const db = await openDb(file, { busyTimeout: HOOK_BUSY_MS });
     try {
       db.exec("PRAGMA busy_timeout=300");
-      const repo = repoRoot(cwd);
-      const mem = await import("./memories.mjs");
-      const td = await import("./todos.mjs");
-      soft(() => pruneNotes(db, { repo }));
-      soft(() => td.pruneTodos(db));
-      soft(() => mem.pruneMemories(db));
-      const found = await readSessionNotes(db, repo, maxChars);
-      const memoryIds = found.memories.shown.map((m) => m.id);
-      soft(() => mem.touchMemories(db, memoryIds));
-      soft(() => touchNotes(db, found.ids));
-      if (session && (found.ids.length || memoryIds.length)) {
-        const st = readNoteState(session);
-        st.injected = [...new Set([...st.injected, ...found.ids])];
-        st.memories = [...new Set([...st.memories, ...memoryIds])];
-        writeNoteState(session, st);
-      }
-      return found;
+      return await read(db, repoRoot(cwd));
     } finally {
       try {
         db.close();
@@ -927,3 +923,32 @@ export async function sessionNotes(cwd, maxChars = DEFAULT_CONTEXT_CHARS, sessio
     return e?.code === "NO_SQLITE" ? { state: "unsupported" } : null;
   }
 }
+
+// For session-start.mjs. Writes nothing: session-data.mjs runs at the same time and does the writes.
+// Returns { state: "on", count, categories, todos: { count }, memories: { count, pending } }.
+export const sessionSummary = (cwd) =>
+  atSessionStart(cwd, (db, repo) => readSessionSummary(db, repo, { skip: new Set(overCapNotes(db, [{ scope: "global", repo: null }, { scope: "repo", repo }])) }));
+
+// For session-data.mjs: prunes, reads, counts the uses and records the injected ids of the session.
+// Returns the summary plus { shown, lines, ids } for the notes and { lines, shown } for todos and memories.
+// Each has its own budget, so none takes another's room: memories ALWAYS_CAP and ALWAYS_CHARS, todos
+// SESSION_TODOS lines of TODO_TEXT chars, notes maxChars.
+export const sessionNotes = (cwd, maxChars = DEFAULT_CONTEXT_CHARS, session) =>
+  atSessionStart(cwd, async (db, repo) => {
+    const mem = await import("./memories.mjs");
+    const td = await import("./todos.mjs");
+    soft(() => pruneNotes(db, { repo }));
+    soft(() => td.pruneTodos(db));
+    soft(() => mem.pruneMemories(db));
+    const found = await readSessionNotes(db, repo, maxChars);
+    const memoryIds = found.memories.shown.map((m) => m.id);
+    soft(() => mem.touchMemories(db, memoryIds));
+    soft(() => touchNotes(db, found.ids));
+    if (session && (found.ids.length || memoryIds.length)) {
+      const st = readNoteState(session);
+      st.injected = [...new Set([...st.injected, ...found.ids])];
+      st.memories = [...new Set([...st.memories, ...memoryIds])];
+      writeNoteState(session, st);
+    }
+    return found;
+  });

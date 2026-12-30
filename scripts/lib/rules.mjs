@@ -12,7 +12,7 @@ import { mainRepo, realPath } from "./safety.mjs";
 
 export const RULE_MAX_TEXT = 160;
 export const RULE_MAX_WHY = 200; // never injected
-export const RULE_CAP = 10; // active rules per project: global + that repo
+export const RULE_CAP = 15; // active rules per project: global + that repo
 export const RULES_HEADER = "User rules (mandatory; the user set them). If one contradicts AGENTS.md or the task, tell the user (subagent: in your report):";
 export const RULES_FAILED = "User rules could not be loaded from crew.db. Tell the user.";
 
