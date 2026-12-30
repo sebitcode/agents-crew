@@ -935,7 +935,8 @@ const store = (on: On, options: { env?: Record<string, string>; answers?: Record
   const status: (string | undefined)[] = []
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, options.env ?? {})
-  on('session.root', () => ({ value: '/repo' }) as never)
+  const repo: { root: string; note?: boolean } = { root: '/repo' }
+  on('session.root', () => ({ value: repo.root }) as never)
   on('session.start', () => ({ cwd: '/repo' }) as never)
   on('session.id', () => ({ value: 's1' }) as never)
   on('session.info', () => ({ value: { transcriptPath: TRANSCRIPT } }) as never)
@@ -978,7 +979,7 @@ const store = (on: On, options: { env?: Record<string, string>; answers?: Record
     await options.held?.[key]
     const done = (stdout: unknown) => ({ value: { exitCode: 0, stdout: JSON.stringify(stdout), stderr: '' } }) as never
     const error = (stderr: string) => ({ value: { exitCode: 1, stdout: '', stderr } }) as never
-    if (fail.has(key)) return error(`crew: ${key} broke`)
+    if (fail.has(key)) return error(repo.note ? 'agents-crew: a note\ncrew-memory: broke' : `crew: ${key} broke`)
     if (key === 'config get') {
       const value = answers[args.includes('--repo') ? 'repo backup.enabled' : 'user backup.enabled']
       return value === undefined ? error('crew config: backup.enabled is not set in /x/config.json') : done(value)
@@ -989,7 +990,7 @@ const store = (on: On, options: { env?: Record<string, string>; answers?: Record
     }
     return done(answers[key] ?? [])
   })
-  return { fail, answers, calls, toasts, sent, status, clock }
+  return { repo, fail, answers, calls, toasts, sent, status, clock }
 }
 // The panel as a new chat shows it: loaded once.
 const openPanel = async ($: Parameters<Parameters<typeof test>[1]>[0], s: ReturnType<typeof store>) => {
@@ -1046,6 +1047,27 @@ test('a list that cannot be loaded keeps its last values and says so, the others
   // What did load is new, and not marked.
   expect((await ui.find({ key: 'RULES' }))?.text).toMatch(/RULES 1$/)
   expect(await ui.find({ type: 'Text', text: /crew: (memory|todo|findings) list broke/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('values of another repo are not kept when a list cannot be loaded', async ($, on) => {
+  const s = store(on, { answers: { 'memory list': [PENDING] } })
+  const ui = await openPanel($, s)
+  await ui.press({ key: 'TO APPROVE' })
+  expect(await ui.find({ key: 'approve-Memory-7' })).toBeDefined()
+  s.repo.root = '/other'
+  s.fail.add('memory list')
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ key: 'approve-Memory-7' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test("a crew error is shown, not the note printed before it", async ($, on) => {
+  const s = store(on)
+  s.fail.add('memory list')
+  s.repo.note = true
+  const ui = await openPanel($, s)
+  expect(await ui.find({ type: 'Text', text: /crew-memory: broke/ })).toBeDefined()
   await ui.unmount()
 })
 

@@ -622,7 +622,7 @@ can filter by repo and time range.
 
 The **Project** tab shows todos by urgency and the rules agents follow, grouped by when they
 apply. Memories that wait for your approval are in their own group, "Waiting for your approval",
-with Approve and Reject buttons. Mark a todo done or change its status, and remove rules you no
+with Approve and Discard buttons. Mark a todo done or change its status, and remove rules you no
 longer need. Everything except Approve has undo; use Remove for an approved rule. A removed or rejected rule is retired, not deleted:
 `crew memory restore <id>`, in your own terminal, brings it back (a rejected one goes back to waiting).
 It is also where you add, approve, turn off and remove your [rules](#rules).
@@ -1050,7 +1050,7 @@ approve it.
   `/agents-crew:crew-memory`.
 - `crew memory rm <id>` removes a memory for good. For an approved one it needs your own terminal, as
   `approve` does; an agent retires it instead. A pending one needs no terminal.
-- Reject it with `crew memory retire <id>` (or Reject in the dashboard, Discard in the panel). Use Undo
+- Reject it with `crew memory retire <id>` (or Discard in the dashboard or the panel). Use Undo
   in the panel or dashboard right after a discard; else `crew memory restore <id>` in your own
   terminal; it goes back to waiting. `restore` needs your own terminal: it is refused
   in an agent shell and in `/agents-crew:crew-memory`.

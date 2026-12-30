@@ -20,6 +20,7 @@ export type Learned = { at: number; pressure: number } // the last Learn press
 export type List = 'memories' | 'rules' | 'todos' | 'notes' | 'ideas' | 'findings'
 export type FindingCounts = { total: number; serious: number; other: number } // serious: security
 export type Info = {
+  repo: string // the session's folder that the lists belong to
   version: string
   mode: string
   memories: Item[]

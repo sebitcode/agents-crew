@@ -190,7 +190,7 @@ async function runCrew($: EngineInterface, args: string[], timeoutMs = 15000): P
   if (r.exitCode !== 0) {
     const lines = r.stderr.trim().split('\n')
     // crew's own line, not a note printed before it.
-    throw new Error(clean(lines.find(l => l.startsWith('crew ')) ?? lines[0] ?? '') || `crew ${args[0]} failed`)
+    throw new Error(clean(lines.find(l => /^crew[ :-]/.test(l)) ?? lines[0] ?? '') || `crew ${args[0]} failed`)
   }
   return r.stdout
 }
@@ -218,10 +218,12 @@ async function loadInfo($: EngineInterface): Promise<void> {
   const h = await home($)
   const mode = (await $.env.get('AGENTS_CREW_MODE')) ?? 'strict'
   const version = (await ownVersion($).catch(() => '')) || '?'
-  const last = await read($, info)
+  const cwd = await $.session.root()
+  // Values of another repo are never kept: they could be approved here.
+  const stored = await read($, info)
+  const last = stored?.repo === cwd ? stored : null
   const failed: List[] = []
   let error: string | null = null
-  const cwd = await $.session.root()
   // Each list on its own: one that cannot be loaded keeps its last values and is named in `failed`.
   async function load<T>(name: List, kept: T, get: () => Promise<T>): Promise<T> {
     try {
@@ -306,7 +308,7 @@ async function loadInfo($: EngineInterface): Promise<void> {
   // On is the normal state and needs no row.
   if (isGuardOff) system.push({ name: 'Bg guard', state: 'off', note: '', about: ABOUT.guard })
   const next: Info = {
-    version, mode, memories: memory.pending, rules: rule.pending, todos, activeRules: rule.active, activeMemories: memory.active,
+    repo: cwd, version, mode, memories: memory.pending, rules: rule.pending, todos, activeRules: rule.active, activeMemories: memory.active,
     notes, ideas, findings: due.list, findingsCut: due.cut, failed, system, blocks, needsBlocks, error,
   }
   await update($, info, () => next)
