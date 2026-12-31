@@ -130,6 +130,9 @@ button.ln-b:focus-visible{outline-offset:-2px}
 .ln-w{display:flex;flex-wrap:wrap;gap:0 10px;align-items:baseline;min-width:0}
 .ln-c{color:var(--muted);font-size:12px;font-weight:400;overflow-wrap:anywhere}
 .ln-c.ln-bad{color:var(--blocked)}
+.ln-top{display:flex;gap:8px;align-items:center}
+.ln-top>.ln-h{flex:1 1 auto;min-width:0}
+.ln-top>button{flex:none}
 .ln-body{padding:4px 0 16px}
 .ln-body[hidden]{display:none}
 .ln-body>section.panel{background:none;border:0;padding:0;margin:0 0 12px}
@@ -509,35 +512,60 @@ button.ln-b:focus-visible{outline-offset:-2px}
   .cx button,.cx select,.cx input[type=text],.cx-fold>summary,.sx-inj summary,#sx-injall summary{min-height:44px}
   .cx button.sx-plain{min-height:44px;min-width:44px}
 }
-/* Project tab: rules, todos and memories. Same tokens; every class starts with p- to leave the other tabs alone. */
+/* Needs you: what waits for the user, in one list. Classes start with n-. */
+.n-head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:4px}
+.n-head #p-q{margin-left:auto}
+.n-num{color:var(--muted);font-weight:500}
+.n-tab{margin-left:6px;padding:0 7px;border-radius:999px;background:var(--raised);border:1px solid var(--line-control);color:var(--fg);font-size:12px;font-variant-numeric:tabular-nums}
+.n-tab[hidden]{display:none}
+.n-list{list-style:none;margin:0;padding:0}
+.n-list[hidden]{display:none}
+.n-list>li{display:grid;grid-template-columns:62px minmax(0,1fr);gap:2px 10px;padding:10px 0;border-top:1px solid var(--line);align-items:start}
+.n-list>li>*{grid-column:2;min-width:0}
+.n-list>li>.n-type{grid-column:1;grid-row:1;color:var(--muted);font-size:12px;padding-top:4px}
+.p-root .n-list .p-item{padding:0;border:0}
+.n-more{margin:4px 0 8px 72px}
+.n-more[hidden]{display:none}
+.n-state{margin:4px 0}
+.n-state:empty{display:none}
+.n-one{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin:4px 0 12px}
+.n-one[hidden]{display:none}
+/* A finding is a row here, not a box. */
+.find-list .n-type{display:none}
+.n-list>li.find-item{background:none;border:0;border-top:1px solid var(--line);border-radius:0}
+.n-list .find-row{padding:2px 6px;margin:0 -6px;width:calc(100% + 12px)}
+.n-list .find-body,.n-list .find-stay{padding-left:0;padding-right:0}
+.n-list .find-body{border:0}
+.note-text{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+@media (max-width:560px){
+  .n-head #p-q{width:100%;margin:0}
+  .n-list>li{grid-template-columns:minmax(0,1fr)}
+  .n-list>li>*,.n-list>li>.n-type{grid-column:1;grid-row:auto}
+  .n-list>li>.n-type{padding:0}
+  .n-more{margin-left:0}
+  .p-root .p-item.p-rule{grid-template-columns:minmax(0,1fr)}
+  .p-item.p-rule>button{justify-self:start}
+}
+/* Project: rules, todos and memories. Same tokens; every class starts with p- to leave the other places alone. */
 .p-root{container-type:inline-size}
 .p-root .sub{font-size:12px}
 .p-root button,.p-root select,.p-root summary{scroll-margin-bottom:96px}
-.p-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:12px}
-.p-bar label{max-width:100%}
-.p-bar select{max-width:min(100%,260px);min-width:0}
-.p-bar input[type=search]{font:inherit;color:var(--fg);background:var(--raised);border:1px solid var(--line-control);border-radius:var(--r-sm);min-height:36px;padding:4px 12px;width:min(100%,260px)}
-.p-bar input::placeholder{color:var(--muted);opacity:1}
-.p-two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--gap);align-items:start}
-.p-seg{display:none}
+#p-q{font:inherit;color:var(--fg);background:var(--raised);border:1px solid var(--line-control);border-radius:var(--r-sm);min-height:36px;padding:4px 12px;width:min(100%,260px)}
+#p-q::placeholder{color:var(--muted);opacity:1}
 .p-tog button{color:var(--muted)}
 .p-tog button[aria-pressed=true]{color:var(--fg);border-color:var(--accent);font-weight:600;box-shadow:inset 0 -2px var(--accent)}
-.p-head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between}
+.p-tog{margin:0}
 .p-h{font-size:15px;margin:0;color:var(--fg);text-transform:none;letter-spacing:-.011em}
 .p-h:focus{outline:none}
 .p-h:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.p-group{margin-top:18px}
+.p-group{margin-top:14px}
 .p-group-head{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;border-bottom:1px solid var(--line);padding-bottom:6px}
-.p-group h3{font-size:13px;margin:0;font-weight:600;color:var(--muted)}
+.p-group h4{font-size:13px;margin:0;font-weight:600;color:var(--muted)}
 .p-list{list-style:none;margin:0;padding:0}
 .p-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 10px;padding:10px 0;border-bottom:1px solid var(--line);align-items:start}
 .p-item.p-rule{grid-template-columns:minmax(0,1fr) auto}
-/* User rules (r-), the first section of the tab. Status, audience and warnings are always spelled out. */
-#p-urules-panel{margin-bottom:var(--gap)}
-.r-intro,.r-count{margin:4px 0 0;overflow-wrap:anywhere}
-.r-count{font-weight:600}
-.r-add{margin-top:10px}
-.r-add summary{cursor:pointer;min-height:36px;padding:6px 0;color:var(--accent);font-weight:500}
+/* User rules (r-). Status, audience and warnings are always spelled out. */
+.r-intro,.r-count{margin:0 0 8px;overflow-wrap:anywhere}
 .r-form{max-width:720px;padding-top:6px}
 .a-field.r-field textarea{font-family:inherit;font-size:inherit;min-height:56px}
 .a-field.r-field select{display:block;max-width:100%}
@@ -556,8 +584,6 @@ button.ln-b:focus-visible{outline-offset:-2px}
 .r-text{margin:0;overflow-wrap:anywhere;white-space:pre-wrap}
 .r-item .p-why{margin:0}
 .r-full{margin:4px 0;font-size:12px;color:var(--running)}
-.r-fold{margin-top:8px}
-.r-fold summary{cursor:pointer;min-height:32px;padding:6px 0;font-size:13px;font-weight:600;color:var(--muted)}
 .r-text:focus{outline:none}
 .r-text:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .r-warn{margin:6px 0;border:1px solid var(--running);border-radius:var(--r-sm);padding:6px 10px;overflow-wrap:anywhere}
@@ -568,21 +594,15 @@ button.ln-b:focus-visible{outline-offset:-2px}
   .p-root .r-acts button.p-sm{min-height:32px}
   .p-root .r-acts button.primary{margin-left:8px}
 }
-@media (pointer:coarse){.p-root .r-acts button.p-sm,.r-fold summary{min-height:44px}}
+@media (pointer:coarse){.p-root .r-acts button.p-sm{min-height:44px}}
 .r-edit{margin-top:8px;background:var(--raised);border-radius:var(--r-sm);padding:10px 12px}
 .r-edit .a-field textarea,.r-edit .a-field select{background:var(--panel)}
-@media (pointer:coarse){.r-add summary,.a-field.r-field select{min-height:44px}}
+@media (pointer:coarse){.a-field.r-field select{min-height:44px}}
 .p-item.p-wait{display:flex;flex-wrap:wrap}
 .p-wait-text{flex:1 1 260px;min-width:0}
-.p-wait .p-more{flex:1 1 100%}
-.p-wait .p-clip{display:block;overflow:visible}
+.p-wait .r-err{flex:1 1 100%}
 .p-why{margin:2px 0;font-size:12px;overflow-wrap:anywhere}
 .p-acts{display:flex;gap:8px}
-[data-sec=wait] h3{color:var(--fg)}
-.p-root button.p-tick{width:28px;height:28px;min-height:28px;padding:0;border-radius:50%;color:var(--done);display:grid;place-items:center}
-.p-tick svg{width:14px;height:14px;opacity:0}
-.p-tick:hover svg,.p-tick:focus-visible svg{opacity:.4}
-.p-tick.on svg{opacity:1}
 .p-root button[aria-disabled=true]{opacity:.6;cursor:progress}
 .p-root button.p-open{display:block;width:100%;background:none;border:0;padding:3px 0;min-height:28px;text-align:left;overflow-wrap:anywhere;white-space:pre-wrap}
 .p-root button.p-open:hover{color:var(--accent)}
@@ -594,7 +614,6 @@ button.ln-b:focus-visible{outline-offset:-2px}
 .p-more p{margin:0;overflow-wrap:anywhere}
 .p-status{display:flex;flex-wrap:wrap;gap:6px}
 .p-status button{background:var(--panel)}
-.p-badge{white-space:normal}
 .p-meta{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:center}
 .p-repo{display:inline-flex;gap:6px;align-items:center;min-width:0;max-width:100%;font-size:12px;font-weight:500;color:var(--fg)}
 .p-root button.p-repo{background:none;border:0;padding:0;min-height:24px}
@@ -603,16 +622,6 @@ button.ln-b:focus-visible{outline-offset:-2px}
 .p-dot{flex:none;width:8px;height:8px;border-radius:50%;border:2px solid var(--muted)}
 .p-c0{background:var(--rp0);border-color:var(--rp0)}.p-c1{background:var(--rp1);border-color:var(--rp1)}.p-c2{background:var(--rp2);border-color:var(--rp2)}
 .p-c3{background:var(--rp3);border-color:var(--rp3)}.p-c4{background:var(--rp4);border-color:var(--rp4)}.p-c5{background:var(--rp5);border-color:var(--rp5)}
-.p-repo-head{display:flex;gap:4px;align-items:center;padding:8px 0 4px}
-.p-repo-head h4{margin:0;min-width:0;display:flex}
-.p-repo-head .p-repo{font-size:13px;font-weight:600}
-.p-repo-head .sub{margin-left:4px}
-.p-root button.p-fold{flex:none;width:28px;height:28px;min-height:28px;padding:0;background:none;border:0;color:var(--muted);display:grid;place-items:center}
-.p-root button.p-fold[aria-disabled=true]{opacity:1;cursor:default}
-.p-fold svg{width:14px;height:14px}
-.p-fold[aria-expanded=true] svg{transform:rotate(90deg)}
-.p-by-repo+.p-by-repo{margin-top:8px}
-.p-done summary{min-height:28px;padding:2px 0}
 .p-toast{position:sticky;bottom:12px;margin:12px 0 0;border:1px solid var(--line-control);border-radius:var(--r);background:var(--raised);padding:10px 14px;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between}
 .p-toast[hidden]{display:none}
 .p-toast.p-failed{border-color:var(--blocked)}
@@ -621,14 +630,8 @@ button.ln-b:focus-visible{outline-offset:-2px}
 .p-sk{height:14px;border-radius:4px;background:var(--line-control);opacity:.35;margin:0 0 14px;animation:p-pulse 1.4s ease-in-out infinite alternate}
 @keyframes p-pulse{to{opacity:.15}}
 @media (max-width:480px){.tabs [role=tab]{padding:4px 7px}}
-@container (max-width:760px){
-  .p-two{grid-template-columns:minmax(0,1fr)}
-  .p-seg{display:flex;gap:8px;margin-bottom:12px}
-  .p-seg button{flex:1 1 auto}
-  .p-two[data-side=todos]>.p-rules,.p-two[data-side=rules]>.p-todos{display:none}
-}
-@media (pointer:coarse){.p-root button.p-fold{width:44px;height:44px;min-height:44px}.p-root button.p-sm,.p-toast button.p-sm,.p-root button.p-open,.p-root button.p-repo,.p-bar input[type=search]{min-height:44px}.p-root button.p-tick{width:44px;height:44px;min-height:44px}}
-/* Ideas tab. Same tokens; every class starts with idea- to leave the other tabs alone. The scene is the hero. */
+@media (pointer:coarse){.p-root button.p-sm,.p-toast button.p-sm,.p-root button.p-open,.p-root button.p-repo,#p-q{min-height:44px}}
+/* Ideas. Same tokens; every class starts with idea- to leave the other tabs alone. The scene is the hero. */
 .ideas [hidden]{display:none!important}
 .idea-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:12px}
 .idea-bar label{max-width:100%;min-width:0}
@@ -636,16 +639,16 @@ button.ln-b:focus-visible{outline-offset:-2px}
 .ideas button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);font-weight:600;box-shadow:inset 0 -2px var(--accent)}
 .idea-round{margin-top:28px}
 .idea-round:first-child{margin-top:0}
-.idea-round h2{font-size:20px;line-height:1.35;margin:0 0 2px;color:var(--fg);text-transform:none;letter-spacing:-.011em;overflow-wrap:anywhere}
+.idea-round h4{font-size:16px;line-height:1.35;margin:0 0 2px;color:var(--fg);text-transform:none;letter-spacing:-.011em;overflow-wrap:anywhere}
 .idea-wish,.idea-when{margin:0 0 4px;color:var(--muted);overflow-wrap:anywhere}
 .idea-when{font-size:12px;margin-bottom:10px}
 .idea-round>div{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,440px),1fr));gap:var(--gap);align-items:start}
 .idea-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:20px;margin:0;min-width:0;overflow-wrap:anywhere}
 .idea-card[data-status=discarded]{background:none;border:1px dashed var(--line-control)}
-.idea-card[data-status=discarded] :is(h3,.idea-scene,.idea-extra){color:var(--muted)}
-.idea-card h3{margin:0;font-size:16px;line-height:1.35;font-weight:600}
-.idea-card h3:focus{outline:none}
-.idea-card h3:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.idea-card[data-status=discarded] :is(h5,.idea-scene,.idea-extra){color:var(--muted)}
+.idea-card h5{margin:0;font-size:16px;line-height:1.35;font-weight:600}
+.idea-card h5:focus{outline:none}
+.idea-card h5:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .idea-meta{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;margin:4px 0 12px;font-size:12px;color:var(--muted)}
 .idea-dots{display:inline-flex;gap:3px;margin-right:6px}
 .idea-dots i{width:7px;height:7px;border-radius:50%;border:1px solid currentColor}
@@ -696,12 +699,11 @@ button.ln-b:focus-visible{outline-offset:-2px}
   .idea-bar label{display:flex;flex-direction:column;align-items:stretch;gap:2px}
   .idea-bar select{width:100%;max-width:100%}
 }
-/* Findings tab. Same tokens; every class starts with find-. */
+/* Findings. Same tokens; every class starts with find-. */
 .find-root [hidden]{display:none!important}
 .find-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:12px}
 .find-bar label{max-width:100%;min-width:0}
 .find-bar select{max-width:min(100%,260px);min-width:0}
-.find-open{margin:0 0 8px;font-size:12px}
 .find-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
 .find-item{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);min-width:0;overflow-wrap:anywhere}
 .find-h{margin:0;font-size:14px;font-weight:400}
@@ -791,7 +793,7 @@ button.ln-b:focus-visible{outline-offset:-2px}
   <header>
     <h1>Agents Crew</h1>
     <div class="tabs" role="tablist" aria-label="Dashboard views">
-      <button type="button" role="tab" id="tab-project" aria-selected="true" aria-controls="view-project" tabindex="0">Project</button>
+      <button type="button" role="tab" id="tab-project" aria-selected="true" aria-controls="view-project" tabindex="0">Project<span class="n-tab" id="n-tab" hidden><span id="n-tab-n"></span><span class="sr"> need you</span></span></button>
       <button type="button" role="tab" id="tab-chats" aria-selected="false" aria-controls="view-chats" tabindex="-1">Chats</button>
       <button type="button" role="tab" id="tab-crew" aria-selected="false" aria-controls="view-crew" tabindex="-1">Crew</button>
     </div>
@@ -810,34 +812,124 @@ button.ln-b:focus-visible{outline-offset:-2px}
   <div id="outdated" role="status"></div>
 
   <div id="view-project" role="tabpanel" aria-labelledby="tab-project">
-  <section class="panel ln-box" aria-label="Project">
-    <div class="ln">
-      <h2 class="ln-h"><button type="button" class="ln-b" id="ln-project" aria-expanded="false" aria-controls="lb-project"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Rules, todos and memories</span> <span class="ln-c" id="lc-project"></span></span></button></h2>
-      <div class="ln-body p-root" id="lb-project" hidden>
-    <div class="p-bar">
-      <label class="sr" for="p-q">Search rules, todos and memories</label>
-      <input type="search" id="p-q" placeholder="Search rules, todos, memories" maxlength="200" autocomplete="off">
+  <section class="panel p-root find-root" id="needs" aria-labelledby="needs-h">
+    <div class="n-head">
+      <h2 class="p-h" id="needs-h" tabindex="-1">Needs you <span class="n-num" id="needs-n"></span></h2>
+      <button type="button" class="p-sm" id="needs-more" hidden></button>
+      <label class="sr" for="p-q">Search this project</label>
+      <input type="search" id="p-q" placeholder="Search this project" maxlength="200" autocomplete="off">
     </div>
     <div class="banner" id="p-banner" hidden>
       <p style="margin:0 0 10px"><strong id="p-err-title"></strong> <span id="p-err-text"></span></p>
       <button type="button" class="primary" id="p-retry">Retry</button>
     </div>
-    <div class="panel" id="p-loading" aria-busy="true" hidden>
-      <p class="muted" style="margin:0 0 14px">Loading…</p>
+    <div class="banner" id="find-banner" hidden>
+      <p style="margin:0 0 10px"><strong id="find-err-title"></strong> <span id="find-err-text"></span></p>
+      <button type="button" id="find-retry">Retry</button>
+    </div>
+    <div id="p-loading" aria-busy="true" hidden>
+      <p class="sr">Loading…</p>
       <div class="p-sk" style="width:90%" aria-hidden="true"></div>
       <div class="p-sk" style="width:70%" aria-hidden="true"></div>
-      <div class="p-sk" style="width:82%" aria-hidden="true"></div>
-      <div class="p-sk" style="width:60%" aria-hidden="true"></div>
-      <div class="p-sk" style="width:76%" aria-hidden="true"></div>
     </div>
-    <div id="p-content" hidden>
-      <section class="panel" id="p-urules-panel" aria-labelledby="p-h-userrules">
-        <h2 class="p-h" id="p-h-userrules" tabindex="-1">Rules</h2>
-        <p class="muted r-intro">A rule is an instruction to agents, not enforcement: an agent can still get it wrong.</p>
-        <p class="r-count" id="r-count"></p>
-        <details class="r-add" id="r-add">
-          <summary>Add a rule</summary>
+    <p class="muted n-state" id="needs-state" hidden></p>
+    <div id="n-edit"></div>
+    <p class="r-full" id="needs-full" hidden></p>
+    <ul class="n-list" id="n-rules" aria-label="Rules to approve" hidden></ul>
+    <button type="button" class="p-sm n-more" id="n-more-rules" hidden></button>
+    <ul class="n-list" id="n-memories" aria-label="Memories to approve" hidden></ul>
+    <button type="button" class="p-sm n-more" id="n-more-memories" hidden></button>
+    <ul class="n-list" id="n-findings" aria-label="Serious findings" hidden></ul>
+    <button type="button" class="p-sm n-more" id="n-more-findings" hidden></button>
+    <ul class="n-list" id="n-todos" aria-label="Todos" hidden></ul>
+    <button type="button" class="p-sm n-more" id="n-more-todos" hidden></button>
+  </section>
+  <p class="n-one" id="q-none" hidden><span>Nothing in this project matches.</span> <button type="button" id="q-chats"></button></p>
+  <section class="panel ln-box p-root" id="rest" aria-label="Everything else">
+    <div class="ln" id="lw-files">
+      <div class="ln-top">
+        <h3 class="ln-h"><button type="button" class="ln-b" id="ln-files" aria-expanded="false" aria-controls="lb-files"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Files</span> <span class="ln-c" id="lc-files"></span></span></button></h3>
+      </div>
+      <div class="ln-body as" id="lb-files" hidden>
+    <p class="muted" id="as-locked" hidden>Not shown while the page is read-only.</p>
+    <div id="as-choose" hidden></div>
+    <div id="as-main">
+      <div class="as-bar">
+        <label for="as-type">Type <select id="as-type"><option value="">All types</option><option value="image">Images</option><option value="video">Video</option><option value="audio">Audio</option><option value="text">Text</option></select></label>
+        <label for="as-folder">Folder <select id="as-folder"><option value="">All folders</option></select></label>
+        <label for="as-sort">Sort by <select id="as-sort"><option value="date">Date</option><option value="size">Size</option></select></label>
+        <label for="as-q" id="as-q-box">Name <input type="search" id="as-q" autocomplete="off" maxlength="200"></label>
+      </div>
+      <div class="banner" id="as-banner" hidden>
+        <p style="margin:0 0 10px" role="alert"><strong id="as-err-title"></strong> <span id="as-err-text"></span></p>
+        <button type="button" id="as-retry">Retry</button>
+      </div>
+      <p class="muted" id="as-nogit" role="status" hidden></p>
+      <p class="muted" id="as-loading" role="status" hidden></p>
+      <p class="muted" id="as-none" role="status" hidden></p>
+      <div class="n-one muted" id="as-nomatch" hidden>
+        <span role="status">No file matches these filters.</span>
+        <button type="button" id="as-clear">Clear filters</button>
+      </div>
+      <p class="muted as-line" id="as-truncated" hidden></p>
+      <p class="muted as-line" id="as-hidden" hidden></p>
+      <p class="muted as-line" id="as-count" role="status" hidden></p>
+      <ul class="as-grid" id="as-list" aria-label="Files"></ul>
+      <p class="more"><button type="button" id="as-more" hidden>Show more</button></p>
+      <p class="as-status" id="as-status" role="status"></p>
+    </div>
+    <dialog class="as-dialog" id="as-dialog" aria-labelledby="as-dlg-title">
+      <h2 id="as-dlg-title"></h2>
+      <div class="as-checker as-stage" id="as-dlg-box"></div>
+      <div class="as-acts">
+        <button type="button" id="as-prev">Previous</button>
+        <button type="button" id="as-next">Next</button>
+        <button type="button" id="as-dlg-copy">Copy path</button>
+        <button type="button" id="as-dlg-ref">Copy @path</button>
+        <button type="button" id="as-dlg-folder">Open folder</button>
+        <button type="button" id="as-close">Close</button>
+      </div>
+      <p class="as-status" id="as-dlg-status" role="status"></p>
+    </dialog>
+      </div>
+    </div>
+    <div class="ln" id="lw-findings">
+      <div class="ln-top">
+        <h3 class="ln-h"><button type="button" class="ln-b" id="ln-findings" aria-expanded="false" aria-controls="lb-findings"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Other findings</span> <span class="ln-c" id="lc-findings"></span></span></button></h3>
+      </div>
+      <div class="ln-body find-root" id="lb-findings" hidden>
+    <p class="muted" id="find-locked" hidden>Not shown while the page is read-only.</p>
+    <div id="find-main">
+      <div class="find-bar">
+        <label for="find-kind">Kind <select id="find-kind">
+          <option value="">All kinds</option><option value="security">Security</option><option value="bug">Bug</option><option value="ui">UI</option><option value="a11y">Accessibility</option><option value="performance">Performance</option><option value="quality">Quality</option><option value="docs">Docs</option><option value="test">Test</option>
+        </select></label>
+        <label for="find-severity">Severity <select id="find-severity">
+          <option value="">All severities</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
+        </select></label>
+        <label for="find-status">Status <select id="find-status">
+          <option value="todo">Open and fixed</option><option value="open">Open</option><option value="fixed">Fixed</option><option value="verified">Verified</option><option value="accepted">Accepted risk</option><option value="false_positive">False positive</option><option value="all">All</option>
+        </select></label>
+      </div>
+      <p class="muted" id="find-loading" hidden>Loading findings…</p>
+      <p class="n-one muted" id="find-there" hidden><span>Open critical and high findings are under Needs you.</span> <button type="button" id="find-go">Go there</button></p>
+      <p class="muted" id="find-empty" hidden><span id="find-none">No findings stored yet.</span> <span id="find-how">Ask in a chat: <code>review this project and save the findings</code>.</span></p>
+      <p class="n-one muted" id="find-nomatch" hidden><span id="find-nomatch-text">No finding matches these filters.</span> <button type="button" id="find-clear">Clear filters</button></p>
+      <p class="n-one muted" id="find-over" hidden><span id="find-over-text"></span> <button type="button" id="find-over-clear">Clear filters</button></p>
+      <ul class="find-list" id="find-list"></ul>
+    </div>
+      </div>
+    </div>
+    <div class="ln" id="lw-rules">
+      <div class="ln-top">
+        <h3 class="ln-h"><button type="button" class="ln-b" id="ln-rules" aria-expanded="false" aria-controls="lb-rules"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Rules</span> <span class="ln-c" id="lc-rules"></span></span></button></h3>
+        <button type="button" class="p-sm" id="r-open">Add a rule</button>
+      </div>
+      <div class="ln-body" id="lb-rules" hidden>
+        <div id="r-add" hidden>
           <form class="r-form" id="r-form" aria-label="Add a rule" novalidate>
+            <p class="muted r-intro">A rule is an instruction to agents, not enforcement: an agent can still get it wrong.</p>
+            <p class="r-count" id="r-count"></p>
             <div class="a-field r-field">
               <label for="r-text">Rule</label>
               <textarea id="r-text" rows="2" maxlength="160" required aria-describedby="r-text-num r-text-err"></textarea>
@@ -861,111 +953,25 @@ button.ln-b:focus-visible{outline-offset:-2px}
               <span class="hint" id="r-scope-hint"></span>
             </div>
             <p class="r-err" id="r-form-err"></p>
-            <button type="submit" class="primary" id="r-submit">Add rule</button>
+            <div class="a-row"><button type="submit" class="primary" id="r-submit">Add rule</button><button type="button" id="r-close">Close</button></div>
           </form>
-        </details>
+        </div>
         <div id="r-list"></div>
-      </section>
-      <div class="p-seg p-tog" role="group" aria-label="Visible list">
-        <button type="button" id="p-seg-todos" aria-pressed="true">Todos</button>
-        <button type="button" id="p-seg-rules" aria-pressed="false">Memories</button>
-      </div>
-      <div class="p-two" id="p-two" data-side="todos">
-        <section class="panel p-todos" aria-labelledby="p-h-todos">
-          <h2 class="p-h" id="p-h-todos" tabindex="-1">Todos</h2>
-          <div id="p-todos"></div>
-        </section>
-        <section class="panel p-rules" aria-labelledby="p-h-rules">
-          <div class="p-head">
-            <h2 class="p-h" id="p-h-rules" tabindex="-1">Memories agents follow</h2>
-            <span class="p-tog"><button type="button" class="p-sm" id="p-unused" aria-pressed="false">Not used recently (0)</button></span>
-          </div>
-          <div id="p-rules"></div>
-        </section>
       </div>
     </div>
+    <div class="ln" id="lw-memories">
+      <div class="ln-top">
+        <h3 class="ln-h"><button type="button" class="ln-b" id="ln-memories" aria-expanded="false" aria-controls="lb-memories"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Memories</span> <span class="ln-c" id="lc-memories"></span></span></button></h3>
+      </div>
+      <div class="ln-body" id="lb-memories" hidden>
+        <p class="p-tog" id="p-unused-box"><button type="button" class="p-sm" id="p-unused" aria-pressed="false">Not used recently (0)</button></p>
+        <div id="p-rules"></div>
       </div>
     </div>
-    <div class="ln">
-      <h2 class="ln-h"><button type="button" class="ln-b" id="ln-files" aria-expanded="false" aria-controls="lb-files"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Files</span> <span class="ln-c" id="lc-files"></span></span></button></h2>
-      <div class="ln-body as" id="lb-files" hidden>
-    <p class="muted" id="as-locked" hidden>Not shown while the page is read-only.</p>
-    <div id="as-choose" hidden></div>
-    <div id="as-main">
-      <div class="as-bar">
-        <label for="as-type">Type <select id="as-type"><option value="">All types</option><option value="image">Images</option><option value="video">Video</option><option value="audio">Audio</option><option value="text">Text</option></select></label>
-        <label for="as-folder">Folder <select id="as-folder"><option value="">All folders</option></select></label>
-        <label for="as-sort">Sort by <select id="as-sort"><option value="date">Date</option><option value="size">Size</option></select></label>
-        <label for="as-q">Name <input type="search" id="as-q" autocomplete="off" maxlength="200"></label>
+    <div class="ln" id="lw-ideas">
+      <div class="ln-top">
+        <h3 class="ln-h"><button type="button" class="ln-b" id="ln-ideas" aria-expanded="false" aria-controls="lb-ideas"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Ideas</span> <span class="ln-c" id="lc-ideas"></span></span></button></h3>
       </div>
-      <div class="banner" id="as-banner" hidden>
-        <p style="margin:0 0 10px" role="alert"><strong id="as-err-title"></strong> <span id="as-err-text"></span></p>
-        <button type="button" id="as-retry">Retry</button>
-      </div>
-      <p class="panel" id="as-nogit" role="status" hidden></p>
-      <p class="muted" id="as-loading" role="status" hidden></p>
-      <p class="panel" id="as-none" role="status" hidden></p>
-      <div class="panel" id="as-nomatch" hidden>
-        <p style="margin:0 0 10px" role="status">No asset matches these filters.</p>
-        <button type="button" id="as-clear">Clear filters</button>
-      </div>
-      <p class="muted as-line" id="as-truncated" hidden></p>
-      <p class="muted as-line" id="as-hidden" hidden></p>
-      <p class="muted as-line" id="as-count" role="status" hidden></p>
-      <ul class="as-grid" id="as-list" aria-label="Assets"></ul>
-      <p class="more"><button type="button" id="as-more" hidden>Show more</button></p>
-      <p class="as-status" id="as-status" role="status"></p>
-    </div>
-    <dialog class="as-dialog" id="as-dialog" aria-labelledby="as-dlg-title">
-      <h2 id="as-dlg-title"></h2>
-      <div class="as-checker as-stage" id="as-dlg-box"></div>
-      <div class="as-acts">
-        <button type="button" id="as-prev">Previous</button>
-        <button type="button" id="as-next">Next</button>
-        <button type="button" id="as-dlg-copy">Copy path</button>
-        <button type="button" id="as-dlg-ref">Copy @path</button>
-        <button type="button" id="as-dlg-folder">Open folder</button>
-        <button type="button" id="as-close">Close</button>
-      </div>
-      <p class="as-status" id="as-dlg-status" role="status"></p>
-    </dialog>
-      </div>
-    </div>
-    <div class="ln">
-      <h2 class="ln-h"><button type="button" class="ln-b" id="ln-findings" aria-expanded="false" aria-controls="lb-findings"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Findings</span> <span class="ln-c" id="lc-findings"></span></span></button></h2>
-      <div class="ln-body find-root" id="lb-findings" hidden>
-    <p class="muted" id="find-locked" hidden>Not shown while the page is read-only.</p>
-    <div id="find-main">
-      <div class="find-bar">
-        <label for="find-kind">Kind <select id="find-kind">
-          <option value="">All kinds</option><option value="security">Security</option><option value="bug">Bug</option><option value="ui">UI</option><option value="a11y">Accessibility</option><option value="performance">Performance</option><option value="quality">Quality</option><option value="docs">Docs</option><option value="test">Test</option>
-        </select></label>
-        <label for="find-severity">Severity <select id="find-severity">
-          <option value="">All severities</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
-        </select></label>
-        <label for="find-status">Status <select id="find-status">
-          <option value="todo">Open and fixed</option><option value="open">Open</option><option value="fixed">Fixed</option><option value="verified">Verified</option><option value="accepted">Accepted risk</option><option value="false_positive">False positive</option><option value="all">All</option>
-        </select></label>
-      </div>
-      <div class="banner" id="find-banner" hidden>
-        <p style="margin:0 0 10px"><strong id="find-err-title"></strong> <span id="find-err-text"></span></p>
-        <button type="button" id="find-retry">Retry</button>
-      </div>
-      <p class="muted" id="find-loading" hidden>Loading findings…</p>
-      <p class="muted find-open" id="find-open" hidden></p>
-      <div class="panel" id="find-empty" hidden>
-        <p style="margin:0"><span id="find-none">No findings stored yet.</span> Ask in a chat for a review, an audit or a security test, for example: <code>review this project and save the findings</code>.</p>
-      </div>
-      <div class="panel" id="find-nomatch" hidden>
-        <p style="margin:0 0 10px" id="find-nomatch-text">No finding matches these filters.</p>
-        <button type="button" id="find-clear">Clear filters</button>
-      </div>
-      <ul class="find-list" id="find-list"></ul>
-    </div>
-      </div>
-    </div>
-    <div class="ln">
-      <h2 class="ln-h"><button type="button" class="ln-b" id="ln-ideas" aria-expanded="false" aria-controls="lb-ideas"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Ideas</span> <span class="ln-c" id="lc-ideas"></span></span></button></h2>
       <div class="ln-body ideas" id="lb-ideas" hidden>
     <div class="idea-bar">
       <label for="idea-status">Status <select id="idea-status">
@@ -976,19 +982,34 @@ button.ln-b:focus-visible{outline-offset:-2px}
       </select></label>
       <button type="button" id="idea-clash" aria-pressed="false">Only clashes</button>
     </div>
-    <div class="panel" id="idea-banner" role="alert" hidden>
+    <div class="banner" id="idea-banner" role="alert" hidden>
       <p style="margin:0 0 10px"><strong id="idea-err-title"></strong> <span id="idea-err-text"></span></p>
       <button type="button" id="idea-retry">Retry</button>
     </div>
     <p class="muted" id="idea-loading" hidden>Loading ideas…</p>
-    <div class="panel" id="idea-empty" hidden>
-      <p style="margin:0">No ideas yet. Ask in a chat: <code>dream up ideas for this project</code>.</p>
-    </div>
-    <div class="panel" id="idea-nomatch" hidden>
-      <p style="margin:0 0 10px">No idea matches these filters.</p>
-      <button type="button" id="idea-clear">Clear filters</button>
-    </div>
+    <p class="muted" id="idea-empty" hidden>No ideas yet. Ask in a chat: <code>dream up ideas for this project</code>.</p>
+    <p class="n-one muted" id="idea-nomatch" hidden><span>No idea matches these filters.</span> <button type="button" id="idea-clear">Clear filters</button></p>
+    <p class="n-one muted" id="idea-over" hidden><span id="idea-over-text"></span> <button type="button" id="idea-over-clear">Clear filters</button></p>
     <div id="idea-list"></div>
+      </div>
+    </div>
+    <div class="ln" id="lw-notes">
+      <div class="ln-top">
+        <h3 class="ln-h"><button type="button" class="ln-b" id="ln-notes" aria-expanded="false" aria-controls="lb-notes"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Notes</span> <span class="ln-c" id="lc-notes"></span></span></button></h3>
+      </div>
+      <div class="ln-body" id="lb-notes" hidden>
+        <div id="le-notes" role="alert"></div>
+        <ul class="p-list" id="note-list" aria-label="Notes"></ul>
+        <p class="muted n-state" id="note-foot"></p>
+      </div>
+    </div>
+    <div class="ln" id="lw-done">
+      <div class="ln-top">
+        <h3 class="ln-h"><button type="button" class="ln-b" id="ln-done" aria-expanded="false" aria-controls="lb-done"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Done todos</span> <span class="ln-c" id="lc-done"></span></span></button></h3>
+      </div>
+      <div class="ln-body" id="lb-done" hidden>
+        <p class="muted n-state" id="done-foot"></p>
+        <ul class="p-list" id="done-list" aria-label="Done todos"></ul>
       </div>
     </div>
   </section>

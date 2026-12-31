@@ -167,13 +167,17 @@ test("dashboard server", async (t) => {
     }
   });
 
-  await t.test("Project tab markup: Rules come first, the old rules are Memories, form fields are labelled", async () => {
+  await t.test("Project markup: Needs you comes first, then the closed lines; form fields are labelled", async () => {
     const html = await (await fetch(base + "/")).text();
-    const view = html.slice(html.indexOf('id="lb-project"'), html.indexOf('id="lb-files"'));
-    assert.ok(view.indexOf('id="p-h-userrules"') > 0 && view.indexOf('id="p-h-userrules"') < view.indexOf('id="p-h-todos"'));
-    assert.match(view, /id="p-seg-rules"[^>]*>Memories</);
-    assert.match(view, /id="p-h-rules"[^>]*>Memories agents follow</);
-    assert.match(view, /instruction to agents, not enforcement/);
+    const view = html.slice(html.indexOf('id="view-project"'), html.indexOf('id="view-chats"'));
+    const at = ["needs", "n-rules", "n-memories", "n-findings", "n-todos", "ln-files", "ln-findings", "ln-rules", "ln-memories", "ln-ideas", "ln-notes", "ln-done"].map((id) => view.indexOf(`id="${id}"`));
+    assert.ok(at[0] > 0);
+    assert.deepEqual(at, [...at].sort((a, b) => a - b));
+    // Said once, next to the form that it is about.
+    assert.equal(html.split("instruction to agents, not enforcement").length, 2);
+    assert.ok(view.indexOf("instruction to agents, not enforcement") > view.indexOf('id="r-form"'));
+    // The line is the heading of what it opens.
+    assert.equal((view.match(/<h2/g) ?? []).length, 2, "Needs you and the title of the image viewer");
     for (const id of ["r-text", "r-why", "r-aud", "r-scope"]) assert.ok(view.includes(`for="${id}"`), id);
     assert.match(view, /id="r-text"[^>]*maxlength="160"/);
     assert.match(view, /id="r-why"[^>]*maxlength="200"/);
@@ -205,7 +209,7 @@ test("dashboard server", async (t) => {
     // After delete or turn off: the next rule, else the previous.
     assert.deepEqual(["o-R1", "o-R2", "o-R3"].map((k) => app.rlNext(["o-R1", "o-R2", "o-R3"], k)), ["o-R2", "o-R3", "o-R2"]);
     assert.equal(app.rlNext(["o-R1"], "o-R1"), null);
-    for (const name of ["rlDelete", "rlSetStatus"]) assert.match(take(name), /rlNeighbor\(/, name);
+    for (const name of ["rlDelete", "rlSetStatus"]) assert.match(take(name), /pjNeighbor\(/, name);
 
     // An active rule that loads for nobody is not plain "Active".
     assert.deepEqual(app.rlBadge({ status: "active", audience: "crew-x", audience_state: "disabled" }), ["Active, not loading", "running"]);
@@ -812,7 +816,8 @@ function fakeDom() {
     all() { return [this, ...this.childNodes.flatMap((c) => c.all())]; }
     getElementsByTagName(tag) { return this.all().slice(1).filter((n) => n.tagName === tag); }
     querySelector(s) { return this.all().slice(1).find((n) => n.tagName === s) ?? null; }
-    querySelectorAll() { return []; }
+    querySelectorAll(s) { return s === "[data-k]" ? this.all().slice(1).filter((n) => "data-k" in n.attrs) : []; }
+    click() { this.fire("click"); }
     focus() { doc.activeElement = this; }
     scrollIntoView() {}
   }
@@ -1079,11 +1084,11 @@ test("budget follows the repo filter; CSV ignores offset; backups say when they 
   assert.equal((await get("/api/backups")).disabled, true);
 });
 
-test("dashboard Findings tab: kind filter, and the open count by security and other", async () => {
+test("dashboard Findings tab: serious ones are in Needs you, the others in their line with a kind filter", async () => {
   const { doc } = fakeDom();
-  const finding = (id, kind) => ({ id, kind, repo: "c:/x", title: `Finding ${id}`, severity: "high", status: "open", reproduced: false, category: kind, path: null, line: null, reproduction: [], rev: "r" });
+  const finding = (id, kind) => ({ id, kind, repo: "c:/x", title: `Finding ${id}`, severity: id > 9 ? "critical" : "low", status: "open", reproduced: false, category: kind, path: null, line: null, reproduction: [], rev: "r" });
   // The last one has no kind, as from an older crew: it counts as security.
-  const answer = { repos: ["c:/x"], findings: [finding(1, "bug"), finding(2, "security"), finding(3, undefined)] };
+  const answer = { repos: ["c:/x"], findings: [finding(1, "bug"), finding(2, "security"), finding(3, undefined), finding(10, "bug")] };
   const fetch = async (path) => {
     const body = path.startsWith("/api/findings") ? structuredClone(answer) : [];
     return { ok: true, status: 200, headers: { get: () => null }, json: async () => body, text: async () => JSON.stringify(body) };
@@ -1096,6 +1101,7 @@ test("dashboard Findings tab: kind filter, and the open count by security and ot
     navigator: {}, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
   });
   const $ = (id) => doc.getElementById(id);
+  const keys2 = (id) => $(id).all().map((n) => n.attrs["data-k"]).filter(Boolean);
   const shown = () => $("find-list").all().filter((n) => n.className === "find-title").map((n) => n.textContent);
   const pick = (value) => { $("find-kind").value = value; $("find-kind").fire("change"); };
   $("find-status").value = "todo";
@@ -1105,7 +1111,7 @@ test("dashboard Findings tab: kind filter, and the open count by security and ot
   assert.equal($("lc-findings").textContent, "3 open");
   // Security goes first at the same status and severity.
   assert.deepEqual(shown(), ["Finding 2", "Finding 3", "Finding 1"]);
-  assert.equal($("find-open").textContent, "Open: 2 security, 1 other.");
+  assert.equal(keys2("n-findings").join(), "o-F10");
   pick("bug");
   assert.deepEqual(shown(), ["Finding 1"]);
   pick("security");
@@ -1213,8 +1219,6 @@ const projectServer = { handle: (p) => (p.startsWith("/api/project?") ? structur
 test("dashboard: without the key, Project write buttons are disabled; with it they work", async () => {
   for (const key of ["", "token"]) {
     const ui = await openPage(projectServer, { key });
-    assert.equal(ui.$("lc-project").textContent, "2 to approve, 1 todo, 1 memory");
-    await click(ui, "ln-project");
     const writes = ui.made.filter((n) => n.tagName === "button" && /^(tick|rm|ap|rj|uap|udel|ued)-/.test(n.attrs["data-k"] ?? ""));
     assert.ok(writes.length >= 6, `${writes.length} write buttons`);
     for (const b of writes) assert.equal(!!b.disabled, !key, b.attrs["data-k"]);
@@ -1303,7 +1307,9 @@ test("assets: hostile names stay text, a foreign src is refused, @path is quoted
   const acts = ui.find(third, "button").slice(1);
   assert.deepEqual(acts.map((b) => [b.textContent, b.getAttribute("aria-label"), b.className]), [
     ["Copy @path", "Copy @path: n.md", ""], ["Copy path", "Copy path: n.md", "as-quiet"], ["Folder", "Open folder: n.md", "as-quiet"]]);
-  ui.button(first, "Folder").fire("click");
+  // The full-size view of an image has these: they are not on its card too.
+  assert.deepEqual([first, second].map((card) => ui.button(card, "Folder").hidden), [true, false]);
+  ui.button(second, "Folder").fire("click");
   await ui.settle();
   assert.match(ui.$("as-status").textContent, /That folder name is not allowed/);
 });
@@ -1465,16 +1471,16 @@ test("page: every id that app.js looks up is in index.html", async () => {
     await click(ui, tab);
     for (const [, name] of PAGE_JS.matchAll(/section\(\{ name: "(\w+)"/g)) if (ui.$("lb-" + name).hidden === true) await click(ui, "ln-" + name);
   }
-  // The checks above ask for the line of Chats, which has none.
-  for (const id of ui.byId.keys()) if (!/^l[bn]-chats$/.test(id)) asked.add(id);
+  // The checks above ask for the lines of Chats and Needs you, which have none.
+  for (const id of ui.byId.keys()) if (!/^lb-(chats|needs)$/.test(id)) asked.add(id);
   assert.deepEqual([...asked].filter((id) => !has.has(id) && !made.has(id)), []);
 });
 
 test("page: every section is closed at first, and its line says what is in it", async () => {
-  const ui = await openPage({ handle: (p) => (p.startsWith("/api/project?") ? { ...projectData, counts: { ideas: { new: 1, liked: 2, discarded: 9 } } } : null), items: [asset("a.png", "image")] }, { files: false });
+  const ui = await openPage({ handle: (p) => (p.startsWith("/api/project?") ? { ...projectData, counts: { ideas: { new: 1, liked: 2, discarded: 9 }, notes: 3, done_todos: 0 } } : null), items: [asset("a.png", "image")] }, { files: false });
   for (const m of PAGE_HTML.matchAll(/id="ln-(\w+)" aria-expanded="(\w+)" aria-controls="lb-(\w+)"/g)) assert.deepEqual([m[2], m[1]], ["false", m[3]]);
   assert.equal([...PAGE_HTML.matchAll(/class="ln-body[^>]*>/g)].filter((m) => !m[0].includes(" hidden")).length, 0);
-  assert.equal(ui.$("lc-project").textContent, "2 to approve, 1 todo, 1 memory");
+  assert.deepEqual(["rules", "memories", "notes", "done"].map((n) => ui.$("lc-" + n).textContent), ["0", "1, 1 not used recently", "3", "0"]);
   assert.equal(ui.$("lc-ideas").textContent, "1 new, 2 liked");
   assert.match(ui.$("lc-files").textContent, /^1, newest /);
   assert.equal(ui.$("lc-findings").textContent, "0");
@@ -1487,8 +1493,8 @@ test("page: the timer reads only the open sections of the place on screen", asyn
   const pages = (from) => [...new Set(tick(ui, from).map((p) => p.split("?")[0]))].sort();
   let from = ui.calls.length;
   await ui.auto();
-  // /api/project holds the counts of the place, and is cheap.
-  assert.deepEqual(pages(from), ["/api/health", "/api/project", "/api/projects"]);
+  // Needs you is always open; the first answer holds the counts of the closed lines too.
+  assert.deepEqual(pages(from), ["/api/findings", "/api/health", "/api/project", "/api/projects"]);
   await click(ui, "ln-files");
   await click(ui, "tab-crew");
   await click(ui, "ln-data");
@@ -1551,12 +1557,12 @@ test("page: the first repo is the stored one, else that of the newest chat; it g
   const ui = await openPage(onlyFindings, { files: false });
   assert.deepEqual(ui.$("repo").childNodes.map((o) => [o.value, o.textContent]), [["", "All repos"], ["c:/f", "f"], ["c:/x", "x"], ["c:/y", "y"]]);
   await click(ui, "ln-ideas");
-  await click(ui, "ln-findings");
+  await click(ui, "ln-notes");
   const from = ui.calls.length;
   await pickRepo(ui, "c:/y");
   assert.equal(ui.stored["crew-repo"], "c:/y");
   const asked = tick(ui, from);
-  for (const path of ["/api/project?counts=1&", "/api/ideas?", "/api/findings?"]) assert.ok(asked.includes(path + "project=c%3A%2Fy"), path);
+  for (const path of ["/api/project?counts=1&", "/api/ideas?", "/api/findings?counts=1&", "/api/notes?"]) assert.ok(asked.includes(path + "project=c%3A%2Fy"), path);
   // The files route takes a folder: the project itself is listed here.
   assert.equal(ui.queries().at(-1).repo, "c:/y");
   await click(ui, "tab-crew");
@@ -1592,23 +1598,23 @@ test("page: another repo keeps unsaved text", async () => {
       return null;
     },
   }, { files: false });
-  await click(ui, "ln-project");
   await click(ui, "ln-ideas");
+  await click(ui, "r-open");
   const typed = (root) => ui.find(root, "textarea").map((n) => n.value);
   ui.$("r-text").value = "new rule";
-  ui.find(ui.$("r-list"), "button").find((b) => b.attrs["data-k"] === "ued-4").fire("click");
-  ui.find(ui.$("r-list"), "textarea")[0].value = "edited rule";
+  ui.find(ui.$("n-rules"), "button").find((b) => b.attrs["data-k"] === "ued-4").fire("click");
+  ui.find(ui.$("n-rules"), "textarea")[0].value = "edited rule";
   ui.find(ui.$("idea-list"), "button").find((b) => b.attrs["aria-label"] === "Give my opinion on Idea 1").fire("click");
   ui.find(ui.$("idea-list"), "textarea")[0].value = "half an opinion";
   await pickRepo(ui, "c:/y");
   assert.equal(ui.$("r-text").value, "new rule");
-  assert.equal(typed(ui.$("r-list"))[0], "edited rule");
-  assert.match(ui.$("r-list").textContent, /R4 is not in this view/);
+  assert.equal(typed(ui.$("n-edit"))[0], "edited rule");
+  assert.match(ui.$("n-edit").textContent, /R4 is not in this view/);
   assert.deepEqual(typed(ui.$("idea-list")), ["half an opinion"]);
   assert.match(ui.$("idea-list").textContent, /not in the list any more/);
   // And the timer leaves it alone.
   await ui.auto();
-  assert.equal(typed(ui.$("r-list"))[0], "edited rule");
+  assert.equal(typed(ui.$("n-edit"))[0], "edited rule");
   assert.deepEqual(typed(ui.$("idea-list")), ["half an opinion"]);
 });
 
@@ -1633,7 +1639,7 @@ test("page: an image link chooses its repo and opens Files; one of an unlisted r
 test("page: an older server is said once, and nothing else is asked of it", async () => {
   const old = { handle: (p) => (p === "/api/health" ? null : 404) };
   const ui = await openPage(old);
-  await click(ui, "ln-project");
+  await click(ui, "ln-rules");
   await click(ui, "tab-crew");
   await click(ui, "ln-runs");
   await ui.auto();
@@ -1650,9 +1656,7 @@ test("page: an older server is said once, and nothing else is asked of it", asyn
 
 test("page: the read-only note is on screen once, and goes away with the key", async () => {
   const ui = await openPage({}, { key: "" });
-  await click(ui, "ln-findings");
-  await click(ui, "ln-project");
-  await click(ui, "ln-ideas");
+  for (const name of ["findings", "rules", "memories", "ideas", "notes"]) await click(ui, "ln-" + name);
   assert.match(ui.$("ro-note").textContent, /crew server open/);
   const others = [...ui.byId].filter(([id, n]) => id !== "ro-note" && !n.parentNode && /crew server open/.test(n.textContent));
   assert.deepEqual(others.map(([id]) => id), []);
@@ -1701,4 +1705,259 @@ test("page: Chats lists the saved chats of the repo, and closes an open one of a
   await pickRepo(ui, "c:/y");
   assert.equal(ui.$("s-title").textContent, "Pick a chat to read it");
   assert.equal(ui.$("sx-state").textContent, "");
+});
+
+// ---- Project: Needs you, its lines and the search. ----
+
+const day = (n) => new Date(Date.now() - n * 86400000).toISOString();
+const pTodo = (id, extra) => ({ id, text: "Todo " + id, status: "open", priority: 3, scope: "repo", repo: "c:/x", keywords: [], overdue: false, created: day(1), updated: day(1), ...extra });
+const pMemory = (id, extra) => ({ id, rev: "m" + id, rule: "Memory " + id, why: "Because " + id, kind: "convention", importance: 2, scope: "repo", repo: "c:/x", triggers: [{ type: "always" }], hits: 0, created: day(1), ...extra });
+const pRule = (id, extra) => ({ id, rev: "r" + id, text: "Rule " + id, why: "Reason " + id, status: "pending", audience: "all", audience_state: "ok", scope: "repo", repo: "c:/x", ...extra });
+const pFinding = (id, extra) => ({ id, rev: "f" + id, kind: "bug", repo: "c:/x", title: "Finding " + id, severity: "high", status: "open", reproduced: true, category: "bug", path: "a.js", line: 1, scenario: "It breaks.", fix: "Mend it.", reproduction: [], ...extra });
+// A small server: writes change its data. o.refuse: an answer for the writes instead.
+function needsServer(data = {}) {
+  const o = { rules: [], memories: [], pending: [], todos: [], findings: [], notes: [], ideas: [], elsewhere: undefined, writes: [], refuse: null, ...data };
+  o.handle = (p, opts = {}) => {
+    const url = new URL(p, "http://x"), path = url.pathname, body = opts.body && opts.method !== "GET" ? JSON.parse(opts.body) : null;
+    if (body) {
+      o.writes.push([opts.method, path, body]);
+      if (o.refuse) return o.refuse;
+      const id = Number(path.split("/")[3]), set = (list, more) => Object.assign(o[list].find((x) => x.id === id), more);
+      if (path.startsWith("/api/rules/")) {
+        if (opts.method === "DELETE") { o.rules = o.rules.filter((x) => x.id !== id); return { id }; }
+        return structuredClone(set("rules", { status: body.status, rev: "next" }));
+      }
+      if (path.startsWith("/api/todos/")) return structuredClone(set("todos", { status: body.status, done_at: body.status === "done" ? day(0) : null }));
+      if (path.startsWith("/api/findings/")) return structuredClone(set("findings", { status: body.status, rev: "next" }));
+      const m = o.pending.find((x) => x.id === id);
+      o.pending = o.pending.filter((x) => x.id !== id);
+      if (path.endsWith("/approve")) o.memories.push(m);
+      return m ?? { id };
+    }
+    if (path === "/api/project") return structuredClone({ repos: ["c:/x"], rules: o.rules, memories: o.memories, pending: o.pending, todos: o.todos, counts: { ideas: {}, notes: o.notes.length, done_todos: 0 }, elsewhere: o.elsewhere });
+    if (path === "/api/findings") return o.findings === 500 ? 500 : structuredClone({ repos: [], findings: o.findings, elsewhere: { findings: 1 } });
+    if (path === "/api/notes") return structuredClone({ notes: o.notes });
+    if (path === "/api/ideas") return structuredClone({ repos: [], rounds: [{ id: 1, repo: "c:/x", topic: "Round", created: day(1) }], ideas: o.ideas });
+    return null;
+  };
+  return o;
+}
+const openNeeds = (o, opts) => openPage(o, { files: false, ...opts });
+const keys = (ui, box) => ui.$(box).all().map((n) => n.attrs["data-k"]).filter((k) => /^o-/.test(k ?? "")).map((k) => k.slice(2));
+const control = (ui, key) => ["n-rules", "n-memories", "n-findings", "n-todos", "r-list", "p-rules", "done-list"].flatMap((box) => ui.$(box).all()).find((n) => n.attrs["data-k"] === key);
+const focused = (ui) => ui.doc.activeElement?.attrs["data-k"] ?? [...ui.byId].find(([, n]) => n === ui.doc.activeElement)?.[0];
+const press = async (ui, key, wait = true) => { const b = control(ui, key); b.focus(); b.fire("click"); if (wait) await ui.settle(); };
+const pause = () => new Promise((r) => setTimeout(r, 520)); // a quicker second click is ignored
+
+test("needs you: what waits is on top, in order and only there; the number leaves out the todos", async () => {
+  const o = needsServer({
+    rules: [pRule(1), pRule(2, { status: "active" }), pRule(3, { status: "off" })],
+    pending: [pMemory(4, { importance: 1 }), pMemory(5, { importance: 5 })], memories: [pMemory(6)],
+    findings: [pFinding(7), pFinding(8, { severity: "critical" }), pFinding(9, { severity: "low" }), pFinding(10, { status: "fixed" })],
+    todos: [pTodo(11, { priority: 5 }), pTodo(12, { status: "blocked", priority: 4 }), pTodo(13, { status: "doing", priority: 1 }), pTodo(14, { overdue: true, priority: 1, due: day(3) }), pTodo(15, { status: "done", done_at: day(1) })],
+    elsewhere: { rules: 1, memories: 0, todos: 2 },
+  });
+  const ui = await openNeeds(o);
+  assert.deepEqual(["n-rules", "n-memories", "n-findings", "n-todos"].map((b) => keys(ui, b)), [["R1"], ["M5", "M4"], ["F8", "F7"], ["T14", "T13", "T11", "T12"]]);
+  assert.deepEqual(["r-list", "p-rules", "find-list", "done-list"].map((b) => keys(ui, b)), [["R2", "R3"], ["M6"], ["F10", "F9"].sort((a) => (a === "F9" ? -1 : 1)), ["T15"]]);
+  assert.deepEqual(["rules", "memories", "findings", "done"].map((n) => ui.$("lc-" + n).textContent), ["1 active, 1 off", "1", "1 open, 1 fixed", "1"]);
+  assert.equal(ui.$("needs-n").textContent, "9");
+  assert.equal(ui.$("n-tab-n").textContent, "5");
+  assert.equal(ui.$("needs-more").textContent, "4 more in other repos");
+  // The whole text and its effect, before it can be approved.
+  assert.match(ui.$("n-rules").textContent, /Rule 1.*Reason 1.*Every agent it is for reads it/);
+  assert.match(ui.$("n-memories").textContent, /Memory 5.*Because 5.*Loads when a session opens/);
+  await click(ui, "needs-more");
+  assert.equal(ui.$("repo").value, "");
+  assert.equal(ui.$("needs-more").hidden, true);
+  assert.equal(focused(ui), "needs-h");
+});
+
+test("needs you: nothing waiting is one line, and what was not read is never called nothing", async () => {
+  const state = async (o, opts) => { const ui = await openNeeds(needsServer(o), opts); return [ui.$("needs-state").textContent, ui.$("n-tab").hidden, ui.$("needs-n").textContent]; };
+  assert.deepEqual(await state({}), ["Nothing needs you.", true, ""]);
+  assert.deepEqual(await state({}, { key: "" }), ["Nothing to approve and no open todo. Findings are not shown while the page is read-only.", true, ""]);
+  assert.deepEqual(await state({ findings: 500 }), ["Nothing to approve and no open todo.", true, ""]);
+  // Without the key the number has the approvals only; todos alone give none.
+  const locked = await openNeeds(needsServer({ rules: [pRule(1)], findings: [pFinding(2)], elsewhere: { rules: 1, memories: 0, todos: 0 } }), { key: "" });
+  assert.deepEqual([locked.$("n-tab-n").textContent, locked.$("needs-more").textContent], ["1", "1 more in another repo"]);
+  assert.equal((await openNeeds(needsServer({ todos: [pTodo(1)] }))).$("n-tab").hidden, true);
+});
+
+test("needs you: approving sends the shown rev, moves the item to its line and the focus to the next text", async () => {
+  const o = needsServer({ rules: [pRule(1), pRule(2)], pending: [pMemory(3), pMemory(4)] });
+  const ui = await openNeeds(o);
+  await press(ui, "uap-1");
+  assert.deepEqual(o.writes, [["PUT", "/api/rules/1", { rev: "r1", status: "active" }]]);
+  assert.deepEqual([keys(ui, "n-rules"), keys(ui, "r-list"), ui.$("lc-rules").textContent, ui.$("n-tab-n").textContent], [["R2"], ["R1"], "1 active", "3"]);
+  assert.equal(focused(ui), "o-R2");
+  await pause();
+  await press(ui, "uap-2");
+  assert.equal(focused(ui), "o-M4", "the first row of the next kind");
+  await pause();
+  await press(ui, "ap-4");
+  assert.deepEqual(o.writes.at(-1), ["POST", "/api/memories/4/approve", { rev: "m4" }]);
+  assert.deepEqual([keys(ui, "p-rules"), focused(ui)], [["M4"], "o-M3"]);
+  await pause();
+  await press(ui, "rj-3");
+  assert.equal(ui.$("p-undo").hidden, false);
+  assert.equal(focused(ui), "needs-h");
+  assert.equal(ui.$("needs-state").textContent, "Nothing needs you.");
+});
+
+test("needs you: two quick clicks decide one item, and a pending one is not sent again", async () => {
+  const o = needsServer({ rules: [pRule(1), pRule(2)] });
+  const ui = await openNeeds(o);
+  await press(ui, "uap-1");
+  await press(ui, "uap-2"); // it has moved under the pointer
+  assert.deepEqual(o.writes.map((w) => w[1]), ["/api/rules/1"]);
+  assert.deepEqual(keys(ui, "n-rules"), ["R2"]);
+});
+
+test("needs you: a refused write puts the item back, says why next to it and gives the focus back", async () => {
+  const o = needsServer({ pending: [pMemory(3), pMemory(4)], refuse: 409 });
+  const ui = await openNeeds(o);
+  await press(ui, "ap-4");
+  assert.deepEqual(keys(ui, "n-memories"), ["M4", "M3"]);
+  const row = ui.$("n-memories").childNodes.find((li) => li.attrs["data-item"] === "M4");
+  assert.match(row.textContent, /Could not approve M4\. refused/);
+  assert.equal(ui.$("p-toast").hidden, true, "not said twice");
+  assert.equal(focused(ui), "ap-4");
+  await ui.auto();
+  assert.match(ui.$("n-memories").textContent, /Could not approve M4/);
+  o.refuse = null;
+  await pause();
+  await press(ui, "ap-4");
+  assert.doesNotMatch(ui.$("n-memories").textContent, /Could not/);
+});
+
+test("needs you: five todos, then the rest on request; done ones go to their line and come back with Undo", async () => {
+  const o = needsServer({ todos: [1, 2, 3, 4, 5, 6, 7, 8].map((id) => pTodo(id, { priority: 9 - id })) });
+  const ui = await openNeeds(o);
+  assert.deepEqual([keys(ui, "n-todos").length, ui.$("needs-n").textContent, ui.$("n-more-todos").textContent], [5, "8", "Show 3 more todos"]);
+  await press(ui, "tick-1");
+  assert.deepEqual([keys(ui, "n-todos"), keys(ui, "done-list"), focused(ui)], [["T2", "T3", "T4", "T5", "T6"], ["T1"], "o-T2"]);
+  ui.$("p-undo").fire("click");
+  await ui.settle();
+  assert.deepEqual([keys(ui, "n-todos")[0], keys(ui, "done-list"), focused(ui)], ["T1", [], "o-T1"]);
+  await click(ui, "n-more-todos");
+  assert.deepEqual([keys(ui, "n-todos").length, ui.$("n-more-todos").textContent, focused(ui)], [8, "Show fewer todos", "o-T6"]);
+  await click(ui, "n-more-todos");
+  // The row with the focus is not cut away under the user.
+  assert.ok(keys(ui, "n-todos").length <= 6);
+});
+
+test("needs you: a serious finding that was fixed stays until the user leaves, and leaves the number at once", async () => {
+  const o = needsServer({ findings: [pFinding(7), pFinding(8)] });
+  const ui = await openNeeds(o);
+  const row = control(ui, "o-F7");
+  row.fire("click");
+  const button = (label) => ui.$("n-findings").all().find((n) => n.attrs["aria-label"] === label);
+  button("Mark fixed F7").fire("click");
+  await ui.settle();
+  assert.deepEqual(o.writes, [["PUT", "/api/findings/7", { rev: "f7", status: "fixed" }]]);
+  await ui.auto();
+  assert.deepEqual([keys(ui, "n-findings").sort(), ui.$("n-tab-n").textContent, ui.$("lc-findings").textContent], [["F7", "F8"], "1", "0"]);
+  assert.match(ui.$("n-findings").textContent, /Moves to Other findings when you leave this page/);
+  await click(ui, "tab-crew");
+  await click(ui, "tab-project");
+  assert.deepEqual([keys(ui, "n-findings"), keys(ui, "find-list"), ui.$("lc-findings").textContent], [["F8"], ["F7"], "1 fixed"]);
+  // Open again: it needs the user at once.
+  ui.$("find-list").all().find((n) => n.attrs["aria-label"] === "Reopen F7").fire("click");
+  await ui.settle();
+  assert.deepEqual([keys(ui, "n-findings"), keys(ui, "find-list")], [["F7", "F8"], []]);
+});
+
+test("needs you: the timer keeps typed text and the focus, also when the lists change", async () => {
+  const o = needsServer({ rules: [pRule(1)], findings: [pFinding(7)], todos: [pTodo(9)] });
+  const ui = await openNeeds(o);
+  await press(ui, "ued-1");
+  const text = control(ui, "ux-text");
+  text.value = "half typed";
+  assert.equal(ui.doc.activeElement, text);
+  o.todos.push(pTodo(10));
+  o.rules.push(pRule(2));
+  await ui.auto();
+  assert.equal(keys(ui, "n-todos").length, 2);
+  assert.equal(ui.doc.activeElement, text);
+  assert.equal(text.value, "half typed");
+  assert.ok(ui.$("n-rules").contains(text));
+  // The same for a reason of a finding.
+  control(ui, "o-F7").fire("click");
+  ui.$("n-findings").all().find((n) => n.attrs["aria-label"] === "Accept risk F7").fire("click");
+  const reason = ui.find(ui.$("n-findings"), "textarea")[0];
+  reason.value = "because";
+  o.findings.push(pFinding(8, { severity: "critical" }));
+  await ui.auto();
+  assert.deepEqual(keys(ui, "n-findings"), ["F8", "F7"]);
+  assert.equal(ui.doc.activeElement, reason);
+  assert.equal(reason.value, "because");
+});
+
+test("search: Needs you and the lines keep what matches, lines open, and clearing brings back what was open", async () => {
+  const o = needsServer({
+    rules: [pRule(1, { text: "Paint the icons" }), pRule(2, { status: "active", text: "No icons here" }), pRule(3, { status: "active" })], memories: [pMemory(6)],
+    findings: [pFinding(9, { severity: "low", title: "Icons are small" })], todos: [pTodo(11)],
+    notes: [{ id: 20, scope: "repo", repo: "c:/x", kind: "fact", text: "Icons come from <b>one</b> file", hits: 0, created: day(1), keywords: [] }],
+    ideas: [{ id: 30, round_id: 1, name: "Icon garden", level: "dream", scene: "x", breaks: "y", status: "discarded", opinions: [] }],
+  });
+  const ui = await openNeeds(o);
+  await click(ui, "ln-memories");
+  const search = async (q) => { ui.$("p-q").value = q; ui.$("p-q").fire("input"); await new Promise((r) => setTimeout(r, 320)); };
+  const lines = () => ["files", "findings", "rules", "memories", "ideas", "notes", "done"].filter((n) => !ui.$("lw-" + n).hidden).map((n) => [n, ui.$("lc-" + n).textContent, !ui.$("lb-" + n).hidden]);
+  await search("ícon");
+  assert.deepEqual(lines(), [["findings", "1 found", true], ["rules", "1 found", true], ["ideas", "1 found", true], ["notes", "1 found", true]]);
+  assert.deepEqual([keys(ui, "n-rules"), keys(ui, "r-list"), keys(ui, "n-todos")], [["R1"], ["R2"], []]);
+  assert.equal(ui.queries().at(-1).q, "ícon", "the names of the files are asked for too");
+  assert.equal(ui.$("idea-nomatch").hidden, false, "a filter hides it, and says so");
+  assert.ok(ui.$("note-list").all().some((n) => n.textContent === "Icons come from <b>one</b> file"));
+  assert.equal(ui.$("needs-n").textContent, "2", "the numbers are of the project, not of the search");
+  // A click closes one, for this text.
+  await click(ui, "ln-rules");
+  assert.equal(ui.$("lb-rules").hidden, true);
+  await search("no such thing");
+  assert.deepEqual([lines(), ui.$("q-none").hidden, ui.$("needs-state").hidden], [[], false, true]);
+  await search("");
+  assert.deepEqual(lines().filter((l) => l[2]).map((l) => l[0]), ["memories"]);
+  assert.equal(ui.$("q-none").hidden, true);
+  await search("no such thing");
+  await click(ui, "q-chats");
+  assert.deepEqual([ui.$("view-chats").hidden, ui.$("s-q").value], [false, "no such thing"]);
+  assert.match(ui.calls.at(-1).path, /^\/api\/chats\?.*q=no\+such\+thing/);
+});
+
+test("project: a link to an item opens the place it is in; one that is gone says so", async () => {
+  const o = needsServer({ rules: [pRule(2, { status: "off" })], todos: [1, 2, 3, 4, 5, 6, 7].map((id) => pTodo(id, { priority: 9 - id })) });
+  const items = [["rule", 2], ["todo", 7], ["todo", 99]].map(([kind, id]) => ({ kind, id, trigger: "x", text: kind + id }));
+  const inner = o.handle;
+  o.handle = (p, opts) => (p.startsWith("/api/context") ? { off: null, blocks: [{ id: "rules", title: "Rules", items, text: "x", chars: 1 }], excluded: [], differs: [], config: { changed: [], files: [] }, text: "x", chars: 1, tokens_estimate: 1 } : inner(p, opts));
+  const ui = await openNeeds(o);
+  const jump = async (name) => {
+    await click(ui, "tab-crew");
+    if (ui.$("lb-context").hidden) await click(ui, "ln-context");
+    const b = ui.$("cx-body").all().concat(...[...ui.byId.values()].map((n) => n.all())).find((n) => n.tagName === "button" && n.textContent === name);
+    b.fire("click");
+    await ui.settle();
+  };
+  await jump("R2");
+  assert.deepEqual([ui.$("view-project").hidden, ui.$("lb-rules").hidden, focused(ui)], [false, false, "o-R2"]);
+  await jump("T7");
+  assert.equal(focused(ui), "o-T7", "shown although the list is cut at five");
+  await jump("T99");
+  assert.deepEqual([ui.$("p-toast-text").textContent, focused(ui)], ["T99 is not here any more.", "needs-h"]);
+});
+
+test("project: Notes are read-only, and Add a rule opens its line and keeps what was typed", async () => {
+  const o = needsServer({ notes: [{ id: 20, scope: "global", repo: null, kind: "decision", text: "One file", hits: 4, last_used: day(2), created: day(9), keywords: [] }], rules: [pRule(2, { status: "active" })] });
+  const ui = await openNeeds(o);
+  assert.equal(ui.$("lc-notes").textContent, "1");
+  await click(ui, "ln-notes");
+  assert.match(ui.$("note-list").textContent, /One file.*All repos.*N20.*Decision.*used 4 times/);
+  assert.equal(ui.find(ui.$("note-list"), "button").length, 0);
+  await click(ui, "r-open");
+  assert.deepEqual([ui.$("lb-rules").hidden, ui.$("r-add").hidden, focused(ui)], [false, false, "r-text"]);
+  ui.$("r-text").value = "half a rule";
+  await click(ui, "r-close");
+  await click(ui, "r-open");
+  assert.equal(ui.$("r-text").value, "half a rule");
 });

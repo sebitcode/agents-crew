@@ -112,8 +112,9 @@
   // ---- The repo of the page: one selector for all places. Its value is a project key of /api/projects ----
   // stored: the choice of the last visit, null when none. picked: the repo is known; ready: the list was asked for.
   // down: that failed, and is tried again before anything else is read.
+  // q: the text of "Search this project".
   // keys: the projects, then repos that only findings name. byPath: a stored folder -> its key.
-  var page = { repo: "", stored: null, picked: false, chosen: false, ready: false, down: false, projects: [], keys: [], colors: [], names: {}, byPath: Object.create(null), batch: 0, fresh: false };
+  var page = { repo: "", stored: null, picked: false, chosen: false, ready: false, down: false, projects: [], keys: [], colors: [], names: {}, byPath: Object.create(null), batch: 0, fresh: false, q: "" };
   try { page.stored = localStorage.getItem("crew-repo"); } catch (err) { /* private mode */ }
 
   // One spelling per folder: the crew log and the stores can write a repo differently.
@@ -193,7 +194,8 @@
     if (page.picked && key === page.repo) return Promise.resolve();
     page.repo = key; page.picked = page.chosen = true;
     try { localStorage.setItem("crew-repo", key); } catch (err) { /* private mode */ }
-    Object.keys(secs).forEach(function (k) { secs[k].counted = null; if (!secs[k].everyRepo) secCount(k, ""); });
+    Object.keys(secs).forEach(function (k) { secs[k].counted = secs[k].hits = null; if (!secs[k].everyRepo) secCount(k, ""); });
+    needsHead();
     repoOptions();
     // An open chat of another repo closes; its place in the text is not worth a chat that the list does not show.
     if (sx.chat && key && sx.chat.project !== key) sxClose();
@@ -254,7 +256,7 @@
   // A section is one line, ln-<name>, with its count, lc-<name>, and its content, lb-<name>, closed at first.
   // Closed is hidden, never cleared: what was typed stays. section({ ... }) makes one work:
   //   name, place   the ids above, and the tab it is in
-  //   load(auto)    reads and draws it, for page.repo. Called when it opens, and with its place while it is open.
+  //   load(auto)    reads and draws it, for page.repo. Left out when another one brings its data. Called when it opens, and with its place while it is open.
   //                 auto: by the timer. It handles its own errors (secError, or secBad and a box of its own).
   //   peek()        reads the count of a closed one: with its place, after a repo change and on Refresh
   //   every: true   peek also on the timer (cheap only)
@@ -263,31 +265,52 @@
   //   shut()        called when it leaves the screen
   //   always: true  it has no line and is always open
   //   everyRepo: true  the same for every repo: its count stays when the repo changes
+  //   find: true    "Search this project" looks in it: its renderer says how many match with secHits(name, n).
+  //                 While there is a search, a line with matches is open and one without is hidden; s.open waits.
   // The count is set with secCount(name, text) by load and peek.
   var secs = {};
   function section(s) {
     secs[s.name] = s;
     s.open = !!s.always;
     if (s.always) return;
-    $("ln-" + s.name).addEventListener("click", function () { secSet(s, !s.open); if (s.open) secShow(s); });
+    $("ln-" + s.name).addEventListener("click", function () { secSet(s, !secShown(s)); if (secShown(s)) secShow(s); });
     secSet(s, false);
   }
+  function secFinding(s) { return !!page.q && !!s.find; }
+  function secShown(s) { return secFinding(s) ? s.hits > 0 && s.shutFor !== page.q : s.open; }
   function secSet(s, open) {
-    s.open = open;
-    $("ln-" + s.name).setAttribute("aria-expanded", open ? "true" : "false");
-    $("lb-" + s.name).hidden = !open;
-    if (!open && s.shut) s.shut();
+    if (secFinding(s)) s.shutFor = open ? "" : page.q; else s.open = open;
+    secDraw(s);
+  }
+  function secDraw(s) {
+    if (s.always) return;
+    var line = $("ln-" + s.name), body = $("lb-" + s.name), n = $("lc-" + s.name), open = secShown(s), act = document.activeElement;
+    var gone = secFinding(s) && !s.bad && !(s.hits > 0), text = secFinding(s) && s.hits > 0 ? fmtNum(s.hits) + " found" : s.count || "";
+    if (s.find) $("lw-" + s.name).hidden = gone;
+    line.setAttribute("aria-expanded", open ? "true" : "false");
+    body.hidden = !open;
+    if (n.textContent !== text) n.textContent = text;
+    n.className = s.bad ? "ln-c ln-bad" : "ln-c";
+    // The focus is not left on something that is hidden now.
+    if (!open && act && (body.contains(act) || (gone && line === act))) $(gone ? "p-q" : "ln-" + s.name).focus();
+    if (s.was && !open && s.shut) s.shut();
+    s.was = open;
+  }
+  function secHits(name, n) {
+    if (!page.q) return;
+    secs[name].hits = n; secs[name].bad = false;
+    secDraw(secs[name]);
+    searchNone();
   }
   function secCount(name, text, bad) {
-    if (secs[name].always) return;
-    var n = $("lc-" + name);
-    if (n.textContent !== text) n.textContent = text;
-    n.className = bad ? "ln-c ln-bad" : "ln-c";
+    var s = secs[name];
+    s.count = text; s.bad = !!bad;
+    secDraw(s);
   }
   // Said on the line too, as the section can be closed.
   function secBad(name) { secs[name].counted = null; secCount(name, "could not load", true); }
   // It was read again, with an answer that says nothing about the count.
-  function secOk(name) { if ($("lc-" + name).className !== "ln-c") secCount(name, ""); }
+  function secOk(name) { if (secs[name].bad) secCount(name, ""); }
   // The error of one section, in its own box le-<name>. "" takes it away; no other section can do that.
   function secError(name, text) {
     if (text) secBad(name);
@@ -296,7 +319,8 @@
   // all: Refresh, which also asks again for the counts that are read once per repo.
   function secLoad(s, auto, all) {
     if (agPending || !page.ready) return Promise.resolve();
-    if (s.open) return auto && s.busy && s.busy() ? Promise.resolve() : s.load(auto);
+    // A search needs what is in a closed one too.
+    if (s.open || secFinding(s)) return !s.load ? Promise.resolve() : auto && s.busy && s.busy() ? Promise.resolve() : s.load(auto);
     if (!s.peek || (auto && !s.every) || (s.late && !all && s.counted === page.repo)) return Promise.resolve();
     s.counted = page.repo;
     return s.peek();
@@ -2427,7 +2451,7 @@
     det.addEventListener("toggle", function () { if (det.isConnected) cx.open[key] = det.open; });
     return det;
   }
-  // "R2", "M12" and "T3" open in the Project tab; notes are not shown there.
+  // "R2", "M12" and "T3" open in the Project tab; notes have no link yet.
   function cxId(kind, id, key) {
     if (kind !== "rule" && kind !== "memory" && kind !== "todo") return el("span", { class: "cx-id", text: kind + " " + id });
     var name = (kind === "rule" ? "R" : kind === "memory" ? "M" : "T") + id;
@@ -2437,13 +2461,12 @@
     return b;
   }
   function cxToProject(key) {
-    pj.sig = ""; // drawn again also when the lists did not change
-    pj.q = $("p-q").value = ""; pj.unused = false;
     rlLeave();
-    if (key.charAt(0) === "R") pj.reveal = Number(key.slice(1)); // rules are above both lists, maybe folded
-    else pj.side = key.charAt(0) === "T" ? "todos" : "rules";
+    pjSearch("");
+    pj.sig = ""; // drawn again also when the lists did not change
+    pj.unused = false;
     pj.open = key; pj.goto = key;
-    secGo("project");
+    secGo("needs");
   }
   // The line under an injected item: who a rule is for, or what made the item load.
   function cxMatched(x) {
@@ -3377,7 +3400,6 @@
   // ---- Project: rules, todos and memories. All of it is user text: textContent only.
   var PJ_STATUS = { open: "Open", doing: "In progress", blocked: "Blocked", done: "Done" };
   var PJ_KIND = { preference: "Preference", complaint: "Complaint", convention: "Convention", gotcha: "Gotcha" };
-  var PJ_RANK = { doing: 0, open: 1, blocked: 2, done: 3 };
   // A memory with several triggers is listed once, under the first of these that it has.
   // Who gets a memory and when it loads. The stored trigger types do not change.
   var PJ_WHEN = { always: "when a session opens and when a subagent starts", session: "when a session opens; subagents never get it",
@@ -3387,15 +3409,19 @@
   var RL_CAP = 15, RL_STATUS = { pending: ["Waiting for approval", "running"], active: ["Active", "done"], off: ["Off", "off"] };
   // Shown for the server's code LIMIT. Its own text is not used: it names the folder of the repo.
   var RL_FULL = RL_CAP + " of " + RL_CAP + " active. Turn one off or delete one first.";
-  var rlNarrow = window.matchMedia("(max-width:640px)");
   var PJ_DAY = 86400000, PJ_IDLE_DAYS = 60, PJ_NEW_DAYS = 14;
   // pending: writes in flight, by "T<id>" / "M<id>". epoch: bumped when a write starts and ends.
-  var pj = { data: null, repo: "", q: "", unused: false, open: null, doneOpen: false, folded: {}, moved: null, side: "todos",
-    seq: 0, epoch: 0, pending: {}, sig: "", toast: null, error: null, sayTimer: null,
+  var pj = { data: null, repo: "", unused: false, open: null, goto: null, elsewhere: null, doneTotal: 0,
+    seq: 0, epoch: 0, pending: {}, sig: "", toast: null, error: null, sayTimer: null, acted: 0,
+    // failed: why the last write of an item failed, by its key; said next to it. hold: the item with the focus.
+    failed: {}, hold: "",
+    // all: lists of Needs you that show every row. need, lines: the "o-" keys of the rows, in the order on screen.
+    all: {}, need: { rules: [], memories: [], findings: [], todos: [] }, lines: { rules: [], memories: [], done: [] },
     // Rules. edit: the open edit form; confirm: the rule asked to be deleted; agents: rows of /api/agents.
-    edit: null, confirm: null, adding: false, agents: null, agentsFailed: false,
-    // folds: groups the user opened or closed. reveal: a rule to show even if its group is folded.
-    folds: {}, reveal: null };
+    edit: null, confirm: null, adding: false, agents: null, agentsFailed: false };
+  var NEEDS_MAX = 5, NEEDS = { rules: ["rule", "rules"], memories: ["memory", "memories"], findings: ["finding", "findings"], todos: ["todo", "todos"] };
+  // What is redrawn, and can hold a control with a data-k.
+  var PJ_BOXES = ["n-edit", "n-rules", "n-memories", "n-findings", "n-todos", "r-list", "p-rules", "note-list", "done-list"];
 
   function pjTime(v) { var t = Date.parse(v || ""); return isFinite(t) ? t : null; }
   // A plain date is stored as midnight UTC and keeps its day; a real time is shown in local time.
@@ -3420,7 +3446,7 @@
     return last === null || now - last > PJ_IDLE_DAYS * PJ_DAY;
   }
   function pjPlain(s) { return String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""); }
-  function pjMatch(text) { return !pj.q || pjPlain(text).indexOf(pjPlain(pj.q)) !== -1; }
+  function pjMatch(text) { return !page.q || pjPlain(text).indexOf(pjPlain(page.q)) !== -1; }
   function pjTrigger(t) {
     if (t.type === "session") return "Orchestrator";
     if (t.type === "always") return "Orchestrator + agents";
@@ -3473,47 +3499,57 @@
   function pjWaitingRows() {
     return pj.data.pending.filter(function (m) { var p = pj.pending["M" + m.id]; return !(p && (p.retired || p.approving)); });
   }
+  // Overdue first, then what is in progress, then by priority.
   function pjTodoOrder(a, b) {
-    var x = pjTime(a.due), y = pjTime(b.due);
-    return ((PJ_RANK[a.status] === undefined ? 1 : PJ_RANK[a.status]) - (PJ_RANK[b.status] === undefined ? 1 : PJ_RANK[b.status])) ||
-      (x === y ? 0 : x === null ? 1 : y === null ? -1 : x - y) || b.priority - a.priority || b.id - a.id;
+    var rank = function (t) { return t.overdue ? 0 : t.status === "doing" ? 1 : 2; }, x = pjTime(a.due), y = pjTime(b.due);
+    return rank(a) - rank(b) || b.priority - a.priority || (x === y ? 0 : x === null ? 1 : y === null ? -1 : x - y) || b.id - a.id;
   }
 
   // ---- Project: focus ----
   function pjFind(key) {
-    var list = $("p-content").querySelectorAll("[data-k]");
-    for (var i = 0; i < list.length; i++) if (list[i].getAttribute("data-k") === key) return list[i];
+    for (var b = 0; b < PJ_BOXES.length; b++) {
+      var list = $(PJ_BOXES[b]).querySelectorAll("[data-k]");
+      for (var i = 0; i < list.length; i++) if (list[i].getAttribute("data-k") === key) return list[i];
+    }
     return null;
   }
-  // Focuses the control with this key; when it is not on screen, the heading of its list.
-  function pjFocus(key) {
-    if (!key) return;
+  // The item, such as "T5", whose row holds this node.
+  function pjItemOf(node) {
+    while (node && !(node.getAttribute && node.getAttribute("data-item"))) node = node.parentNode;
+    return node ? node.getAttribute("data-item") : "";
+  }
+  // Where the focus goes when the row that had it is gone: the line it was in, else Needs you.
+  function pjHome(node) {
+    var name = { "r-list": "rules", "p-rules": "memories", "note-list": "notes", "done-list": "done" };
+    var box = Object.keys(name).filter(function (id) { return node && $(id).contains(node); })[0];
+    return box ? "ln-" + name[box] : "needs-h";
+  }
+  // Focuses the control with this key; when it is not on screen, `home`.
+  function pjFocus(key, home) {
     var n = pjFind(key);
-    // Rules never scroll the page: the next rule takes the place of the one that left.
-    var still = /^(o-R|rg-|det-r)/.test(key) ? { preventScroll: true } : undefined;
-    if (n && n.getClientRects().length && !n.closest("details:not([open]) > ul")) { n.focus(still); return; }
-    var head = $(/^(u[a-z]+-|o-R|f-R|h-userrules|rg-|det-r)/.test(key) ? "p-h-userrules" : /^(rm-|ap-|rj-|o-M|f-M|h-rules)/.test(key) ? "p-h-rules" : "p-h-todos");
-    if (head.getClientRects().length) head.focus(); else $(secs.project.open ? "p-q" : "ln-project").focus();
+    // The next row takes the place of the one that left: the page does not scroll.
+    if (n && n.getClientRects().length) { n.focus(/^o-/.test(key) ? { preventScroll: true } : undefined); return; }
+    var back = $(home || "needs-h");
+    (back.getClientRects().length ? back : $("needs-h")).focus();
   }
-  // The control to focus when the item holding `key` leaves its list: the next one, else the previous.
+  // The text of the row to focus when this one leaves its list: the next one, else the previous.
+  // Never one of its buttons, so that a second Enter cannot decide something nobody read.
   function pjNeighbor(key) {
-    var node = pjFind(key), fallback = /^rm-/.test(key) ? "h-rules" : "h-todos";
-    if (!node) return fallback;
-    var same = node.closest("[data-sec]").querySelectorAll('[data-k^="' + key.replace(/\d+$/, "") + '"]');
-    var i = Array.prototype.indexOf.call(same, node), next = same[i + 1] || same[i - 1];
-    return next ? next.getAttribute("data-k") : fallback;
+    var lists = [pj.need.rules.concat(pj.need.memories, pj.need.findings, pj.need.todos), pj.lines.rules, pj.lines.memories, pj.lines.done];
+    return lists.map(function (keys) { return rlNext(keys, key); }).filter(Boolean)[0] || "gone";
   }
-
-  // After approving or rejecting: the text of the next waiting row, else the column heading.
-  // Not its Approve button, so that a second Enter cannot approve a rule nobody read.
-  function pjNextWaiting(id) {
-    var list = Array.prototype.map.call($("p-rules").querySelectorAll('[data-sec="wait"] [data-k^="o-M"]'),
-      function (n) { return n.getAttribute("data-k"); });
-    var i = list.indexOf("o-M" + id);
-    return (i !== -1 && list[i + 1]) || "h-rules";
+  // Rows move up when one leaves: the second click of a double click must not decide the next one.
+  function pjOnce(fn) {
+    return function () {
+      if (Date.now() - pj.acted < 500) return;
+      pj.acted = Date.now();
+      fn();
+    };
   }
 
   // ---- Project: rendering ----
+  // Why the last try to change this item failed; it stays until the next try.
+  function pjFailed(key) { return pj.failed[key] ? pjRich(el("p", { class: "r-err", "data-k": "err-" + key }), pj.failed[key]) : null; }
   function pjOpenButton(key, text) {
     var open = pj.open === key;
     var b = el("button", { type: "button", class: "p-open", "data-k": "o-" + key, "aria-expanded": open ? "true" : "false" },
@@ -3536,33 +3572,30 @@
     return tag;
   }
   // The gray line of an item, after its repo. With one repo selected only what applies to every repo is marked.
-  function pjSub(x, text) {
+  function pjSub(x, key, text) {
     var sub = el("span", { class: "sub", text: text });
-    return !pj.repo || x.scope === "global" ? el("div", { class: "p-meta" }, pjRepoTag(x, (x.rule === undefined ? "T" : "M") + x.id), sub) : sub;
+    return !pj.repo || x.scope === "global" ? el("div", { class: "p-meta" }, pjRepoTag(x, key), sub) : sub;
+  }
+  // A row of Needs you: what kind of item it is, then the item.
+  function pjNeedRow(type, node) {
+    return el("li", { "data-item": node.getAttribute("data-item") }, el("span", { class: "n-type", text: type }), node);
   }
   function pjTick(t) {
-    var done = t.status === "done";
-    var icon = svg("svg", { viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": "2.5", "aria-hidden": "true" });
-    icon.appendChild(svg("path", { d: "M3 8.5l3.2 3.2L13 4.8" }));
-    var b = el("button", { type: "button", class: done ? "p-tick on" : "p-tick", "data-k": "tick-" + t.id,
-      "aria-label": (done ? "Reopen" : "Mark done") + " T" + t.id + ": " + t.text });
+    var done = t.status === "done", text = done ? "Reopen" : "Mark done";
+    var b = el("button", { type: "button", class: "p-sm", "data-k": "tick-" + t.id, "aria-label": text + " T" + t.id + ": " + t.text, text: text });
     if (pj.pending["T" + t.id]) b.setAttribute("aria-disabled", "true");
-    agLock(b).appendChild(icon);
-    b.addEventListener("click", function () { pjSetStatus(t.id, t.status, done ? "open" : "done", false); });
+    agLock(b).addEventListener("click", pjOnce(function () { pjSetStatus(t.id, t.status, done ? "open" : "done", false); }));
     return b;
   }
-  // grouped: the repo is in the heading above, so the item leaves it out.
-  function pjTodoItem(t, grouped) {
-    var key = "T" + t.id, sub = [];
-    if (t.status === "done" && t.done_at) sub.push("Done " + pjDay(t.done_at));
+  function pjTodoItem(t) {
+    var key = "T" + t.id, sub = [], done = t.status === "done";
+    if (t.overdue) sub.push("Overdue");
+    if (t.status === "doing" || t.status === "blocked") sub.push(PJ_STATUS[t.status]);
+    if (done && t.done_at) sub.push("Done " + pjDay(t.done_at));
     else if (t.due) sub.push("Due " + pjDay(t.due));
     sub.push("priority " + t.priority);
-    if (pj.repo && t.scope !== "global") sub.push(pjWhere(t));
-    var line = sub.join(" \u00B7 ");
-    var badge = t.overdue && (t.status === "doing" || t.status === "blocked")
-      ? el("span", { class: "badge p-badge " + (t.status === "doing" ? "running" : "blocked"), text: PJ_STATUS[t.status] }) : el("span");
-    var li = el("li", { class: "p-item" }, pjTick(t),
-      el("div", null, pjOpenButton(key, t.text), grouped ? el("span", { class: "sub", text: line }) : pjSub(t, line)), badge);
+    var li = el(done ? "li" : "div", { class: "p-item p-rule", "data-item": key },
+      el("div", null, pjOpenButton(key, t.text), pjSub(t, key, sub.join(" \u00B7 "))), pjTick(t));
     if (pj.open === key) {
       // Buttons, not a select: on Windows the arrow keys on a closed select would save every status passed over.
       var set = el("div", { class: "p-status p-tog", role: "group", "aria-label": "Status of " + key });
@@ -3582,25 +3615,32 @@
         el("span", { class: "sub", text: key + (words ? " \u00B7 keywords: " + words : "") }),
         el("span", { class: "sub", text: dates.join(" \u00B7 ") })));
     }
-    return li;
+    var failed = pjFailed(key);
+    if (failed) li.appendChild(failed);
+    return done ? li : pjNeedRow("Todo", li);
+  }
+  function pjChips(m) {
+    var chips = el("div", { class: "p-trigs" });
+    (m.triggers || []).forEach(function (t) { chips.appendChild(el("span", { class: "p-trig", text: pjTrigger(t) })); });
+    return chips;
   }
   function pjRuleItem(m) {
     var key = "M" + m.id;
     var uses = m.hits ? fmtNum(m.hits) + (m.hits === 1 ? " use" : " uses") + (m.last_used ? ", last " + pjDay(m.last_used) : "") : "never used";
-    var chips = el("div", { class: "p-trigs" });
-    (m.triggers || []).forEach(function (t) { chips.appendChild(el("span", { class: "p-trig", text: pjTrigger(t) })); });
     var rm = el("button", { type: "button", class: "danger p-sm", "data-k": "rm-" + m.id, "aria-label": "Remove " + key + ": " + m.rule, text: "Remove" });
     if (pj.pending[key]) rm.setAttribute("aria-disabled", "true");
-    agLock(rm).addEventListener("click", function () { pjRetire(m); });
-    var li = el("li", { class: "p-item p-rule" },
+    agLock(rm).addEventListener("click", pjOnce(function () { pjRetire(m); }));
+    var li = el("li", { class: "p-item p-rule", "data-item": key },
       el("div", null, pjOpenButton(key, m.rule),
-        pjSub(m, (PJ_KIND[m.kind] || m.kind) + " \u00B7 importance " + m.importance + " \u00B7 " + uses), chips),
+        pjSub(m, key, (PJ_KIND[m.kind] || m.kind) + " \u00B7 importance " + m.importance + " \u00B7 " + uses), pjChips(m)),
       rm);
     if (pj.open === key) {
       li.appendChild(el("div", { class: "p-more" },
         el("p", null, el("span", { class: "muted", text: "Why: " }), el("span", { text: m.why || "No reason recorded." })),
         el("span", { class: "sub", text: key + " \u00B7 " + pjWhere(m) + (m.created ? " \u00B7 created " + pjDay(m.created) : "") })));
     }
+    var failed = pjFailed(key);
+    if (failed) li.appendChild(failed);
     return li;
   }
   // A waiting memory is not under a trigger heading, so it says itself when it would load.
@@ -3609,27 +3649,21 @@
     (m.triggers || []).forEach(function (t) { if (PJ_WHEN[t.type] && when.indexOf(PJ_WHEN[t.type]) < 0) when.push(PJ_WHEN[t.type]); });
     return when.length ? el("span", { class: "sub muted", text: "Loads " + when.join("; or ") + "." }) : null;
   }
+  // The whole text and its effect are on screen before it can be approved.
   function pjWaitItem(m) {
     var key = "M" + m.id;
-    var chips = el("div", { class: "p-trigs" });
-    (m.triggers || []).forEach(function (t) { chips.appendChild(el("span", { class: "p-trig", text: pjTrigger(t) })); });
     var ok = el("button", { type: "button", class: "primary p-sm", "data-k": "ap-" + m.id, "aria-label": "Approve " + key + ": " + m.rule, text: "Approve" });
     var no = el("button", { type: "button", class: "danger p-sm", "data-k": "rj-" + m.id, "aria-label": "Discard " + key + ": " + m.rule, text: "Discard" });
     if (pj.pending[key]) { ok.setAttribute("aria-disabled", "true"); no.setAttribute("aria-disabled", "true"); }
     agLock(ok); agLock(no);
-    ok.addEventListener("click", function () { pjApprove(m); });
-    no.addEventListener("click", function () { pjRetire(m, true); });
-    var li = el("li", { class: "p-item p-wait" },
-      el("div", { class: "p-wait-text" }, pjOpenButton(key, m.rule),
-        pjSub(m, (PJ_KIND[m.kind] || m.kind) + " \u00B7 importance " + m.importance),
+    ok.addEventListener("click", pjOnce(function () { pjApprove(m); }));
+    no.addEventListener("click", pjOnce(function () { pjRetire(m, true); }));
+    return pjNeedRow("Memory", el("div", { class: "p-item p-wait", "data-item": key },
+      el("div", { class: "p-wait-text" }, el("p", { class: "r-text", tabindex: "-1", "data-k": "o-" + key, text: m.rule }),
+        pjSub(m, key, key + " \u00B7 " + (PJ_KIND[m.kind] || m.kind) + " \u00B7 importance " + m.importance + (m.created ? " \u00B7 created " + pjDay(m.created) : "")),
         el("p", { class: "p-why" }, el("span", { class: "muted", text: "Why: " }), el("span", { text: m.why || "No reason recorded." })),
-        chips, pjLoadsWhen(m)),
-      el("div", { class: "p-acts" }, ok, no));
-    if (pj.open === key) {
-      li.appendChild(el("div", { class: "p-more" },
-        el("span", { class: "sub", text: key + " \u00B7 " + pjWhere(m) + (m.created ? " \u00B7 created " + pjDay(m.created) : "") })));
-    }
-    return li;
+        pjChips(m), pjLoadsWhen(m)),
+      el("div", { class: "p-acts" }, ok, no), pjFailed(key)));
   }
   function pjList(items, fn) {
     var ul = el("ul", { class: "p-list" });
@@ -3639,76 +3673,127 @@
   function pjGroup(box, title, hint, items, fn) {
     if (!items.length) return null;
     var group = el("div", { class: "p-group" },
-      el("div", { class: "p-group-head" }, el("h3", { text: title + " (" + items.length + ")" }), hint ? el("span", { class: "sub", text: hint }) : null),
-      fn ? pjList(items, fn) : null);
+      el("div", { class: "p-group-head" }, el("h4", { text: title + " (" + items.length + ")" }), hint ? el("span", { class: "sub", text: hint }) : null),
+      pjList(items, fn));
     box.appendChild(group);
     return group;
   }
-  // Unfinished todos of one status. With every repo on screen, one foldable list per repo:
-  // the repo with the highest priority first. A search opens the folded ones.
-  function pjTodoGroup(box, title, items) {
-    if (pj.repo) { pjGroup(box, title, "", items, function (t) { return pjTodoItem(t); }); return; }
-    var group = pjGroup(box, title, "", items), byRepo = {}, list = [];
-    items.forEach(function (t) {
-      var id = t.scope === "global" ? "global" : "repo:" + t.repo;
-      if (!byRepo[id]) list.push(byRepo[id] = { id: title + "-" + id, at: list.length, top: 0, items: [] });
-      byRepo[id].items.push(t);
-      byRepo[id].top = Math.max(byRepo[id].top, t.priority);
-    });
-    list.sort(function (a, b) { return b.top - a.top || a.at - b.at; });
-    list.forEach(function (g) {
-      // A todo whose status just changed (or came back with Undo) is never hidden in a folded list.
-      var moved = g.items.some(function (t) { return pj.moved === "T" + t.id; });
-      if (moved) delete pj.folded[g.id];
-      var first = g.items[0], shown = !!pj.q || !pj.folded[g.id];
-      var fold = el("button", { type: "button", class: "p-fold", "data-k": "g-" + g.id, "aria-expanded": shown ? "true" : "false",
-        "aria-label": title + ", " + (first.scope === "global" ? "All repos" : pjWhere(first)) + ": " + g.items.length + (g.items.length === 1 ? " todo" : " todos") });
-      var icon = svg("svg", { viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": "2", "aria-hidden": "true" });
-      icon.appendChild(svg("path", { d: "M6 4l4 4-4 4" }));
-      fold.appendChild(icon);
-      if (pj.q) fold.setAttribute("aria-disabled", "true");
-      fold.addEventListener("click", function () { if (pj.q) return; if (moved) pj.moved = null; pj.folded[g.id] = shown; pjRender(); });
-      group.appendChild(el("div", { class: "p-by-repo" },
-        el("div", { class: "p-repo-head" }, fold, el("h4", { "aria-label": first.scope === "global" ? "All repos" : pjWhere(first) }, pjRepoTag(first, "g-" + g.id)), el("span", { class: "sub", text: String(g.items.length) })),
-        shown ? pjList(g.items, function (t) { return pjTodoItem(t, true); }) : null));
-    });
+  function pjEmpty(box, text) { box.appendChild(pjRich(el("p", { class: "muted n-state" }), text)); }
+
+  // ---- Needs you: what waits for the user. An item is here or in its line, never in both. ----
+  // The rows to show: the first ones, and any that is in use. held(x): a form, a question or details are open in it.
+  function needsCut(type, items, held) {
+    var all = pj.all[type] || !!page.q, b = $("n-more-" + type);
+    var shown = items.filter(function (x, i) { return all || i < NEEDS_MAX || held(x); }), left = items.length - shown.length;
+    var text = left ? "Show " + left + " more " + NEEDS[type][left === 1 ? 0 : 1] : "Show fewer " + NEEDS[type][1];
+    b.hidden = !!page.q || !(left || (pj.all[type] && items.length > NEEDS_MAX));
+    if (b.hidden && document.activeElement === b) $("needs-h").focus();
+    if (b.textContent !== text) b.textContent = text;
+    $("n-" + type).hidden = !shown.length;
+    return shown;
   }
-  function pjEmpty(box, text, hint) {
-    var state = el("div", { class: "state" }, el("p", { text: text }));
-    if (hint) state.appendChild(pjRich(el("p"), hint));
-    box.appendChild(state);
+  function needsList(type, items, letter, draw) {
+    pj.need[type] = items.map(function (x) { return "o-" + letter + x.id; });
+    var rows = needsCut(type, items, function (x) {
+      var key = letter + x.id;
+      return key === pj.hold || key === pj.open || (letter === "R" && [pj.edit, pj.confirm].some(function (o) { return o && o.id === x.id; }));
+    });
+    clear($("n-" + type));
+    rows.forEach(function (x) { $("n-" + type).appendChild(draw(x)); });
   }
+  // The numbers of the place, and what is said when no row is on screen. Drawn after the rows.
+  function needsHead() {
+    var here = !!pj.data && pj.repo === page.repo, locked = !agToken() || (find.rejected && !find.data);
+    var read = !locked && !!find.data && find.repo === page.repo;
+    var wait = here ? pj.data.rules.filter(function (r) { return r.status === "pending"; }).length + pjWaitingRows().length : 0;
+    var todos = here ? pjTodoRows().filter(function (t) { return t.status !== "done"; }).length : 0;
+    var serious = read ? find.data.findings.filter(fdSerious).length : 0, all = wait + serious + todos;
+    var put = function (id, text) { if ($(id).textContent !== text) $(id).textContent = text; $(id).hidden = !text; };
+    put("needs-n", all ? fmtNum(all) : "");
+    // Not the todos, so that it can reach 0.
+    put("n-tab-n", wait + serious ? fmtNum(wait + serious) : "");
+    $("n-tab").hidden = !(wait + serious);
+    var e = (here && pj.repo && pj.elsewhere) || {}, more = (e.rules || 0) + (e.memories || 0) + (e.todos || 0) + (read && find.repo ? find.elsewhere : 0);
+    if (!more && document.activeElement === $("needs-more")) $("needs-h").focus();
+    put("needs-more", more ? fmtNum(more) + (more === 1 ? " more in another repo" : " more in other repos") : "");
+    var rows = ["rules", "memories", "findings", "todos"].some(function (t) { return $("n-" + t).firstChild; });
+    searchNone(rows);
+    // Hidden is not empty: what was not read is never said to be nothing.
+    put("needs-state", !here || rows ? "" : page.q ? ($("q-none").hidden ? "Nothing here matches the search." : "")
+      : locked ? "Nothing to approve and no open todo. Findings are not shown while the page is read-only."
+      : !read ? (find.error ? "Nothing to approve and no open todo." : "")
+      : "Nothing needs you.");
+  }
+  function needsLoad(auto) {
+    // What stayed in place after an action goes to its line when the user asks for fresh data, not on the timer.
+    if (!auto) fdLetGo();
+    return Promise.all([pjLoad(), fdLoad()]);
+  }
+  Object.keys(NEEDS).forEach(function (type) {
+    $("n-more-" + type).addEventListener("click", function () {
+      var had = pj.need[type].filter(pjFind), first;
+      pj.all[type] = !pj.all[type];
+      pjRender(); fdRender();
+      first = pj.need[type].filter(function (k) { return had.indexOf(k) < 0 && pjFind(k); })[0];
+      if (pj.all[type] && first) pjFocus(first);
+    });
+  });
+  $("needs-more").addEventListener("click", function () { setRepo(""); $("needs-h").focus(); });
+
+  // ---- Search this project: Needs you and every line. The lines with matches open, the others are hidden. ----
+  function searchFields(list) { return pjMatch(list.filter(Boolean).join(" ")); }
+  function pjSearch(q) {
+    if (q === page.q) return;
+    page.q = q;
+    if ($("p-q").value.trim() !== q) $("p-q").value = q;
+    var lines = Object.keys(secs).map(function (k) { return secs[k]; }).filter(function (s) { return s.find; });
+    lines.forEach(function (s) { s.hits = null; s.shutFor = ""; secDraw(s); });
+    pjRender(); fdRender(); idRender(); noteRender();
+    asSearch();
+    // Those that are read only when they open.
+    if (q && page.ready && !page.down) { if (!idea.data) idLoad(); if (!note.data) noteLoad(); }
+    clearTimeout(pj.sayTimer);
+    if (q) pj.sayTimer = setTimeout(function () {
+      var n = lines.reduce(function (sum, s) { return sum + (s.hits || 0); }, 0);
+      Object.keys(NEEDS).forEach(function (t) { n += $("n-" + t).childNodes.length; });
+      pjSay(n === 1 ? "1 match." : n + " matches.");
+    }, 500);
+  }
+  // Said only when every line has answered.
+  function searchNone(rows) {
+    if (rows === undefined) rows = Object.keys(NEEDS).some(function (t) { return $("n-" + t).firstChild; });
+    var none = !!page.q && !rows && !!pj.data && Object.keys(secs).every(function (k) { return !secs[k].find || (secs[k].hits === 0 && !secs[k].bad); });
+    if (none && $("q-none").hidden) $("needs-state").hidden = true;
+    $("q-none").hidden = !none;
+    $("q-chats").textContent = "Search chats for \"" + page.q + "\"";
+  }
+  $("p-q").addEventListener("input", function () { pjSearch($("p-q").value.trim()); });
+  $("p-q").addEventListener("keydown", function (e) { if (e.key === "Escape" && $("p-q").value) { e.preventDefault(); pjSearch(""); $("p-q").value = ""; } });
+  $("q-chats").addEventListener("click", function () {
+    sx.q = $("s-q").value = page.q;
+    selectTab("chats");
+    $("s-q").focus();
+  });
 
   function pjRenderLists() {
-    var todos = pjTodoRows().filter(function (t) { return pjMatch("T" + t.id + " " + t.text + " " + pjKeywords(t.keywords)); }).sort(pjTodoOrder);
-    var open = todos.filter(function (t) { return t.status !== "done"; });
+    rlRender();
+    var todos = pjTodoRows().filter(function (t) { return searchFields(["T" + t.id, t.text, pjKeywords(t.keywords)]); });
+    needsList("todos", todos.filter(function (t) { return t.status !== "done"; }).sort(pjTodoOrder), "T", pjTodoItem);
     var done = todos.filter(function (t) { return t.status === "done"; })
       .sort(function (a, b) { return String(b.done_at || "").localeCompare(String(a.done_at || "")) || b.id - a.id; });
-    var onTime = function (s) { return open.filter(function (t) { return !t.overdue && (t.status === s || (s === "open" && PJ_RANK[t.status] === undefined)); }); };
-
-    var box = $("p-todos"); clear(box);
-    var un = el("div", { "data-sec": "un" });
-    [["Overdue", open.filter(function (t) { return t.overdue; })], ["In progress", onTime("doing")], ["Open", onTime("open")], ["Blocked", onTime("blocked")]]
-      .forEach(function (g) { if (g[1].length) pjTodoGroup(un, g[0], g[1]); });
-    box.appendChild(un);
-    if (!open.length) {
-      if (pj.q) pjEmpty(box, done.length ? "No unfinished todo matches the search." : "No todo matches the search.");
-      else pjEmpty(box, "Nothing pending.", 'Ask in the chat: "add a todo to ...". Or run `crew todo add "..."`.');
-    }
-    if (done.length) {
-      var summary = el("summary", { "data-k": "det-done", text: "Done (" + done.length + "), removed after 30 days" });
-      var details = el("details", { class: "p-done", "data-sec": "done" }, summary, pjList(done, function (t) { return pjTodoItem(t); }));
-      details.open = pj.doneOpen;
-      details.addEventListener("toggle", function () { if (details.isConnected) pj.doneOpen = details.open; });
-      box.appendChild(details);
-    }
+    pj.lines.done = done.map(function (t) { return "o-T" + t.id; });
+    clear($("done-list"));
+    done.forEach(function (t) { $("done-list").appendChild(pjTodoItem(t)); });
+    var total = pjDoneTotal();
+    $("done-foot").textContent = total ? "Removed after 30 days." + (total > pjDoneRows() ? " The latest " + pjDoneRows() + " are listed." : "") : "No todo was done in the last 30 days.";
+    secHits("done", done.length);
 
     var found = function (m) {
-      return pjMatch("M" + m.id + " " + m.rule + " " + m.why + " " + (PJ_KIND[m.kind] || m.kind) + " " + pjKeywords(m.keywords) + " " + (m.triggers || []).map(pjTrigger).join(" "));
+      return searchFields(["M" + m.id, m.rule, m.why, PJ_KIND[m.kind] || m.kind, pjKeywords(m.keywords), (m.triggers || []).map(pjTrigger).join(" ")]);
     };
-    var rules = pjMemoryRows().filter(found);
-    var waiting = pjWaitingRows().filter(found).sort(function (a, b) { return b.importance - a.importance || b.id - a.id; });
-    var idle = rules.filter(pjIdle);
+    var all = pjMemoryRows(), rules = all.filter(found), idle = rules.filter(pjIdle);
+    needsList("memories", pjWaitingRows().filter(found).sort(function (a, b) { return b.importance - a.importance || b.id - a.id; }), "M", pjWaitItem);
+    if (!idle.length && !page.q) pj.unused = false;
     var shown = (pj.unused ? idle : rules).slice().sort(function (a, b) { return b.importance - a.importance || b.hits - a.hits || b.id - a.id; });
     var group = function (m) {
       for (var i = 0; i < PJ_GROUPS.length; i++) {
@@ -3716,30 +3801,20 @@
       }
       return "other";
     };
-    box = $("p-rules"); clear(box);
-    if (!pj.unused) {
-      var wait = el("div", { "data-sec": "wait" });
-      pjGroup(wait, "Waiting for your approval", "agents do not follow these yet", waiting, pjWaitItem);
-      box.appendChild(wait);
-    }
-    var sec = el("div", { "data-sec": "rules" });
+    var box = $("p-rules"); clear(box);
+    pj.lines.memories = [];
     PJ_GROUPS.concat([["other", "Without a trigger", ""]]).forEach(function (g) {
-      pjGroup(sec, g[1], g[2], shown.filter(function (m) { return group(m) === g[0]; }), pjRuleItem);
+      var list = shown.filter(function (m) { return group(m) === g[0]; });
+      pjGroup(box, g[1], g[2], list, pjRuleItem);
+      pj.lines.memories = pj.lines.memories.concat(list.map(function (m) { return "o-M" + m.id; }));
     });
-    box.appendChild(sec);
-    if (!shown.length) {
-      if (pj.q) pjEmpty(box, waiting.length && !pj.unused ? "No approved memory matches the search." : "No memory matches the search.");
-      else if (pj.unused) pjEmpty(box, "Every memory has been used recently, or is new.");
-      else pjEmpty(box, "Agents follow no saved memory.", 'Ask in the chat: "remember that ...". Or run `crew memory add "..." --why "..." --kind convention --topic ...`.');
-    }
-
+    if (!all.length) pjEmpty(box, "Agents follow no saved memory. Ask in the chat: `remember that ...`.");
+    else if (!shown.length) pjEmpty(box, "No memory matches.");
+    if (!idle.length && document.activeElement === $("p-unused")) $("ln-memories").focus();
+    $("p-unused-box").hidden = !idle.length;
     $("p-unused").textContent = "Not used recently (" + idle.length + ")";
     $("p-unused").setAttribute("aria-pressed", pj.unused ? "true" : "false");
-    $("p-seg-todos").textContent = "Todos (" + open.length + ")";
-    $("p-seg-rules").textContent = "Memories (" + rules.length + (waiting.length ? ", " + waiting.length + " to approve" : "") + ")";
-    ["todos", "rules"].forEach(function (s) { $("p-seg-" + s).setAttribute("aria-pressed", pj.side === s ? "true" : "false"); });
-    $("p-two").setAttribute("data-side", pj.side);
-    return { userRules: rlRender(), todos: todos.length, memories: shown.length, waiting: pj.unused ? 0 : waiting.length };
+    secHits("memories", rules.length);
   }
 
   // ---- Project: user rules. ----
@@ -3802,10 +3877,6 @@
     var i = keys.indexOf(key);
     return i < 0 ? null : keys[i + 1] || keys[i - 1] || null;
   }
-  function rlNeighbor(id) {
-    var shown = Array.prototype.filter.call($("r-list").querySelectorAll('[data-k^="o-R"]'), function (n) { return n.getClientRects().length; });
-    return rlNext(shown.map(function (n) { return n.getAttribute("data-k"); }), "o-R" + id) || "h-userrules";
-  }
   // A rule write went through: an older cap error in the add form is no longer true.
   function rlWrote() { $("r-form-err").textContent = ""; }
   function rlDropToast() { pj.toast = null; pjRenderToast(); }
@@ -3837,17 +3908,21 @@
     return b;
   }
   function rlItem(r) {
-    var key = "R" + r.id, status = rlBadge(r), warning = rlWarning(r);
-    var drop = r.status === "pending" ? "Discard" : "Delete";
-    var li = el("li", { class: "p-item r-item" },
-      el("div", { class: "r-top" }, el("span", { class: "mono", text: key }), el("span", { class: "badge " + status[1], text: status[0] }),
+    var key = "R" + r.id, status = rlBadge(r), warning = rlWarning(r), waits = r.status === "pending";
+    var drop = waits ? "Discard" : "Delete", failed = pjFailed(key);
+    // The place or the group says its status. Only what they cannot say is a badge.
+    var li = el(waits ? "div" : "li", { class: "p-item r-item", "data-item": key },
+      el("div", { class: "r-top" }, el("span", { class: "mono", text: key }), warning && !waits ? el("span", { class: "badge " + status[1], text: status[0] }) : null,
         el("span", { class: "p-trig", text: pjAudience(r.audience) }),
         r.scope === "global" ? el("span", { class: "sub", text: "Global: every repo" })
           : pj.repo ? el("span", { class: "sub", text: "This repo", title: r.repo }) : pjRepoTag(r, key)),
       el("p", { class: "r-text", tabindex: "-1", "data-k": "o-" + key, text: r.text }),
       r.why ? el("p", { class: "p-why" }, el("span", { class: "muted", text: "Why: " }), el("span", { text: r.why })) : null);
     if (warning) li.appendChild(el("p", { class: "r-warn" }, el("strong", { text: "Warning: " }), el("span", { text: warning })));
-    if (pj.edit && pj.edit.id === r.id) { li.appendChild(pj.edit.node); return li; }
+    else if (waits) li.appendChild(el("span", { class: "sub muted", text: "Every agent it is for reads it at the start of its work, from the next chat on." }));
+    if (failed) li.appendChild(failed);
+    var row = waits ? pjNeedRow("Rule", li) : li;
+    if (pj.edit && pj.edit.id === r.id) { li.appendChild(pj.edit.node); return row; }
     if (pj.confirm && pj.confirm.id === r.id) {
       var rev = pj.confirm.rev;
       li.appendChild(el("div", { class: "a-confirm", role: "group", "aria-label": drop + " " + key },
@@ -3855,12 +3930,12 @@
         el("div", { class: "a-row" },
           rlButton("uyes-" + r.id, drop, "danger", drop + " " + key + " permanently", function () { rlDelete(r.id, rev, drop); }),
           rlButton("uno-" + r.id, "Cancel", "", "Cancel, keep " + key, rlCloseConfirm))));
-      return li;
+      return row;
     }
     var about = " " + key + ": " + r.text, acts = el("div", { class: "p-acts r-acts" });
-    if (r.status === "pending") acts.appendChild(rlButton("uap-" + r.id, "Approve", "primary", "Approve" + about, function () { rlSetStatus(r, "active", "uap-"); }));
+    if (waits) acts.appendChild(rlButton("uap-" + r.id, "Approve", "primary", "Approve" + about, pjOnce(function () { rlSetStatus(r, "active", "uap-"); })));
     else acts.appendChild(rlButton("uon-" + r.id, r.status === "off" ? "Turn on" : "Turn off", "", (r.status === "off" ? "Turn on" : "Turn off") + about,
-      function () { rlSetStatus(r, r.status === "off" ? "active" : "off", "uon-"); }));
+      pjOnce(function () { rlSetStatus(r, r.status === "off" ? "active" : "off", "uon-"); })));
     acts.appendChild(rlButton("ued-" + r.id, "Edit", "", "Edit" + about, function () { rlEdit(r); }));
     acts.appendChild(rlButton("udel-" + r.id, drop, "", drop + about, function () {
       if (pj.pending[key]) return;
@@ -3871,60 +3946,42 @@
     if (pj.pending[key]) Array.prototype.forEach.call(acts.children, function (b) { b.setAttribute("aria-disabled", "true"); });
     Array.prototype.forEach.call(acts.childNodes, agLock);
     li.appendChild(acts);
-    return li;
+    return row;
   }
-  // Waiting first, then active, then off.
+  // Those that wait are in Needs you; the line has the active ones, then those that are off.
   function rlRender() {
+    var box = $("n-edit"), all = pj.data ? pj.data.rules : [];
+    // The rule being edited is gone (deleted, or of another repo): what was typed stays on screen.
+    if (!pj.edit || rlFind(pj.edit.id)) clear(box);
+    else if (!box.contains(pj.edit.node)) {
+      clear(box);
+      box.appendChild(el("div", { class: "r-warn" }, el("p", { text: "R" + pj.edit.id + " is not in this view. Your unsaved changes are kept: save or cancel them." }), pj.edit.node));
+    }
+    if (!pj.data) return;
     $("r-count").textContent = rlCount();
     rlSyncScope();
     rlSyncAudience();
-    var all = pj.data.rules;
-    var rows = all.filter(function (r) { return pjMatch("R" + r.id + " " + r.text + " " + (r.why || "") + " " + pjAudience(r.audience)); });
-    var box = $("r-list"); clear(box);
-    // The rule being edited left the list (deleted, or out of this view): what was typed stays on screen.
-    if (pj.edit && !rows.some(function (r) { return r.id === pj.edit.id; })) {
-      var found = rlFind(pj.edit.id);
-      box.appendChild(found ? el("ul", { class: "p-list" }, rlItem(found))
-        : el("div", { class: "r-warn" }, el("p", { text: "R" + pj.edit.id + " is not in this view. Your unsaved changes are kept: save or cancel them." }), pj.edit.node));
-      rows = rows.filter(function (r) { return r.id !== pj.edit.id; });
-    }
-    // Off is folded, like Done todos. Active is folded only on a narrow screen where it is long.
-    [["pending", "Waiting for your approval", "agents do not follow these yet", "Approve"], ["active", "Active", ""], ["off", "Off", "agents do not follow these", "Turn on"]].forEach(function (g) {
-      var list = rows.filter(function (r) { return r.status === g[0]; });
-      if (!list.length) return;
-      var hint = g[2], full = g[3] ? list.filter(function (r) { return rlFull(r, all); }).length : 0;
-      var why = full ? (full < list.length ? "For some of these, " : "") + g[3] + " does not work until you turn one off or delete one." : "";
-      if (full) hint += ", limit reached";
-      // Said on the heading too, because the group can be folded.
-      var idle = g[0] === "active" ? list.filter(rlWarning).length : 0;
-      if (idle) hint = idle + " not loading";
-      if (g[0] === "off" || (g[0] === "active" && rlNarrow.matches && list.length > 5)) rlFold(box, g[0], g[1], hint, list, why);
-      else {
-        var group = pjGroup(box, g[1], hint, list, rlItem), head = group.querySelector("h3");
-        head.setAttribute("tabindex", "-1");
-        head.setAttribute("data-k", "rg-" + g[0]);
-        if (why) group.insertBefore(el("p", { class: "r-full", text: why }), group.lastChild);
-      }
-    });
-    if (rows.length) pj.reveal = null;
-    if (!box.firstChild) {
-      if (pj.q && all.length) pjEmpty(box, "No rule matches the search.");
-      else pjEmpty(box, "No rule yet.", pj.repo ? "Use Add a rule to write one for this repo or for every repo." : "Use Add a rule to write one for every repo.");
-    }
-    return rows.length;
-  }
+    var used = function (r) { return [pj.edit, pj.confirm].some(function (o) { return o && o.id === r.id; }); };
+    var match = function (r) { return searchFields(["R" + r.id, r.text, r.why, pjAudience(r.audience)]); };
+    var rows = all.filter(function (r) { return match(r) || used(r); }), of = function (status) { return rows.filter(function (r) { return r.status === status; }); };
+    var full = function (list, verb) {
+      var n = list.filter(function (r) { return rlFull(r, all); }).length;
+      return n ? (n < list.length ? "For some of these, " : "") + verb + " does not work until you turn one off or delete one." : "";
+    };
+    var waits = of("pending"), why = full(waits, "Approve");
+    needsList("rules", waits, "R", rlItem);
+    $("needs-full").textContent = why;
+    $("needs-full").hidden = !why;
 
-  function rlFold(box, status, title, hint, list, why) {
-    var ids = list.map(function (r) { return r.id; });
-    // What is being looked for, edited or confirmed is never hidden.
-    var forced = !!pj.q || [pj.reveal, pj.edit && pj.edit.id, pj.confirm && pj.confirm.id].some(function (id) { return ids.indexOf(id) >= 0; });
-    if (ids.indexOf(pj.reveal) >= 0) pj.folds[status] = true;
-    var details = el("details", { class: "p-done r-fold", "data-sec": status },
-      el("summary", { "data-k": "det-r" + status, text: title + " (" + list.length + ")" + (hint ? ", " + hint : "") }),
-      why ? el("p", { class: "r-full", text: why }) : null, pjList(list, rlItem));
-    details.open = forced || !!pj.folds[status];
-    details.addEventListener("toggle", function () { if (details.isConnected && !pj.q) pj.folds[status] = details.open; });
-    box.appendChild(details);
+    box = $("r-list"); clear(box);
+    [["active", "Active"], ["off", "Off"]].forEach(function (g) {
+      var list = of(g[0]), group = pjGroup(box, g[1], "", list, rlItem);
+      why = g[0] === "off" ? full(list, "Turn on") : "";
+      if (group && why) group.insertBefore(el("p", { class: "r-full", text: why }), group.lastChild);
+    });
+    pj.lines.rules = of("active").concat(of("off")).map(function (r) { return "o-R" + r.id; });
+    if (!box.firstChild) pjEmpty(box, all.some(function (r) { return r.status !== "pending"; }) ? "No rule matches the search." : "No rule yet.");
+    secHits("rules", rows.filter(function (r) { return r.status !== "pending" && match(r); }).length);
   }
 
   function rlReplace(row) {
@@ -3935,11 +3992,7 @@
     var key = "R" + r.id;
     if (pj.pending[key]) return;
     // Stay in place: the text of the next rule, not one of its buttons, so that nobody approves unread text.
-    var next = rlNeighbor(r.id);
-    if (from === "uap-") {
-      var waiting = pj.data.rules.filter(function (x) { return x.status === "pending" && x.id !== r.id; });
-      if (waiting.length) next = "o-R" + waiting[0].id;
-    }
+    var next = pjNeighbor("o-" + key);
     var verb = from === "uap-" ? "approve" : to === "off" ? "turn off" : "turn on";
     pjWrite({
       key: key, pending: { rule: true }, focus: next, origin: from + r.id,
@@ -3947,7 +4000,7 @@
       done: function (row) {
         rlReplace(row);
         rlWrote();
-        pj.toast = { text: key + (from === "uap-" ? " approved." : to === "off" ? " turned off. It is under Off." : " turned on.") };
+        pj.toast = { text: key + (from === "uap-" ? " approved." : to === "off" ? " turned off." : " turned on.") };
       },
       failText: "Could not " + verb + " " + key + "."
     });
@@ -3963,7 +4016,7 @@
     if (pj.pending[key]) return;
     pj.confirm = null;
     pjWrite({
-      key: key, pending: { rule: true }, focus: rlNeighbor(id), origin: "udel-" + id,
+      key: key, pending: { rule: true }, focus: pjNeighbor("o-" + key), origin: "udel-" + id,
       send: function () { return agApi("DELETE", "/api/rules/" + id, { rev: rev }); },
       done: function () {
         if (pj.data) pj.data.rules = pj.data.rules.filter(function (x) { return x.id !== id; });
@@ -4007,6 +4060,7 @@
     pj.edit = { id: r.id, rev: r.rev, node: node, text: text, why: why, aud: aud, err: err, saved: saved, first: first, save: save, busy: false,
       base: { text: r.text, why: r.why || "", audience: r.audience } };
     pj.confirm = null;
+    if (!pj.agents) rlLoadAgents();
     rlCounter(text, textNum); rlCounter(why, whyNum);
     text.addEventListener("input", function () { rlCounter(text, textNum); text.removeAttribute("aria-invalid"); });
     why.addEventListener("input", function () { rlCounter(why, whyNum); });
@@ -4128,7 +4182,7 @@
       var had = box.contains(document.activeElement);
       box.hidden = true;
       $("p-err-title").textContent = ""; $("p-err-text").textContent = "";
-      if (had) pjFocus("h-todos");
+      if (had) $("needs-h").focus();
       return;
     }
     var said = serverText(e, pj.data ? "Could not refresh the project." : "Could not load the project."), title = said.title, text = said.text;
@@ -4148,30 +4202,37 @@
     pjRich($("p-toast-text"), t ? t.text : "");
     $("p-undo").hidden = !(t && t.undo);
   }
-  // Redraws the tab. Focus stays on the same control, or goes to `focusKey`.
+  // Redraws the lists. Focus stays on the same control, or goes to `focusKey`.
   function pjRender(focusKey) {
-    var act = document.activeElement;
-    var key = focusKey || (act && $("p-content").contains(act) ? act.getAttribute("data-k") : null);
-    agLock($("r-submit"));
-    // On a rule, the page stays where it is: scroll anchoring would move it when the lists are rebuilt.
-    var y = key && /^(o-R|rg-|det-r)/.test(key) ? window.scrollY : null;
+    var act = document.activeElement, had = !!act && PJ_BOXES.some(function (id) { return $(id).contains(act); }), home = pjHome(act);
+    var key = focusKey || (had ? act.getAttribute("data-k") : null);
+    // The row that has the focus, or gets it, is shown also when its list is cut.
+    pj.hold = /^o-/.test(focusKey || "") ? focusKey.slice(2) : had ? pjItemOf(act) : "";
+    [$("r-submit"), $("r-open")].forEach(agLock);
+    // Scroll anchoring would move the page when the lists are rebuilt.
+    var y = key && /^o-/.test(key) ? window.scrollY : null;
     pjRenderError();
     $("p-loading").hidden = !(!pj.data && !pj.error);
-    $("p-content").hidden = !pj.data;
-    var counts = pj.data ? pjRenderLists() : null;
-    if (pj.data && pj.repo === page.repo) pjCount();
+    if (pj.data) { pjRenderLists(); if (pj.repo === page.repo) pjCount(); }
+    else { rlRender(); PJ_BOXES.concat(["done-foot"]).forEach(function (id) { if (id !== "n-edit" && id !== "n-findings" && id !== "note-list") clear($(id)); }); }
+    needsHead();
     pjRenderToast();
-    if (key && pj.data) pjFocus(key);
+    if (key && (pj.data || had)) pjFocus(key, home);
     if (y !== null) window.scrollTo(window.scrollX, y);
-    return counts;
   }
 
-  // The line of the section. Parts that are 0 are left out.
+  function pjDoneRows() { return pjTodoRows().filter(function (t) { return t.status === "done"; }).length; }
+  // The server lists 50 at most, and counts all.
+  function pjDoneTotal() { var n = pjDoneRows(); return n < 50 ? n : Math.max(n, pj.doneTotal); }
+  // The counts of the lines whose data comes with the project.
   function pjCount() {
-    var wait = pj.data.rules.filter(function (r) { return r.status === "pending"; }).length + pjWaitingRows().length;
-    var todos = pjTodoRows().filter(function (t) { return t.status !== "done"; }).length, rules = pj.data.rules.filter(function (r) { return r.status !== "pending"; }).length, mems = pjMemoryRows().length;
-    var parts = [[wait, "to approve"], [todos, todos === 1 ? "todo" : "todos"], [rules, rules === 1 ? "rule" : "rules"], [mems, mems === 1 ? "memory" : "memories"]];
-    secCount("project", parts.filter(function (p) { return p[0]; }).map(function (p) { return fmtNum(p[0]) + " " + p[1]; }).join(", ") || "0");
+    var rules = pj.data.rules, on = rules.filter(function (r) { return r.status === "active"; }), off = rules.filter(function (r) { return r.status === "off"; }).length;
+    var idle = on.filter(rlWarning).length, mems = pjMemoryRows(), unused = mems.filter(pjIdle).length;
+    var said = [[on.length, " active"], [off, " off"], [idle, " not loading"]].filter(function (p) { return p[0]; }).map(function (p) { return fmtNum(p[0]) + p[1]; });
+    if (rlCount() === RL_FULL) said.push("limit reached");
+    secCount("rules", said.join(", ") || "0");
+    secCount("memories", fmtNum(mems.length) + (unused ? ", " + fmtNum(unused) + " not used recently" : ""));
+    secCount("done", fmtNum(pjDoneTotal()));
   }
 
   // ---- Project: loading and writing ----
@@ -4179,8 +4240,8 @@
     if (pj.repo !== page.repo) pjSetRepo(page.repo);
     var seq = ++pj.seq, epoch = pj.epoch, repo = pj.repo;
     if (!pj.data) pjRender();
-    if (secs.project.open) rlLoadAgents();
-    // counts: the ideas, whose own section can be closed.
+    if (secs.rules.open || pj.edit) rlLoadAgents();
+    // counts: the ideas and notes, whose own sections can be closed, and what waits in other repos.
     return agApi("GET", "/api/project?counts=1" + (repo ? "&project=" + encodeURIComponent(repo) : "")).then(function (d) {
       if (seq !== pj.seq) return;
       // A write started or ended while this request ran: the answer may be older than it.
@@ -4188,26 +4249,42 @@
       var next = { repos: (d && d.repos) || [], todos: (d && d.todos) || [], memories: (d && d.memories) || [], pending: (d && d.pending) || [], rules: (d && d.rules) || [] };
       var sig = JSON.stringify(next), same = sig === pj.sig && !pj.error;
       pj.data = next; pj.sig = sig; pj.error = null;
+      var counts = (d && d.counts) || null;
+      pj.elsewhere = (d && d.elsewhere) || null; pj.doneTotal = (counts && counts.done_todos) || 0;
       stamp();
-      if (!same) pjRender();
-      if (repo === page.repo) {
-        pjCount();
-        if (d && d.counts && !secs.ideas.open) idCount(d.counts.ideas || {});
+      if (!same) pjRender(); else if (repo === page.repo) { pjCount(); needsHead(); }
+      if (repo === page.repo && counts) {
+        if (!secs.ideas.open) idCount(counts.ideas || {});
+        if (!secs.notes.open) secCount("notes", fmtNum(counts.notes || 0));
       }
-      if (pj.goto) {
-        var key = "o-" + pj.goto; pj.goto = null;
-        pjFocus(key);
-        var found = pjFind(key);
-        if (found) found.scrollIntoView({ block: "center" });
-      }
+      if (pj.goto) pjArrive();
     }).catch(function (e) {
       if (seq !== pj.seq) return;
       pj.error = e || new Error("Unknown error");
       pj.goto = null; // not later, when the user is somewhere else
       pjRender();
-      secBad("project");
-      if (!secs.ideas.open) secBad("ideas");
+      ["rules", "memories", "done"].forEach(secBad);
+      ["ideas", "notes"].forEach(function (k) { if (!secs[k].open) secBad(k); });
     });
+  }
+  // A link to an item: opens the line it is in, and shows it.
+  function pjArrive() {
+    var key = pj.goto, id = Number(key.slice(1)), at = key.charAt(0), x;
+    pj.goto = null;
+    if (at === "R") x = rlFind(id);
+    else if (at === "T") x = pjById(pj.data.todos, id);
+    else x = pjById(pj.data.memories, id) || pjById(pj.data.pending, id);
+    if (!x) {
+      pj.toast = { text: key + " is not here any more." };
+      pjSay(pj.toast.text, true);
+      pjRenderToast();
+      return $("needs-h").focus();
+    }
+    var line = at === "R" ? (x.status === "pending" ? "" : "rules") : at === "T" ? (x.status === "done" ? "done" : "") : pjById(pj.data.memories, id) ? "memories" : "";
+    if (line) secSet(secs[line], true);
+    pjRender("o-" + key);
+    var found = pjFind("o-" + key);
+    if (found) found.scrollIntoView({ block: "center" });
   }
   function pjWriteError(e) {
     if (e && e.status === 403) return e.keyless ? e.message : "The dashboard token was rejected. Use Open in the crew panel (SYSTEM section), or run `crew server open`.";
@@ -4218,11 +4295,12 @@
   // Starts a write: the change shows at once; a failure puts the item back and says why.
   function pjWrite(o) {
     var had = $("p-toast").contains(document.activeElement);
+    delete pj.failed[o.key];
     pj.pending[o.key] = o.pending;
     pj.epoch++;
     pj.toast = null;
     if (o.before) o.before();
-    var target = o.focus || (had ? "h-todos" : null);
+    var target = o.focus || (had ? "gone" : null);
     pjRender(target);
     var landed = document.activeElement, moved = landed && landed.getAttribute("data-k");
     o.send().then(function (res) {
@@ -4235,24 +4313,26 @@
       delete pj.pending[o.key];
       pj.epoch++; pj.sig = "";
       if (o.failed) o.failed();
-      pj.toast = { failed: true, text: o.failText + " " + pjWriteError(e) };
-      pjSay(pj.toast.text, true);
+      var text = pj.failed[o.key] = o.failText + " " + pjWriteError(e);
+      pjSay(text, true);
       // Give the focus back to the item, unless the user has moved on since.
       var act = document.activeElement, k = act && act.getAttribute("data-k");
       pjRender(o.origin && (act === document.body || act === landed || (moved && k === moved)) ? o.origin : null);
+      // Said next to the item; when that is not on screen, at the bottom.
+      var said = pjFind("err-" + o.key);
+      if (!said || !said.getClientRects().length) { delete pj.failed[o.key]; pj.toast = { failed: true, text: text }; pjRenderToast(); }
       pjLoad();
     });
   }
   function pjSetStatus(id, from, to, isUndo) {
     var key = "T" + id;
     if (pj.pending[key] || from === to) { pjRender(); return; }
-    pj.moved = key;
     var leaves = (from === "done") !== (to === "done");
     var act = document.activeElement, origin = act && act.getAttribute("data-k");
     pjWrite({
       key: key, pending: { status: to },
       // Undo goes to the restored item; a todo that changes list hands the focus to its neighbour.
-      focus: isUndo ? "tick-" + id : leaves ? pjNeighbor("tick-" + id) : null,
+      focus: isUndo ? "o-" + key : leaves ? pjNeighbor("o-" + key) : null,
       origin: origin || "tick-" + id,
       send: function () { return agApi("PUT", "/api/todos/" + id, { status: to }); },
       done: function (row) {
@@ -4271,7 +4351,7 @@
     var key = "M" + m.id;
     if (pj.pending[key]) return;
     pjWrite({
-      key: key, pending: { approving: true }, focus: pjNextWaiting(m.id), origin: "ap-" + m.id,
+      key: key, pending: { approving: true }, focus: pjNeighbor("o-" + key), origin: "ap-" + m.id,
       send: function () { return agApi("POST", "/api/memories/" + m.id + "/approve", { rev: m.rev }); },
       done: function (row) {
         pjDrop("pending", m.id);
@@ -4288,7 +4368,7 @@
     if (pj.pending[key]) return;
     var from = (waiting ? "rj-" : "rm-") + m.id;
     pjWrite({
-      key: key, pending: { retired: true }, focus: waiting ? pjNextWaiting(m.id) : pjNeighbor(from), origin: from,
+      key: key, pending: { retired: true }, focus: pjNeighbor("o-" + key), origin: from,
       send: function () { return agApi("POST", "/api/memories/" + m.id + "/retire", {}); },
       done: function () {
         pjDrop(waiting ? "pending" : "memories", m.id);
@@ -4302,7 +4382,7 @@
     if (pj.pending[key]) return;
     var drop = function () { pjDrop(list, m.id); };
     pjWrite({
-      key: key, pending: { restoring: true }, focus: (waiting ? "rj-" : "rm-") + m.id,
+      key: key, pending: { restoring: true }, focus: "o-" + key,
       before: function () { if (pj.data && pjHere(m) && !pjById(pj.data[list], m.id)) pj.data[list].push(m); },
       send: function () { return agApi("POST", "/api/memories/" + m.id + "/restore", {}); },
       done: function (row) {
@@ -4324,43 +4404,80 @@
   // The header has another repo: nothing of the old one stays, but for unsaved text.
   function pjSetRepo(repo) {
     pj.repo = repo;
-    pj.data = null; pj.sig = ""; pj.error = null;
+    pj.data = null; pj.sig = ""; pj.error = null; pj.elsewhere = null; pj.failed = {}; pj.all = {};
     if (!pj.goto) pj.open = null; // a link to an item can come with its repo
     rlLeave();
     $("r-form-err").textContent = "";
   }
-  $("p-q").addEventListener("input", function () {
-    pj.q = $("p-q").value.trim();
-    var c = pjRender();
-    clearTimeout(pj.sayTimer);
-    if (pj.q && c) pj.sayTimer = setTimeout(function () {
-      pjSay("Matches: " + c.userRules + " rules, " + c.todos + " todos, " + c.memories + " memories" + (c.waiting ? ", " + c.waiting + " waiting for approval" : "") + ".");
-    }, 500);
-  });
   $("p-unused").addEventListener("click", function () {
     pj.unused = !pj.unused;
-    var c = pjRender();
-    if (c) pjSay(c.memories + " memories shown.");
+    pjRender();
+    pjSay(pj.lines.memories.length + " memories shown.");
   });
-  ["todos", "rules"].forEach(function (s) {
-    $("p-seg-" + s).addEventListener("click", function () { pj.side = s; pjRender(); });
+  $("r-open").addEventListener("click", function () {
+    $("r-add").hidden = false;
+    secSet(secs.rules, true);
+    secShow(secs.rules);
+    $("r-text").focus();
   });
+  // What was typed stays for the next time.
+  $("r-close").addEventListener("click", function () { $("r-add").hidden = true; $("r-open").focus(); });
   $("p-retry").addEventListener("click", pjLoad);
   $("r-form").addEventListener("submit", rlAdd);
   $("r-text").addEventListener("input", function () { rlCounts(); $("r-text").removeAttribute("aria-invalid"); $("r-text-err").textContent = ""; });
   $("r-why").addEventListener("input", rlCounts);
   $("r-aud").addEventListener("change", rlSyncAudience);
-  if (rlNarrow.addEventListener) rlNarrow.addEventListener("change", function () { if (state.tab === "project") pjRender(); });
   // Esc closes a delete confirm, or an edit form with nothing changed.
-  $("p-urules-panel").addEventListener("keydown", function (e) {
-    if (e.key !== "Escape") return;
+  $("view-project").addEventListener("keydown", function (e) {
+    if (e.key !== "Escape" || !/^(R|$)/.test(pjItemOf(e.target)) || e.target === $("p-q")) return;
     if (pj.confirm) { e.preventDefault(); rlCloseConfirm(); }
     else if (pj.edit && !rlDirty()) { e.preventDefault(); rlCloseEdit(); }
   });
   $("p-undo").addEventListener("click", function () { if (pj.toast && pj.toast.undo) pj.toast.undo(); });
-  $("p-close").addEventListener("click", function () { pj.toast = null; pjRenderToast(); pjFocus("h-todos"); });
+  $("p-close").addEventListener("click", function () { pj.toast = null; pjRenderToast(); $("needs-h").focus(); });
 
-  section({ name: "project", place: "project", every: true, load: pjLoad, peek: pjLoad });
+  section({ name: "needs", place: "project", always: true, load: needsLoad, shut: fdLetGo });
+  // The data of these three comes with Needs you.
+  section({ name: "rules", place: "project", find: true, load: rlLoadAgents });
+  section({ name: "memories", place: "project", find: true });
+  section({ name: "done", place: "project", find: true });
+
+  // ---- Notes: decisions, commands and facts. The server has no write for them. ----
+  var NOTE_KIND = { decision: "Decision", command: "Command", fact: "Fact" };
+  var note = { data: null, sig: "", repo: "", seq: 0 };
+  function noteRender() {
+    var all = note.data || [], rows = all.filter(function (n) { return searchFields(["N" + n.id, n.text, n.category, pjKeywords(n.keywords)]); }), list = $("note-list");
+    if (!note.data) { clear(list); $("note-foot").textContent = "Loading notes\u2026"; return; }
+    var act = document.activeElement, key = act && list.contains(act) ? act.getAttribute("data-k") : null;
+    clear(list);
+    rows.forEach(function (n) {
+      var sub = ["N" + n.id, NOTE_KIND[n.kind] || n.kind, n.hits ? "used " + fmtNum(n.hits) + (n.hits === 1 ? " time" : " times") + (n.last_used ? ", last " + pjDay(n.last_used) : "") : "never used"];
+      if (n.expires) sub.push("expires " + pjDay(n.expires));
+      list.appendChild(el("li", { class: "p-item p-rule", "data-item": "N" + n.id }, el("div", null, el("p", { class: "note-text", text: n.text }), pjSub(n, "N" + n.id, sub.join(" \u00B7 ")))));
+    });
+    pjRich($("note-foot"), all.length ? "To change a note, ask in the chat: `change note N" + (rows[0] || all[0]).id + " to ...`." : "No note yet. Ask in the chat: `save a note that ...`.");
+    secHits("notes", rows.length);
+    if (key) pjFocus(key, "ln-notes");
+  }
+  function noteLoad() {
+    var repo = page.repo, seq = ++note.seq;
+    if (note.repo !== repo) { note.repo = repo; note.data = null; note.sig = ""; secError("notes", ""); }
+    if (!note.data) noteRender();
+    return agApi("GET", "/api/notes" + (repo ? "?project=" + encodeURIComponent(repo) : "")).then(function (d) {
+      if (seq !== note.seq) return;
+      var rows = (d && d.notes) || [], sig = JSON.stringify(rows);
+      note.data = rows;
+      secError("notes", "");
+      stamp();
+      secCount("notes", fmtNum(rows.length));
+      if (sig !== note.sig || (page.q && secs.notes.hits === null)) { note.sig = sig; noteRender(); }
+    }).catch(function (e) {
+      if (seq !== note.seq) return;
+      if (!note.data) $("note-foot").textContent = "";
+      secError("notes", serverText(e, "").text);
+    });
+  }
+  section({ name: "notes", place: "project", find: true, load: noteLoad }); // the count comes with the project
 
   // ---- Ideas: rounds, ideas and opinions. All of it is untrusted text: textContent only.
   // Cards are kept and updated in place, so that a refresh never takes an open form, a confirm, the focus
@@ -4541,7 +4658,7 @@
 
   function idCard(id) {
     var c = { id: id, sig: "", kept: false, busy: false, form: null, confirm: null, prev: "new" };
-    c.title = el("h3", { tabindex: "-1" });
+    c.title = el("h5", { tabindex: "-1" });
     c.meta = el("div", { class: "idea-meta" });
     c.scene = el("p", { class: "idea-scene" });
     c.breaks = el("span"); c.seed = el("span");
@@ -4635,7 +4752,7 @@
   function idRound(r, names) {
     var s = idea.rounds[r.id];
     if (!s) {
-      s = idea.rounds[r.id] = { title: el("h2"), wish: el("p", { class: "idea-wish" }), when: el("p", { class: "idea-when" }), list: el("div") };
+      s = idea.rounds[r.id] = { title: el("h4"), wish: el("p", { class: "idea-wish" }), when: el("p", { class: "idea-when" }), list: el("div") };
       s.node = el("section", { class: "idea-round" }, s.title, s.wish, s.when, s.list);
     }
     s.title.textContent = r.topic || "Round " + r.id;
@@ -4675,6 +4792,7 @@
     idRenderError();
     $("idea-loading").hidden = !(!idea.data && !idea.error);
     if (!idea.data) return 0;
+    var over = 0, hits = 0;
     var act = document.activeElement, rounds = {}, present = {};
     idea.data.rounds.forEach(function (r) { rounds[r.id] = r; });
     idea.data.ideas.forEach(function (it) {
@@ -4691,7 +4809,10 @@
       if (!present[c.id]) c.gone = true;
       if (!present[c.id]) c.err.textContent = "This idea is not in the list any more (deleted, or another repo is chosen). Copy your text if you need it.";
       var match = idStatusMatch(c.data, idea.status) && idOtherMatch(c.data);
-      if (match || c.kept || c.form || c.confirm || c.node.contains(act)) open.push(c);
+      var found = searchFields(["I" + c.id, c.data.name, c.data.scene]);
+      if (found && present[c.id]) hits++;
+      if (((match || c.kept) && found) || c.form || c.confirm || c.node.contains(act)) open.push(c);
+      else if (found) over++;
     });
     open.sort(function (a, b) {
       return String(b.round.created).localeCompare(String(a.round.created)) || b.round.id - a.round.id || a.id - b.id;
@@ -4717,12 +4838,21 @@
     var nomatch = !!(idea.data.ideas.length && !open.length);
     if (!nomatch && $("idea-nomatch").contains(document.activeElement)) sel.focus();
     $("idea-nomatch").hidden = !nomatch;
+    overNote("idea", page.q && open.length ? over : 0);
+    secHits("ideas", hits);
     if (idea.repo === page.repo) {
       var by = {};
       idea.data.ideas.forEach(function (it) { by[it.status] = (by[it.status] || 0) + 1; });
       idCount(by);
     }
     return open.length;
+  }
+
+  // A search has matches that the filters above the list leave out.
+  function overNote(name, n) {
+    if (!n && $(name + "-over").contains(document.activeElement)) $(name + "-status").focus();
+    $(name + "-over").hidden = !n;
+    $(name + "-over-text").textContent = n + (n === 1 ? " more matches" : " more match") + ", hidden by the filters above.";
   }
 
   // Another repo: cards without typed text go, and the list loads again.
@@ -4756,7 +4886,9 @@
       secBad("ideas");
     });
   }
-  section({ name: "ideas", place: "project", load: idLoad }); // the count comes with the project
+  section({ name: "ideas", place: "project", find: true, load: idLoad }); // the count comes with the project
+
+  $("idea-over-clear").addEventListener("click", function () { $("idea-clear").click(); });
 
   // A filter the user changes lets go of the cards that were only kept after an action.
   function idFilter(say) {
@@ -4786,7 +4918,7 @@
   var FD_STATUS = { open: ["Open", "running"], fixed: ["Fixed", "stale"], verified: ["Verified", "done"], accepted: ["Accepted risk", "other"], false_positive: ["False positive", "off"] };
   var FD_KIND = { security: "Security", bug: "Bug", ui: "UI", a11y: "Accessibility", performance: "Performance", quality: "Quality", docs: "Docs", test: "Test" };
   var FD_ASK = { accepted: "Why accept this risk?", false_positive: "Why is this a false positive?" };
-  var find = { data: null, sig: "", repo: "", repos: [], kind: "", severity: "", status: "todo", seq: 0, epoch: 0, error: null, rejected: false, retrying: false, retried: "", cards: {} };
+  var find = { data: null, sig: "", repo: "", repos: [], kind: "", severity: "", status: "todo", seq: 0, epoch: 0, error: null, rejected: false, retrying: false, retried: "", elsewhere: 0, cards: {} };
 
   function fdSay(text, urgent) {
     var box = $(urgent ? "find-alert" : "find-live");
@@ -4798,6 +4930,10 @@
   // A crew older than the kinds sends none: all it stored is security.
   function fdKind(f) { return f.kind || "security"; }
   function fdScopeMatch(f) { return (!find.kind || fdKind(f) === find.kind) && (!find.severity || f.severity === find.severity); }
+  // Open and critical or high: it is in Needs you, the others are in their line.
+  function fdSerious(f) { return f.status === "open" && (f.severity === "critical" || f.severity === "high"); }
+  // Where its card is. One that was just decided stays where it was: see fdLetGo.
+  function fdNeeds(c) { return fdSerious(c.pin || c.data); }
   // The order of the server: open first, then by severity, then by id.
   // At the same status and severity, security goes first.
   function fdRank(c) {
@@ -4817,11 +4953,11 @@
       box.hidden = true;
       $("find-err-title").textContent = ""; $("find-err-text").textContent = "";
       find.retried = "";
-      if (had) $("find-status").focus();
+      if (had) $("needs-h").focus();
       return;
     }
     var said = serverText(e, find.data ? "Could not refresh the findings." : "Could not load the findings."), title = said.title, text = said.text;
-    if (find.data) text += " The findings below may be out of date.";
+    if (find.data) text += " The findings shown may be out of date.";
     if (find.retried) text += " Tried again at " + find.retried + ".";
     box.hidden = false;
     // Only touched when it changes, so that a failing auto-refresh does not repeat itself.
@@ -4878,7 +5014,8 @@
     fdWrite(c, "PUT", body, function (row) {
       var act = document.activeElement, here = !act || act === document.body || c.node.contains(act);
       c.data = row; c.shownRev = row.rev;
-      c.kept = true; c.pin = c.pin || before; // stays where it is until a filter changes
+      // Stays where it is until a filter changes or the user leaves; a serious one that is open again needs the user at once.
+      c.kept = true; c.pin = fdSerious(row) ? null : c.pin || before;
       if (find.data) find.data.findings = find.data.findings.map(function (x) { return x.id === row.id ? row : x; });
       // A reason still being typed for another action is not thrown away.
       if (c.form === form && c.form && (reason !== undefined || !c.form.reason.value.trim())) fdCloseSub(c, null);
@@ -4988,29 +5125,31 @@
       run: function () { fdSetStatus(c, "open"); } });
   }
   function fdRemoved(c) {
-    var shown = Array.prototype.slice.call($("find-list").childNodes), at = shown.indexOf(c.node), near = shown[at + 1] || shown[at - 1];
+    var needs = fdNeeds(c), next = needs ? pjNeighbor("o-F" + c.id) : "";
+    var shown = Array.prototype.slice.call($("find-list").childNodes), at = shown.indexOf(c.node), near = at < 0 ? null : shown[at + 1] || shown[at - 1];
     var act = document.activeElement, here = !act || act === document.body || c.node.contains(act);
     var name = fdName(c.data);
     delete find.cards[c.id];
     if (find.data) find.data.findings = find.data.findings.filter(function (x) { return x.id !== c.id; });
     fdRender();
-    var next = Object.keys(find.cards).map(function (k) { return find.cards[k]; }).filter(function (x) { return x.node === near; })[0];
-    if (here) (next ? next.row : $("find-status")).focus();
+    var card = Object.keys(find.cards).map(function (k) { return find.cards[k]; }).filter(function (x) { return x.node === near; })[0];
+    if (here && needs) pjFocus(next); else if (here) (card ? card.row : $("find-status")).focus();
     fdSay(name + " removed.");
   }
 
   function fdCard(id) {
     var c = { id: id, sig: "", shownRev: null, open: false, kept: false, pin: null, gone: false, busy: false, form: null, confirm: null, openBy: null, subBtns: null, btn: {} };
     var body = "find-body-" + id;
-    c.row = el("button", { type: "button", class: "find-row", id: "find-row-" + id, "aria-expanded": "false", "aria-controls": body });
+    c.row = el("button", { type: "button", class: "find-row", id: "find-row-" + id, "data-k": "o-F" + id, "aria-expanded": "false", "aria-controls": body });
     c.facts = el("dl", { class: "find-dl" });
     c.acts = el("div", { class: "find-acts" });
     c.sub = el("div", { class: "find-sub", hidden: "" });
     c.err = el("p", { class: "find-err" });
     c.copied = el("p", { class: "muted find-copied", role: "status" });
     c.body = el("div", { class: "find-body", id: body, hidden: "" }, c.facts, c.acts, c.sub, c.err, c.copied);
-    c.stay = el("p", { class: "muted find-stay", hidden: "", text: "Stays here until you change a filter." });
-    c.node = el("li", { class: "find-item" }, el("h3", { class: "find-h" }, c.row), c.stay, c.body);
+    c.stay = el("p", { class: "muted find-stay", hidden: "" });
+    c.head = el("h3", { class: "find-h" }, c.row);
+    c.node = el("li", { class: "find-item", "data-item": "F" + id }, el("span", { class: "n-type", text: "Finding" }), c.head, c.stay, c.body);
     var add = function (key, label, cls, fn) {
       var b = c.btn[key] = el("button", { type: "button", class: cls, text: label, "aria-label": label + " F" + id });
       b.addEventListener("click", fn);
@@ -5043,7 +5182,7 @@
 
   // Text is rebuilt only when it changes, so that a refresh keeps a selection.
   function fdFill(c) {
-    var f = c.data, sig = JSON.stringify(f) + find.repo;
+    var f = c.data, needs = fdNeeds(c), sig = JSON.stringify(f) + find.repo + needs;
     c.row.setAttribute("aria-expanded", c.open ? "true" : "false");
     c.body.hidden = !c.open;
     c.btn.copy.hidden = c.gone || f.status !== "open";
@@ -5062,6 +5201,9 @@
     if (sig === c.sig) return;
     c.sig = sig;
     c.node.setAttribute("data-severity", f.severity);
+    // Under the heading of the place, or under that of the line.
+    c.head.setAttribute("aria-level", needs ? "3" : "4");
+    c.stay.textContent = needs ? "Moves to Other findings when you leave this page." : "Stays here until you change a filter.";
     var where = f.path ? f.path + (f.line === null ? "" : ":" + f.line) : "No path";
     clear(c.row);
     // The spaces keep the parts apart in the name a screen reader reads.
@@ -5070,7 +5212,7 @@
       el("span", { class: "find-id", text: fdName(f) }),
       el("span", { class: "find-title", text: f.title || "(no title)" }),
       el("span", { class: "badge other", text: FD_KIND[fdKind(f)] || fdKind(f) }),
-      fdBadge(FD_STATUS, f.status),
+      needs && f.status === "open" ? null : fdBadge(FD_STATUS, f.status),
       el("span", { class: "badge " + (f.reproduced ? "other" : "off"), text: f.reproduced ? "Reproduced" : "Suspected" }),
       f.reopened ? el("span", { class: "badge running", text: f.reopened > 1 ? "Reopened " + f.reopened + " times" : "Reopened" }) : null,
       el("span", { class: "find-path", text: where + (find.repo ? "" : " \u00B7 " + repoName(f.repo)) })
@@ -5094,10 +5236,12 @@
     fact("Last seen", fmtTime(f.last_seen));
   }
 
+  // What is in the line, whatever its filters say.
+  function fdRest() { return find.data.findings.filter(function (f) { return !fdNeeds(find.cards[f.id] || { data: f }); }); }
   function fdCount() {
     if (!agToken() || (find.rejected && !find.data)) { secCount("findings", "hidden"); return; }
     if (!find.data) return;
-    var all = find.data.findings, parts = Object.keys(FD_STATUS).map(function (s) {
+    var all = fdRest(), parts = Object.keys(FD_STATUS).map(function (s) {
       return [all.filter(function (f) { return f.status === s; }).length, FD_STATUS[s][0].toLowerCase()];
     }).filter(function (p) { return p[0]; });
     secCount("findings", parts.map(function (p) { return fmtNum(p[0]) + " " + p[1]; }).join(", ") || "0");
@@ -5108,11 +5252,11 @@
     var key = !!agToken() && !(find.rejected && !find.data);
     $("find-locked").hidden = key;
     $("find-main").hidden = !key;
-    if (find.repo === page.repo) fdCount();
-    if (!key) return 0;
+    if (!key) { fdCount(); secHits("findings", 0); needsHead(); return 0; }
     fdRenderError();
     $("find-loading").hidden = !(!find.data && !find.error);
-    var act = document.activeElement, list = $("find-list"), present = {}, shown = [];
+    var act = document.activeElement, list = $("find-list"), needs = $("n-findings"), present = {}, shown = [], serious = [], hits = 0, over = 0;
+    var had = !!act && (list.contains(act) || needs.contains(act));
     var all = find.data ? find.data.findings : [];
     all.forEach(function (f) {
       var c = find.cards[f.id] || (find.cards[f.id] = fdCard(f.id));
@@ -5130,41 +5274,52 @@
         c.err.textContent = "This finding is not in the list any more (removed, or another repo is chosen). Copy your text if you need it.";
         if (first) fdSay(fdName(c.data) + ": " + c.err.textContent, true);
       }
-      var match = fdScopeMatch(c.data) && fdStatusMatch(c.data, find.status);
+      var f = c.data, found = searchFields([fdName(f), f.title, f.path, f.scenario, f.fix]), used = c.gone || c.form || c.confirm || (had && c.node.contains(act));
+      if (fdNeeds(c)) {
+        c.stay.hidden = fdSerious(f) || c.gone;
+        if (found || used) serious.push(c);
+        return;
+      }
+      var match = fdScopeMatch(f) && fdStatusMatch(f, find.status);
       if (!match && c.node.contains(act)) c.kept = true;
       c.stay.hidden = !(c.kept && !match && !c.gone && !c.form && !c.confirm);
-      if (c.gone || match || c.kept || c.form || c.confirm) shown.push(c);
+      if (found && here) hits++;
+      if (((match || c.kept) && found) || used) shown.push(c); else if (found) over++;
     });
-    shown.sort(function (a, b) { return fdRank(a) - fdRank(b) || a.id - b.id; });
-    shown.forEach(function (c) {
-      if (c.open) c.kept = true;
-      fdFill(c);
-    });
-    idPlace(list, shown.map(function (c) { return c.node; }));
+    var order = function (a, b) { return fdRank(a) - fdRank(b) || a.id - b.id; };
+    serious.sort(order);
+    pj.need.findings = serious.map(function (c) { return "o-F" + c.id; });
+    var top = needsCut("findings", serious, function (c) { return c.open || c.form || c.confirm || c.pin || c.gone || "F" + c.id === pj.hold || c.node.contains(act); });
+    shown.sort(order);
+    shown.forEach(function (c) { if (c.open) c.kept = true; });
+    top.concat(shown).forEach(fdFill);
+    var place = function (cards) { return cards.map(function (c) { return c.node; }); };
+    idPlace(list, place(shown)); idPlace(needs, place(top));
     // A row that had to move lost the focus on the way.
-    if (act && act !== document.activeElement && list.contains(act)) act.focus({ preventScroll: true });
+    if (had && act !== document.activeElement && (list.contains(act) || needs.contains(act))) act.focus({ preventScroll: true });
     // A refresh that hides the focused button would drop the focus on the page.
-    if (act && act.hidden && list.contains(act)) shown.forEach(function (c) { if (c.node.contains(act)) c.row.focus(); });
+    if (had && act.hidden) top.concat(shown).forEach(function (c) { if (c.node.contains(act)) c.row.focus(); });
+    if (find.repo === page.repo) fdCount();
+    if (find.data) secHits("findings", hits);
+    needsHead();
+    var there = (find.severity === "critical" || find.severity === "high") && (find.status === "todo" || find.status === "open");
+    if (!there && document.activeElement === $("find-go")) $("find-severity").focus();
+    $("find-there").hidden = !there;
+    overNote("find", page.q && shown.length ? over : 0);
     if (!find.data) {
-      $("find-empty").hidden = true; $("find-nomatch").hidden = true; $("find-open").hidden = true;
+      $("find-empty").hidden = true; $("find-nomatch").hidden = true;
       return 0;
     }
 
-    // Of the chosen repo, whatever the other filters say.
-    var open = all.filter(function (f) { return f.status === "open"; });
-    var secure = open.filter(function (f) { return fdKind(f) === "security"; }).length;
-    var summary = "Open: " + secure + " security, " + (open.length - secure) + " other.";
-    if ($("find-open").textContent !== summary) $("find-open").textContent = summary;
-    $("find-open").hidden = !all.length;
-
-    var scope = all.filter(fdScopeMatch);
+    var rest = fdRest(), scope = rest.filter(fdScopeMatch);
     Array.prototype.forEach.call($("find-status").getElementsByTagName("option"), function (o) {
       var v = o.getAttribute("value");
       var label = (v === "todo" ? "Open and fixed" : v === "all" ? "All" : FD_STATUS[v][0]) + " (" + scope.filter(function (f) { return fdStatusMatch(f, v); }).length + ")";
       if (o.textContent !== label) o.textContent = label;
     });
-    var none = !all.length && !shown.length, nomatch = !!all.length && !shown.length;
-    $("find-none").textContent = find.repo ? "No findings stored for this repo." : "No findings stored yet.";
+    var none = !rest.length && !shown.length, nomatch = !!rest.length && !shown.length;
+    $("find-none").textContent = all.length ? "No other findings." : find.repo ? "No findings stored for this repo." : "No findings stored yet.";
+    $("find-how").hidden = !!all.length;
     $("find-empty").hidden = !none;
     if (!nomatch && $("find-nomatch").contains(document.activeElement)) $("find-status").focus();
     var todo = find.status === "todo" && !find.severity && !find.kind;
@@ -5181,8 +5336,18 @@
       c.open = false; c.kept = false; c.pin = null;
       if (!c.form) delete find.cards[k];
     });
-    find.repo = repo; find.data = null; find.sig = ""; find.error = null;
-    idPlace($("find-list"), []);
+    find.repo = repo; find.data = null; find.sig = ""; find.error = null; find.elsewhere = 0;
+    idPlace($("find-list"), []); idPlace($("n-findings"), []);
+  }
+  // On a change of place, of repo and on Refresh: what was decided in Needs you goes to its line.
+  function fdLetGo() {
+    var any = false;
+    Object.keys(find.cards).forEach(function (k) {
+      var c = find.cards[k];
+      if (!c.pin || !fdSerious(c.pin) || c.form || c.confirm || c.busy) return;
+      c.pin = null; c.kept = c.open = false; any = true;
+    });
+    if (any) fdRender();
   }
 
   function fdLoad() {
@@ -5193,17 +5358,18 @@
     if (!agToken() || find.rejected) { fdRender(); return Promise.resolve(); }
     var seq = ++find.seq, epoch = find.epoch;
     if (!find.data) fdRender();
-    return agApi("GET", "/api/findings" + (repo ? "?project=" + encodeURIComponent(repo) : "")).then(function (d) {
+    return agApi("GET", "/api/findings?counts=1" + (repo ? "&project=" + encodeURIComponent(repo) : "")).then(function (d) {
       if (seq !== find.seq) return;
       // A write started or ended while this request ran: the answer may be older than it.
       if (epoch !== find.epoch) return fdLoad();
       var next = { repos: (d && d.repos) || [], findings: (d && d.findings) || [] };
       var sig = JSON.stringify(next), same = sig === find.sig && !find.error;
       find.data = next; find.sig = sig; find.error = null;
+      find.elsewhere = (d && d.elsewhere && d.elsewhere.findings) || 0;
       find.repos = next.repos; // repos with findings, which the other lists may not name
       repoIndex(); repoOptions();
       stamp();
-      if (!same) fdRender(); else if (repo === page.repo) fdCount();
+      if (!same) fdRender(); else if (repo === page.repo) { fdCount(); needsHead(); }
     }).catch(function (e) {
       if (seq !== find.seq) return;
       find.error = e || new Error("Unknown error");
@@ -5212,12 +5378,13 @@
       if (find.error.status !== 403) secBad("findings");
     });
   }
-  section({ name: "findings", place: "project", load: fdLoad, peek: fdLoad });
+  section({ name: "findings", place: "project", find: true }); // read with Needs you
 
   // A filter the user changes lets go of the rows that were only kept after an action or while open.
   function fdFilter(say) {
     Object.keys(find.cards).forEach(function (k) {
       var c = find.cards[k];
+      if (fdNeeds(c)) return; // the filters are those of the line
       c.kept = false; c.pin = null;
       // An open row that the new filter leaves out closes.
       if (!c.form && !(fdScopeMatch(c.data) && fdStatusMatch(c.data, find.status))) c.open = false;
@@ -5234,6 +5401,8 @@
     fdFilter(true);
     $("find-status").focus();
   });
+  $("find-over-clear").addEventListener("click", function () { $("find-clear").click(); });
+  $("find-go").addEventListener("click", function () { $("needs-h").focus(); });
   $("find-retry").addEventListener("click", function () {
     var b = $("find-retry");
     if (find.retrying) return;
@@ -5272,19 +5441,19 @@
 
   // The pages loaded so far, read again in order: "Show more" survives a refresh.
   function asPages() {
-    var q = { repo: assets.repo, type: assets.type, folder: assets.folder, q: assets.q, sort: assets.sort }, items = [], seen = {}, left = assets.pages;
-    function page(offset) {
+    var q = { repo: assets.repo, type: assets.type, folder: assets.folder, q: page.q || assets.q, sort: assets.sort }, items = [], seen = {}, left = assets.pages;
+    function read(offset) {
       var p = new URLSearchParams();
       Object.keys(q).forEach(function (k) { if (q[k]) p.set(k, q[k]); });
       p.set("offset", offset); p.set("limit", AS_PAGE);
       return agApi("GET", "/api/assets?" + p.toString()).then(function (d) {
         var got = (d && d.items) || [];
         got.forEach(function (i) { if (i && typeof i.path === "string" && !seen["/" + i.path]) { seen["/" + i.path] = true; items.push(i); } });
-        if (--left > 0 && got.length && offset + got.length < d.total) return page(offset + got.length);
+        if (--left > 0 && got.length && offset + got.length < d.total) return read(offset + got.length);
         return { items: items, folders: (d && d.folders) || [], total: (d && d.total) || 0, hidden: (d && d.hidden) || 0, truncated: !!(d && d.truncated) };
       });
     }
-    return page(0);
+    return read(0);
   }
   function asFetch() {
     if (!agToken() || assets.rejected || !assets.repo) { asRender(); return Promise.resolve(); }
@@ -5313,7 +5482,15 @@
     assets.repo = assets.key && repoFolder(assets.key);
     return asFetch();
   }
-  // Only what is known for sure: "" leaves the count as it is.
+  // "Search this project" takes the place of the own name filter while it has text.
+  function asSearch() {
+    clearTimeout(assets.timer);
+    $("as-q-box").hidden = !!page.q;
+    assets.seq++; assets.data = null; assets.pages = 1;
+    asRender();
+    if (page.q && assets.key === page.repo && !assets.repo) return;
+    if (page.q || secs.files.open) assets.timer = setTimeout(function () { if (page.ready && !page.down) asLoad(); }, page.q ? 250 : 0);
+  }
   function asCount(total, newest) {
     var day = total && newest ? sxDay(newest) : "";
     secCount("files", fmtNum(total) + (day ? ", newest " + (/^(Today|Yesterday)$/.test(day) ? day.toLowerCase() : day) : ""));
@@ -5415,6 +5592,7 @@
       var show = function (ok) {
         c.failed = !ok;
         (c.thumb || media).hidden = !ok;
+        quiet();
         none.textContent = ok ? "" : "Could not load this file.";
         none.hidden = ok;
       };
@@ -5437,20 +5615,22 @@
       none.hidden = true;
       box.appendChild(none);
     }
+    // The full-size view of an image has these two as well.
+    function quiet() { more.forEach(function (b) { b.hidden = !!c.thumb && !c.failed; }); }
     function act(label, spoken, cls, run) {
       var b = el("button", { type: "button", class: cls, text: label, "aria-label": spoken + ": " + name });
       b.addEventListener("click", function () { run(b); });
       return b;
     }
-    var date = new Date(item.mtime);
+    var date = new Date(item.mtime), more = [act("Copy path", "Copy path", "as-quiet", function (b) { asCopy(path, false, b); }),
+      act("Folder", "Open folder", "as-quiet", function () { asOpenFolder(assets.repo, path); })];
+    quiet();
     c.li = el("li", { class: "as-card panel" }, box,
-      el("h3", { class: "as-name", text: name, title: path }),
+      el("h4", { class: "as-name", text: name, title: path }),
       el("p", { class: "muted as-meta", text: [asFolder(path), fmtBytes(item.size), isNaN(date.getTime()) ? "" : date.toLocaleDateString()].filter(Boolean).join(" \u00b7 ") }),
       rest,
       el("div", { class: "as-acts" },
-        act("Copy @path", "Copy @path", "", function (b) { asCopy(path, true, b); }),
-        act("Copy path", "Copy path", "as-quiet", function (b) { asCopy(path, false, b); }),
-        act("Folder", "Open folder", "as-quiet", function () { asOpenFolder(assets.repo, path); })));
+        act("Copy @path", "Copy @path", "", function (b) { asCopy(path, true, b); }), more[0], more[1]));
     return c;
   }
   function asPlaying(c) { return !!c.media && c.media.paused === false && !c.media.ended; }
@@ -5486,28 +5666,31 @@
     $("as-locked").hidden = key;
     $("as-choose").hidden = !key || !!assets.repo;
     $("as-main").hidden = !key || !assets.repo;
-    if (!key) { secCount("files", "hidden"); return; }
+    if (!key) { secCount("files", "hidden"); secHits("files", 0); return; }
     if (!assets.repo) {
       asRenderList([]);
+      if (!page.repo) secHits("files", 0);
+      if (page.repo) return; // not asked for yet
       secCount("files", "choose a repo");
       repoChoice($("as-choose"), "Files belong to one repo. Choose one:", function () { $("as-type").focus(); });
       return;
     }
     var e = assets.error, noGit = !!e && e.code === "NO_GIT";
-    var d = noGit ? null : assets.data, failed = !!e && !noGit, filtered = !!(assets.type || assets.folder || assets.q);
+    var d = noGit ? null : assets.data, failed = !!e && !noGit, filtered = !!(assets.type || assets.folder || assets.q || page.q);
     $("as-banner").hidden = !failed;
+    if (!failed && (d || noGit)) secHits("files", d ? d.total : 0);
     if (failed) secBad("files"); else if (noGit) secCount("files", "no git repository");
     else if (d && !filtered && assets.sort === "date") asCount(d.total, d.items[0] && d.items[0].mtime);
     else if (d) secOk("files");
     asText("as-err-title", failed ? (d ? "Could not refresh the files." : "Could not load the files.") : "");
     asText("as-err-text", failed ? (e.status ? e.message : "The dashboard server did not answer.") + (d ? " The list below may be out of date." : "") : "");
-    asText("as-nogit", noGit ? "This folder needs a git repository: assets are listed from git." : "");
+    asText("as-nogit", noGit ? "This folder needs a git repository: files are listed from git." : "");
     asText("as-loading", !d && !e ? "Loading files\u2026" : "");
     asText("as-none", d && !d.total && !filtered ? "No images, video, audio or texts in this repo." : "");
     $("as-nomatch").hidden = !(d && !d.total && filtered);
     asText("as-truncated", d && d.truncated ? "This list is incomplete: only the first 5,000 files are listed." : "");
     asText("as-hidden", d && d.hidden ? fmtNum(d.hidden) + " hidden: possible secrets or linked files." : "");
-    asText("as-count", d && d.total ? "Showing " + fmtNum(d.items.length) + " of " + fmtNum(d.total) : "");
+    asText("as-count", d && d.items.length < d.total ? "Showing " + fmtNum(d.items.length) + " of " + fmtNum(d.total) : "");
     $("as-more").hidden = !(d && d.items.length < d.total);
     if (d) asFolders(d.folders);
     asRenderList(d ? d.items : []);
@@ -5601,12 +5784,13 @@
 
   // A player left behind on a hidden section has no control to stop it.
   function asPause() { Object.keys(assets.cards).forEach(function (k) { var m = assets.cards[k].media; if (m && m.pause) m.pause(); }); }
-  section({ name: "files", place: "project", late: true, load: asLoad, peek: asPeek, shut: asPause });
+  section({ name: "files", place: "project", find: true, late: true, load: asLoad, peek: asPeek, shut: asPause });
 
   // What a one-time link asked to see: the image at once, then the files of its repo behind it.
   function asOpenLink(open) {
     // No repo: one the page does not list, so only the image itself can be shown.
     var repo = typeof open.repo === "string" ? open.repo : "";
+    pjSearch("");
     secSet(secs.files, true);
     showPlace("project");
     asShow(open, $("ln-files"), repo);
