@@ -232,7 +232,7 @@ test("dashboard server", async (t) => {
     pj.edit = edit("old");
     rlLeave();
     assert.equal(pj.edit, null);
-    for (const name of ["pjSetRepo", "cxToProject"]) assert.match(take(name), /rlLeave\(\);/, name);
+    for (const name of ["pjSetRepo", "cxToItem"]) assert.match(take(name), /rlLeave\(\);/, name);
   });
 
   await t.test("Rules in app.js: a conflict is resolved also when the rule left the view", async () => {
@@ -1169,7 +1169,7 @@ async function openPage(server, { key = "token", hash = "", files = true, stored
     if (path === "/api/open-code/redeem") return reply(200, { token: "token", open: server.open });
     if (path.startsWith("/api/project?")) return reply(200, { repos: ["c:/x"] });
     if (path.startsWith("/api/chats?")) return reply(200, { items: [], total: 0 });
-    if (path.startsWith("/api/context?")) return reply(200, { off: null, blocks: [], excluded: [], differs: [], config: { changed: [], files: [] }, text: "", chars: 0, tokens_estimate: 0 });
+    if (path.startsWith("/api/context?")) return reply(200, { off: null, blocks: [], excluded: [], differs: [], config: { changed: [], files: [], warnings: [] }, text: "", chars: 0, tokens_estimate: 0 });
     if (path === "/api/assets/folder") return reply(400, { error: "That folder name is not allowed." });
     if (path.startsWith("/api/assets/text")) return reply(200, { text: "<b>hi</b>", cut: true });
     if (path.startsWith("/api/assets?")) {
@@ -1485,10 +1485,12 @@ const PAGE_JS = readFileSync(new URL(repoUrl("scripts/dashboard/app.js")), "utf8
 const PAGE_HTML = readFileSync(new URL(repoUrl("scripts/dashboard/index.html")), "utf8");
 const tick = (ui, from) => ui.calls.slice(from).map((c) => c.path);
 const summary = (n) => ({ sessions: 1, dispatches: n, done: n, tokens: 5, cost_known_runs: 0 });
+// Name, figure and the notes of each of the four.
+const figures = (ui) => ui.$("kpis").childNodes.map((k) => k.childNodes.map((n) => n.textContent));
 const crewServer = (o = {}) => ({
   handle: (p) => {
     if (p.startsWith("/api/summary")) return o.fail ?? summary(o.runs ?? 1);
-    if (p.startsWith("/api/chains")) return [{ session_id: "s1", role: "crew-ui", steps: [{ id: "r1", model: "haiku", effort: "low", status: "blocked", cost_usd: 0.1 }, { id: "r2", model: "opus", effort: "high", status: "done", cost_usd: null }] }];
+    if (p.startsWith("/api/chains")) return [{ session_id: "s1", role: "crew-ui", steps: [{ id: "r1", model: "haiku", effort: "low", status: "blocked", cost_usd: o.cost ?? 0.1 }, { id: "r2", model: "opus", effort: "high", status: "done", cost_usd: null }] }];
     if (p === "/api/tables") return [{ name: "todo", rows: 1 }];
     if (p.startsWith("/api/table?")) return { columns: [{ name: "id" }], rows: [[1]], total: 1, offset: 0, limit: 100 };
     return null;
@@ -1507,8 +1509,8 @@ test("page: every id that app.js looks up is in index.html", async () => {
     await click(ui, tab);
     for (const [, name] of PAGE_JS.matchAll(/section\(\{ name: "(\w+)"/g)) if (ui.$("lb-" + name).hidden === true) await click(ui, "ln-" + name);
   }
-  // The checks above ask for the lines of Chats and Needs you, which have none.
-  for (const id of ui.byId.keys()) if (!/^lb-(chats|needs)$/.test(id)) asked.add(id);
+  // The checks above ask for the lines of the sections that are always open and have none.
+  for (const id of ui.byId.keys()) if (!/^lb-(chats|needs|runs)$/.test(id)) asked.add(id);
   assert.deepEqual([...asked].filter((id) => !has.has(id) && !made.has(id)), []);
 });
 
@@ -1536,19 +1538,19 @@ test("page: the timer reads only the open sections of the place on screen", asyn
   await click(ui, "ln-data");
   from = ui.calls.length;
   await ui.auto();
-  // And what the number on the Project tab needs.
-  assert.deepEqual(pages(from), ["/api/findings", "/api/health", "/api/project", "/api/projects", "/api/table", "/api/tables"]);
+  // And the figures, and what the number on the Project tab needs.
+  assert.deepEqual(pages(from), ["/api/findings", "/api/health", "/api/project", "/api/projects", "/api/summary", "/api/table", "/api/tables"]);
 });
 
 test("page: the error of a section stays while another one succeeds", async () => {
   const o = { fail: 500 };
   const ui = await openPage(crewServer(o), { files: false });
   await click(ui, "tab-crew");
-  await click(ui, "ln-runs");
   await click(ui, "ln-data");
   for (let i = 0; i < 2; i++) {
     assert.match(ui.$("le-runs").textContent, /Could not load data\. .*refused/);
-    assert.equal(ui.$("lc-runs").textContent, "could not load");
+    assert.deepEqual(figures(ui).map((f) => f[1]), ["–", "–", "–", "–"], "not 0");
+    assert.equal(ui.$("empty").hidden, true, "and not that there was no run");
     assert.equal(ui.$("le-data").textContent, "");
     assert.equal(ui.$("lc-data").textContent, "1");
     assert.equal(ui.$("error").textContent, "");
@@ -1557,20 +1559,20 @@ test("page: the error of a section stays while another one succeeds", async () =
   delete o.fail;
   await ui.auto();
   assert.equal(ui.$("le-runs").textContent, "");
-  assert.equal(ui.$("lc-runs").textContent, "1, last 7 days");
+  assert.equal(figures(ui)[2][1], "1");
 });
 
-test("page: focus survives the timer in Runs, also when the numbers change", async () => {
+test("page: focus survives the timer in Retries, also when the numbers change", async () => {
   const o = {};
   const ui = await openPage(crewServer(o), { files: false });
   await click(ui, "tab-crew");
-  await click(ui, "ln-runs");
+  await click(ui, "ln-retries");
   const button = () => ui.find(ui.$("chains"), "button")[0];
   const first = button();
   first.focus();
   await ui.auto();
   assert.equal(button(), first, "the same answer is not drawn again");
-  o.runs = 2;
+  o.cost = 2;
   await ui.auto();
   assert.notEqual(button(), first);
   assert.equal(ui.doc.activeElement, button());
@@ -1603,7 +1605,6 @@ test("page: the first repo is the stored one, else that of the newest chat; it g
   // The files route takes a folder: the project itself is listed here.
   assert.equal(ui.queries().at(-1).repo, "c:/y");
   await click(ui, "tab-crew");
-  await click(ui, "ln-runs");
   for (const path of ["summary", "daily", "roles", "models", "chains"]) {
     assert.equal(new URL(ui.calls.filter((c) => c.path.startsWith("/api/" + path + "?")).at(-1).path, "http://x").searchParams.get("project"), "c:/y", path);
   }
@@ -1753,7 +1754,8 @@ const backups = (ui) => ui.calls.filter((c) => c.path.startsWith("/api/backup"))
 const talk = (n) => Array.from({ length: n }, (_, i) => ({ n: i, cat: i % 2 ? "assistant" : "user", ts: ago(49), text: "Entry " + i }));
 
 test("page: Chats lists the chats of the repo, and closes an open one of another repo", async () => {
-  const ui = await openChats(chatsServer({ chats: [chatRow("a"), crewOnly("b", { cost_usd: null }), chatRow("c", { project: "c:/y", cwd: "c:/y" })], entries: [{ n: 0, cat: "system", ts: ago(49), text: "x" }] }));
+  const o = chatsServer({ chats: [chatRow("a"), crewOnly("b", { cost_usd: null }), chatRow("c", { project: "c:/y", cwd: "c:/y" })], entries: [{ n: 0, cat: "system", ts: ago(49), text: "x" }] });
+  const ui = await openChats(o);
   assert.equal(ui.$("s-count").textContent, "2 chats");
   await openChat(ui, "a");
   assert.equal(ui.$("s-title").textContent, "Chat a");
@@ -1761,6 +1763,12 @@ test("page: Chats lists the chats of the repo, and closes an open one of another
   await pickRepo(ui, "");
   assert.equal(ui.$("s-title").textContent, "Chat a", "All repos has it too");
   assert.deepEqual(parts(chatButtons(ui)[0])[0], "x", "and names the repo of each");
+  // A chat that started further down says where; a linked worktree goes by its repo.
+  Object.assign(o.chats[0], { cwd: "C:\\x\\Src\\app" });
+  Object.assign(o.chats[1], { cwd: "c:/x-wt" });
+  await ui.auto();
+  assert.deepEqual(chatButtons(ui).slice(0, 2).map((b) => parts(b)[0]), ["x / Src/app", "x"]);
+  assert.match(ui.$("sx-facts").textContent, /^x/);
   await pickRepo(ui, "c:/y");
   assert.equal(ui.$("s-title").textContent, "Pick a chat to read it");
   assert.equal(ui.$("sx-state").textContent, "");
@@ -1836,7 +1844,7 @@ test("chats: a retry opens its chat at that run, also when the list does not sho
   const o = chatsServer({ chats: [...Array.from({ length: 210 }, (_, i) => chatRow("c" + i)), crewOnly("b")], runs: [chatRun("r2"), chatRun("r1")] });
   const ui = await openPage(o, { files: false });
   await click(ui, "tab-crew");
-  await click(ui, "ln-runs");
+  await click(ui, "ln-retries");
   const step = (text) => ui.find(ui.$("chains"), "button").find((b) => b.textContent.startsWith(text));
   step("opus/high").fire("click");
   await ui.settle();
@@ -1909,7 +1917,7 @@ test("chats: Received lists what was injected, reads the text only for Go to pla
 test("chats: Go to place reads the text first when a link opened the chat at its crew work", async () => {
   const ui = await openPage(chatsServer({ chats: [chatRow("b")], runs: [chatRun("r2")], entries: talk(4), received: [{ n: 2, source: "rules", event: "SessionStart", text: "x" }] }), { files: false });
   await click(ui, "tab-crew");
-  await click(ui, "ln-runs");
+  await click(ui, "ln-retries");
   ui.find(ui.$("chains"), "button")[1].fire("click");
   await ui.settle();
   assert.deepEqual([pane(ui), backups(ui)], ["work", 0]);
@@ -1921,6 +1929,152 @@ test("chats: Go to place reads the text first when a link opened the chat at its
   assert.equal(pane(ui), "read");
   assert.deepEqual([ui.doc.activeElement.tagName, /^rules/.test(ui.doc.activeElement.textContent)], ["summary", true]);
   assert.deepEqual(asked(), ["/api/backup/context", "/api/backup/outline", "/api/backup"], "nothing twice");
+});
+
+// ---- Crew. ----
+
+const role = (id, extra) => ({ role: id, runs: 1, total: 1, done: 1, blocked: 0, tokens: 1500, avg_ms: 60000, cost_usd: 0.5, ...extra });
+const agent = (id, extra) => ({ id, source: "plugin", description: "Does " + id, disabled: false, ...extra });
+// o.agents, o.roles, o.summary, o.context, o.days, o.models: the answers. o.fail: a path that is refused.
+function crewData(data = {}) {
+  const o = { agents: [agent("crew-a"), agent("crew-b"), agent("crew-c")], roles: [role("crew-b", { total: 9, blocked: 2 }), role("crew-a"), role("Explore", { cost_usd: null })], ...data };
+  o.handle = (p, opts = {}) => {
+    const path = p.split("?")[0];
+    if (o.fail === path) return 500;
+    if (path === "/api/agents") return structuredClone(o.agents);
+    if (path.startsWith("/api/agents/")) { o.write = [opts.method, path]; return o.agents.find((a) => path.includes(a.id)); }
+    if (path === "/api/roles") return structuredClone(/project=c%3A%2Fy/.test(p) ? [] : o.roles);
+    if (path === "/api/summary") return { ...summary(4), ...o.summary };
+    if (path === "/api/context" && o.context) return structuredClone(o.context);
+    if (path === "/api/daily") return o.days ?? [];
+    if (path === "/api/models") return o.models ?? [];
+    return null;
+  };
+  return o;
+}
+const openCrew = async (o, line) => { const ui = await openPage(o, { files: false }); await click(ui, "tab-crew"); if (line) await click(ui, "ln-" + line); return ui; };
+const agentRows = (ui) => ui.$("a-body").childNodes.map((tr) => [tr.childNodes[0].childNodes[0]?.textContent, ...tr.childNodes.slice(1, 6).map((c) => c.textContent)]);
+const agentButton = (ui, id, act) => ui.find(ui.$("a-body"), "button").find((b) => b.attrs["data-agent"] === id && b.attrs["data-act"] === act);
+
+test("crew: four figures, and under them only what is above 0", async () => {
+  const o = crewData({ summary: { done: 3, blocked: 1, retries: 1, stale: 2, escalations: 1, not_started: 0, running: 0, duration_ms: 120000, cost_usd: 1.5, savings_usd: 9, cost_known_runs: 2, cost_unknown_runs: 1, budget: { daily_usd: 5, today_usd: 6 } } });
+  const ui = await openCrew(o);
+  assert.deepEqual(figures(ui), [
+    ["Cost", "$1.50", "cost known for 2 of 3 runs", "Today: $6.00 of $5.00 (120%) ▲ over budget"], ["Saved vs all-opus", "$9.00"],
+    ["Runs", "4", "3 done, 1 blocked, 1 retry", "2 stale, 1 escalation"], ["Tokens", "5", "2m00s of work in 1 chat"],
+  ]);
+  o.summary = { sessions: 0, dispatches: 0, tokens: 0, done: 0 };
+  await ui.auto();
+  assert.deepEqual([ui.$("kpis").hidden, ui.$("empty").textContent], [true, "The crew did not run in this time. Choose a longer one in Since, or all repos."]);
+});
+
+test("crew: another time or repo takes the old numbers away at once, and open lines stay open", async () => {
+  const o = crewData({ models: [{ model: "opus", runs: 4, tokens: 5, cost_usd: 1, avg_ms: 1, resolved: [] }] });
+  const ui = await openCrew(o, "models");
+  await click(ui, "ln-agents");
+  assert.deepEqual([ui.$("lc-models").textContent, ui.$("lc-agents").textContent, ui.$("lc-retries").textContent], ["1", "3, 2 used", "0"]);
+  const tr = ui.$("model-table").querySelectorAll("tbody tr")[0], row = [tr.attrs.role, ...tr.childNodes.map((c) => c.attrs.role + " " + c.attrs["data-l"])];
+  const inner = o.handle;
+  o.handle = (p, opts) => (/^\/api\/(summary|models|roles)/.test(p) ? new Promise(() => {}) : inner(p, opts));
+  for (const change of [() => { ui.$("since").value = "all"; ui.$("since").fire("change"); }, () => { ui.$("repo").value = "c:/y"; ui.$("repo").fire("change"); }]) {
+    change();
+    assert.deepEqual([figures(ui).map((f) => f[1]).join(), ui.$("model-table").textContent, ui.$("lc-models").textContent, ui.$("lb-models").hidden], ["…,…,…,…", "", "", false]);
+    assert.deepEqual(agentRows(ui).map((r) => r.join("")), ["crew-b", "crew-a", "crew-c"], "the agents stay, without numbers");
+    await ui.settle();
+  }
+  // Rows can be blocks on a small screen: the roles and the names of the columns are in the cells.
+  assert.deepEqual(row, ["row", "cell Model", "cell Runs", "cell Tokens", "cell Cost", "cell Avg", "cell Share"]);
+  assert.ok(ui.calls.some((c) => c.path === "/api/models?project=c%3A%2Fx"), "all time sends no since");
+});
+
+test("crew: an answer for the old time that comes late is not shown", async () => {
+  const o = crewData();
+  const ui = await openCrew(o);
+  const inner = o.handle;
+  let release;
+  o.handle = (p, opts) => (p.startsWith("/api/summary") ? new Promise((ok) => { release = () => ok({ ...summary(99) }); }) : inner(p, opts));
+  await ui.auto();
+  o.handle = inner;
+  ui.$("since").value = "all";
+  ui.$("since").fire("change");
+  await ui.settle();
+  release();
+  await ui.settle();
+  assert.equal(figures(ui)[2][1], "4");
+});
+
+test("crew: one table has every agent and every role of the log, joined by id", async () => {
+  const o = crewData({ agents: [agent("crew-a"), agent("crew-b", { source: "override" }), agent("crew-c", { source: "user", disabled: true })] });
+  const ui = await openCrew(o, "agents");
+  assert.equal(ui.$("lc-agents").textContent, "3, 1 disabled, 2 used");
+  assert.deepEqual(agentRows(ui), [["crew-b", "9", "2", "1.5k", "$0.50", "1m00s"], ["crew-a", "1", "0", "1.5k", "$0.50", "1m00s"], ["crew-c", "–", "–", "–", "–", "–"], ["Explore", "1", "0", "1.5k", "–", "1m00s"]]);
+  const said = ui.$("a-body").childNodes.map((tr) => ui.find(tr, "button").map((b) => b.textContent).join());
+  assert.deepEqual(said, ["Edit,Disable,Reset", "Edit,Disable", "Edit,Enable,Delete", ""]);
+  assert.match(ui.$("a-body").childNodes[3].textContent, /Not in the list of agents/);
+  // New numbers of the timer do not move the rows, and keep the focus. Refresh sorts again.
+  o.roles[1].total = 20;
+  agentButton(ui, "crew-a", "toggle").focus();
+  await ui.auto();
+  assert.deepEqual(agentRows(ui).map((r) => r.slice(0, 2).join()), ["crew-b,9", "crew-a,20", "crew-c,–", "Explore,1"]);
+  assert.equal(ui.doc.activeElement, agentButton(ui, "crew-a", "toggle"));
+  await click(ui, "refresh");
+  assert.deepEqual(agentRows(ui).map((r) => r[0]), ["crew-a", "crew-b", "crew-c", "Explore"]);
+  // The runs fail: the agents can still be used.
+  o.fail = "/api/roles";
+  await ui.auto();
+  assert.match(ui.$("le-agents").textContent, /Could not load the runs of the agents\./);
+  assert.deepEqual(agentRows(ui).map((r) => r.slice(0, 2).join()).slice(0, 3), ["crew-a,", "crew-b,", "crew-c,"]);
+});
+
+test("crew: a question and a form in Agents survive the timer and another repo; the numbers are of the new one", async () => {
+  const o = crewData({ agents: [agent("crew-a"), agent("crew-b", { source: "override" })] });
+  const ui = await openCrew(o, "agents");
+  agentButton(ui, "crew-b", "reset").fire("click");
+  const asks = () => ui.$("a-body").childNodes.filter((n) => n.className === "a-confirm-row").length;
+  assert.equal(asks(), 1);
+  o.roles[0].total = 10;
+  await ui.auto();
+  await pickRepo(ui, "c:/y");
+  assert.equal(asks(), 1);
+  assert.deepEqual(agentRows(ui).filter((r) => r[0]?.startsWith("crew-") && r.length === 6).map((r) => r.slice(0, 2).join()), ["crew-b,–", "crew-a,–"], "none of the old repo, and Explore is gone");
+  ui.find(ui.$("a-body"), "button").find((b) => b.textContent === "Reset" && b.className === "danger").fire("click");
+  await ui.settle();
+  assert.deepEqual(o.write, ["POST", "/api/agents/crew-b/reset"]);
+  // New agent opens the line. The typed text stays, whatever changes.
+  await click(ui, "ln-agents");
+  await click(ui, "a-new");
+  assert.deepEqual([ui.$("lb-agents").hidden, ui.$("a-form").hidden, focused(ui)], [false, false, "a-form-title"]);
+  ui.$("a-body-in").value = "half typed";
+  await ui.auto();
+  await pickRepo(ui, "c:/x");
+  assert.deepEqual([ui.$("a-form").hidden, ui.$("a-body-in").value, ui.$("lc-agents").textContent], [false, "half typed", "2, 2 used"]);
+});
+
+test("crew: What a new chat gets has counts, sizes and links, and no second copy of a text", async () => {
+  const text = "Never paint it red";
+  const o = crewData({ context: { off: null, text: "RAW " + text, chars: 400, tokens_estimate: 100, differs: ["The branch."],
+    blocks: [{ id: "rules", title: "Rules", source: "crew.db rules", text, items: [{ kind: "rule", id: 1, trigger: "all", text }] }, { id: "crew", title: "Crew", source: "agents/*.md", text: "Long instructions" }],
+    excluded: [{ kind: "memory", id: 2, reason: "waiting for approval" }, { kind: "note", id: 3, reason: "over the note limit" }, { kind: "memory", id: 4, reason: "loads only on a trigger: topic:map" }],
+    config: { changed: [], files: [], warnings: ["bad key"] } } });
+  const ui = await openCrew(o, "context");
+  const body = ["cx-blocks", "cx-config", "cx-excluded"].map((id) => ui.$(id).textContent).join("|");
+  assert.equal(body.includes(text) || body.includes("Long instructions"), false);
+  assert.match(ui.$("cx-blocks").textContent, /Rules.*1 item, about 5 tokens.*Go to R1.*For: Orchestrator \+ agents.*Crew/);
+  assert.equal(ui.$("cx-raw").textContent, "RAW " + text);
+  assert.equal(ui.button(ui.$("cx-blocks"), "Go to R1").attrs["aria-label"], "Go to R1: " + text);
+  // The closed lines say what waits or is wrong; the reasons are in them.
+  assert.deepEqual([ui.$("cx-excluded-n").textContent, ui.$("cx-config-n").textContent], ["3, 1 waiting for your approval", "0, 1 warning"]);
+  assert.match(ui.$("cx-excluded").textContent, /Waiting for your approval.*Go to M2.*Go to N3.*On topic: map/);
+  assert.equal([...ui.find(ui.$("cx-blocks"), "details"), ...ui.find(ui.$("cx-excluded"), "details")].filter((d) => d.open).length, 0);
+  assert.equal(ui.calls.some((c) => c.path.startsWith("/api/table")), false, "no texts are asked for");
+});
+
+test("crew: the place has one h2, its lines are h3, and what is in them starts at h4", () => {
+  const view = PAGE_HTML.slice(PAGE_HTML.indexOf('id="view-crew"'));
+  assert.deepEqual([...view.matchAll(/<h2[^>]*>([^<]*)/g)].map((m) => m[1]), ["What the crew did"]);
+  assert.deepEqual([...view.matchAll(/<h3 .*?id="ln-(\w+)"/g)].map((m) => m[1]), ["agents", "day", "models", "retries", "context", "data"]);
+  // Names of places that are gone.
+  for (const page of [PAGE_JS, PAGE_HTML]) assert.doesNotMatch(page, /\b(Overview|Assets|Sessions|Context|Data|Agents|Findings|Ideas|Project) tab\b/);
 });
 
 // ---- Project: Needs you, its lines and the search. ----
@@ -2127,13 +2281,15 @@ test("search: Needs you and the lines keep what matches, lines open, and clearin
   assert.equal(ui.queries().at(-1).q, "ícon", "the names of the files are asked for too");
   assert.equal(ui.$("idea-nomatch").hidden, false, "a filter hides it, and says so");
   assert.ok(ui.$("note-list").all().some((n) => n.textContent === "Icons come from <b>one</b> file"));
-  assert.equal(ui.$("needs-n").textContent, "2", "the numbers are of the project, not of the search");
+  assert.equal(ui.$("needs-n").textContent, "1 of 2", "the others are hidden, not gone");
   // A click closes one, for this text.
   await click(ui, "ln-rules");
   assert.equal(ui.$("lb-rules").hidden, true);
   await search("no such thing");
   assert.deepEqual([lines(), ui.$("q-none").hidden, ui.$("needs-state").hidden], [[], false, true]);
+  assert.equal(ui.$("needs-n").textContent, "0 of 2");
   await search("");
+  assert.equal(ui.$("needs-n").textContent, "2");
   assert.deepEqual(lines().filter((l) => l[2]).map((l) => l[0]), ["memories"]);
   assert.equal(ui.$("q-none").hidden, true);
   await search("no such thing");
@@ -2143,15 +2299,16 @@ test("search: Needs you and the lines keep what matches, lines open, and clearin
 });
 
 test("project: a link to an item opens the place it is in; one that is gone says so", async () => {
-  const o = needsServer({ rules: [pRule(2, { status: "off" })], todos: [1, 2, 3, 4, 5, 6, 7].map((id) => pTodo(id, { priority: 9 - id })) });
-  const items = [["rule", 2], ["todo", 7], ["todo", 99]].map(([kind, id]) => ({ kind, id, trigger: "x", text: kind + id }));
+  const o = needsServer({ rules: [pRule(2, { status: "off" })], todos: [1, 2, 3, 4, 5, 6, 7].map((id) => pTodo(id, { priority: 9 - id })),
+    notes: [20, 21].map((id) => ({ id, scope: "repo", repo: "c:/x", kind: "fact", text: "Note " + id, hits: 0, created: day(1), keywords: [] })) });
+  const items = [["rule", 2], ["todo", 7], ["todo", 99], ["note", 20], ["note", 98]].map(([kind, id]) => ({ kind, id, trigger: "x", text: kind + id }));
   const inner = o.handle;
-  o.handle = (p, opts) => (p.startsWith("/api/context") ? { off: null, blocks: [{ id: "rules", title: "Rules", items, text: "x", chars: 1 }], excluded: [], differs: [], config: { changed: [], files: [] }, text: "x", chars: 1, tokens_estimate: 1 } : inner(p, opts));
+  o.handle = (p, opts) => (p.startsWith("/api/context") ? { off: null, blocks: [{ id: "rules", title: "Rules", items, text: "x", chars: 1 }], excluded: [{ kind: "note", id: 21, reason: "over the note limit" }], differs: [], config: { changed: [], files: [], warnings: [] }, text: "x", chars: 1, tokens_estimate: 1 } : inner(p, opts));
   const ui = await openNeeds(o);
   const jump = async (name) => {
     await click(ui, "tab-crew");
     if (ui.$("lb-context").hidden) await click(ui, "ln-context");
-    const b = ui.$("cx-body").all().concat(...[...ui.byId.values()].map((n) => n.all())).find((n) => n.tagName === "button" && n.textContent === name);
+    const b = ui.$("cx-body").all().concat(...[...ui.byId.values()].map((n) => n.all())).find((n) => n.tagName === "button" && n.textContent === "Go to " + name);
     b.fire("click");
     await ui.settle();
   };
@@ -2161,6 +2318,13 @@ test("project: a link to an item opens the place it is in; one that is gone says
   assert.equal(focused(ui), "o-T7", "shown although the list is cut at five");
   await jump("T99");
   assert.deepEqual([ui.$("p-toast-text").textContent, focused(ui)], ["T99 is not here any more.", "needs-h"]);
+  // Notes are read on their own, after their line opens. One that was left out has a link too.
+  for (const n of ["N20", "N21"]) {
+    await jump(n);
+    assert.deepEqual([ui.$("view-project").hidden, ui.$("lb-notes").hidden, focused(ui)], [false, false, "o-" + n]);
+  }
+  await jump("N98");
+  assert.deepEqual([ui.$("p-toast-text").textContent, focused(ui)], ["N98 is not here any more.", "needs-h"]);
 });
 
 test("project: Notes are read-only, and Add a rule opens its line and keeps what was typed", async () => {

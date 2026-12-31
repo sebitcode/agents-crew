@@ -67,12 +67,13 @@ button.link{background:none;border:0;padding:2px 4px;min-height:24px;color:var(-
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 label{display:inline-flex;align-items:center;gap:8px}
 input[type=checkbox]{width:18px;height:18px;accent-color:var(--btn)}
-.filters{display:flex;flex-wrap:wrap;gap:16px}
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-bottom:var(--gap)}
-.kpi{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;margin:0}
+.c-since{margin-left:auto}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px 24px;margin:8px 0 0}
+.kpis[hidden]{display:none}
+@media (max-width:700px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px}}
+.kpi{min-width:0;overflow-wrap:anywhere}
 .kpi dt{color:var(--muted);font-size:12px}
 .kpi dd{margin:2px 0 0;font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
-.kpi.wide{grid-column:span 2}
 .kpi dd.kpi-note{margin:4px 0 0;font-size:12px;font-weight:400;color:var(--muted);font-variant-numeric:tabular-nums}
 .kpi-note .track{display:block;height:8px;margin-top:4px;background:var(--raised);border:1px solid var(--line);border-radius:4px;overflow:hidden}
 .kpi-note .fill{display:block;height:100%;background:var(--done)}
@@ -85,9 +86,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--btn)}
 .chains button.step .step-n{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
 @media (pointer:coarse){.chains button.step{min-height:44px}}
 .chains .arrow{color:var(--muted)}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:var(--gap)}
-@media (max-width:820px){.grid2{grid-template-columns:1fr}}
-@media (max-width:480px){th,td{padding:6px 6px}.kpi.wide{grid-column:auto}.kpis{grid-template-columns:repeat(auto-fit,minmax(110px,1fr))}}
+@media (max-width:480px){th,td{padding:6px 6px}}
 .scroll{overflow-x:auto}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 caption{text-align:left;color:var(--muted);padding-bottom:8px}
@@ -95,6 +94,23 @@ th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);verti
 th{font-weight:500;color:var(--muted);font-size:12px;white-space:nowrap}
 td.num,th.num{text-align:right}
 tr.sel td{background:var(--raised)}
+/* A table whose rows are blocks when its place is narrow. It keeps its roles, and data-l names each value (tableFit). */
+.t-fit{container-type:inline-size;position:relative}
+.t-fit .t-one,.t-fit td.num{white-space:nowrap}
+.t-fit .t-id{overflow-wrap:anywhere;min-width:8ch}
+.t-fit .task{min-width:12ch}
+@container (max-width:720px){
+  .t-fit table,.t-fit tbody{display:block}
+  .t-fit thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+  .t-fit tr{display:flex;flex-wrap:wrap;gap:2px 14px;align-items:baseline;padding:10px 0;border-bottom:1px solid var(--line)}
+  .t-fit tr.sel{background:var(--raised)}
+  .t-fit td,.t-fit th{display:block;min-width:0;max-width:100%;padding:0;border:0;text-align:left}
+  .t-fit .t-main{font-weight:600}
+  .t-fit .t-all,.t-fit .task,.t-fit td:has(>.share){flex:1 1 100%}
+  .t-fit td.num::before,.t-fit .t-l::before{content:attr(data-l) " ";color:var(--muted);font-size:12px}
+  .t-fit .t-one .sub{display:inline;margin-left:6px}
+  .t-fit tr.a-idle td.num~td.num{display:none}
+}
 .badge{display:inline-flex;gap:4px;align-items:center;border:1px solid currentColor;border-radius:999px;padding:0 8px;font-size:12px;font-weight:500;white-space:nowrap}
 .badge.done{color:var(--done)}.badge.blocked{color:var(--blocked)}.badge.running{color:var(--running)}.badge.stale{color:var(--stale)}.badge.not_started{color:var(--nostart)}.badge.other{color:var(--muted)}.badge.off{color:var(--muted);border-style:dashed}
 .reason{color:var(--blocked);display:block;margin-top:2px}
@@ -107,7 +123,7 @@ tr.sel td{background:var(--raised)}
 .chart .bar-d{fill:var(--accent)}.chart .bar-t{fill:var(--tokens)}
 .chart text{fill:var(--muted);font:10px var(--font)}
 .chart line{stroke:var(--line-control);stroke-width:1}
-.chart-h{margin:8px 0 0;font-size:12px}
+.chart-h{margin:8px 0 0;font-size:12px;font-weight:400}
 details{margin-top:12px}
 summary{cursor:pointer;color:var(--accent);min-height:24px}
 .more{margin:12px 0 0}
@@ -124,7 +140,8 @@ code{font-family:var(--mono);font-size:12px;background:var(--raised);padding:1px
 .tabs [role=tab][aria-selected=true]{color:var(--fg);border-bottom-color:var(--accent)}
 /* A section of a place: one line with its count, and its content, closed at first. Classes start with ln-. */
 .ln-box{padding:4px 16px}
-.ln+.ln{border-top:1px solid var(--line)}
+/* Not .ln+.ln: a search hides lines, and the first one on screen has no border. */
+.ln:not([hidden])~.ln{border-top:1px solid var(--line)}
 .ln-h{margin:0;color:var(--fg);text-transform:none;letter-spacing:-.011em}
 button.ln-b{display:flex;gap:10px;align-items:center;width:calc(100% + 16px);min-height:44px;margin:0 -8px;padding:4px 8px;background:none;border:0;font-size:14px;font-weight:600;text-align:left}
 button.ln-b:hover{background:var(--raised)}
@@ -137,9 +154,10 @@ button.ln-b:focus-visible{outline-offset:-2px}
 .ln-top{display:flex;gap:8px;align-items:center}
 .ln-top>.ln-h{flex:1 1 auto;min-width:0}
 .ln-top>button{flex:none}
+.ln-top>button.p-sm{min-height:32px;padding:2px 10px;font-size:12px}
+@media (pointer:coarse){.ln-top>button.p-sm{min-height:44px}}
 .ln-body{padding:4px 0 16px}
 .ln-body[hidden]{display:none}
-.ln-body>section.panel{background:none;border:0;padding:0;margin:0 0 12px}
 .ln-repos{display:flex;flex-wrap:wrap;gap:8px}
 .ln-repos p{flex:1 1 100%;margin:0}
 .ln-repos button{display:inline-flex;gap:8px;align-items:center;max-width:100%;overflow-wrap:anywhere}
@@ -157,7 +175,7 @@ button.ln-b:focus-visible{outline-offset:-2px}
 #data-table td{font-family:var(--mono);font-size:12px;max-width:32ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #data-table td.null{color:var(--muted);font-style:italic}
 /* Chats: one chat list; the text, the crew work and the received context of a chat. Same tokens; every class starts with sx- to leave the other
-   tabs alone. Text uses --fg/--muted/--accent/--tokens/--blocked on --panel, --raised or --bg (>= 4.5:1). */
+   places alone. Text uses --fg/--muted/--accent/--tokens/--blocked on --panel, --raised or --bg (>= 4.5:1). */
 .sx{display:grid;grid-template-columns:320px minmax(0,1fr);gap:var(--gap);align-items:start;--sx-bar:0px}
 .sx[data-view=log]{grid-template-columns:minmax(0,1fr)}
 .sx .panel{margin-bottom:0}
@@ -210,7 +228,7 @@ button.ln-b:focus-visible{outline-offset:-2px}
 .sx-pane tr:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .sx #sx-panes button{padding:4px 8px;font-size:13px}
 .sx h2.sx-title{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin:0 0 4px;font-size:16px;line-height:1.4;color:var(--fg);text-transform:none;letter-spacing:0;overflow-wrap:anywhere}
-.sx-title:focus:not(:focus-visible){outline:none}
+.sx-title:focus:not(:focus-visible),:root:not([data-keys]) .sx-title:focus{outline:none}
 .sx-top{position:sticky;top:0;z-index:5;background:var(--panel);padding:10px 0 8px;margin-top:8px;border-bottom:1px solid var(--line)}
 .sx-tools,.sx-talkbar{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between}
 .sx-talkbar{margin-top:8px}
@@ -374,18 +392,18 @@ button.ln-b:focus-visible{outline-offset:-2px}
   .sx button.sx-icon{width:44px}
   .sx button.sx-plain{min-height:44px}
 }
-/* Agents tab. Same tokens as the rest; --on-blocked is the text colour on a --blocked fill (>= 7:1 dark, 6.4:1 light). */
-#a-scroll{max-height:70vh;overflow:auto}
+/* Agents. Same tokens as the rest; --on-blocked is the text colour on a --blocked fill (>= 7:1 dark, 6.4:1 light). */
 .a-id{overflow-wrap:anywhere}
 #a-body th{font-size:inherit;font-weight:400;color:var(--fg);white-space:normal}
-#a-body tr.a-off th,#a-body tr.a-off .a-desc-text{color:var(--muted)}
-.a-badges{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;min-width:110px}
+#a-body tr.a-off th{color:var(--muted)}
+#a-body .a-idle td.num{color:var(--muted)}
+.a-badges{display:inline-flex;flex-wrap:wrap;gap:4px 6px;align-items:center;margin-left:8px}
+.a-badges:empty{display:none}
 .a-badges .reason{flex-basis:100%;font-size:12px}
-.a-desc{max-width:48ch}
-.a-desc-text{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.a-desc-text{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;max-width:72ch;margin-top:2px;color:var(--muted);font-size:12px}
 .a-hint{margin-top:2px}
-@media (max-width:480px){.a-desc{max-width:none;min-width:200px}.a-desc-text{white-space:normal;overflow-wrap:anywhere}}
 .a-actions{display:flex;flex-wrap:wrap;gap:6px}
+@container (min-width:721px){.a-actions{flex-wrap:nowrap}}
 .a-actions button{min-height:32px;padding:2px 10px;font-size:12px}
 @media (pointer:coarse){.a-actions button{min-height:44px}}
 #a-status,#a-error,#a-warn{border:1px solid var(--done);border-radius:var(--r);padding:8px 12px;margin-bottom:12px;background:var(--raised)}
@@ -401,7 +419,7 @@ button.ln-b:focus-visible{outline-offset:-2px}
 .a-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 #a-body tr.a-confirm-row td{padding:4px 10px;white-space:normal}
 #a-form{background:var(--raised)}
-#a-form-title{margin:0 0 12px;font-size:15px;text-transform:none;letter-spacing:0;color:var(--fg);overflow-wrap:anywhere}
+#a-form-title{margin:0 0 12px;font-size:15px;overflow-wrap:anywhere}
 #a-form-title:focus{outline:none}
 .a-field{display:block;margin:0 0 14px}
 .a-field>label{display:block;font-weight:500;margin-bottom:4px}
@@ -444,29 +462,22 @@ button.ln-b:focus-visible{outline-offset:-2px}
 .cx-fold>summary{display:flex;gap:8px;align-items:center;min-height:36px;padding:4px 6px;border-radius:var(--r-sm)}
 .cx-fold>summary:hover{background:var(--raised)}
 .cx-head{display:flex;flex-wrap:wrap;gap:2px 14px;align-items:baseline;flex:1;min-width:0;overflow-wrap:anywhere}
-.cx-title{font-weight:600}
+.cx-title{font-size:14px;font-weight:600;margin:0}
+.cx-fold>summary>.sx-muted{font-size:12px}
+.cx-line{display:flex;min-height:36px;align-items:center;padding:4px 6px 4px 28px}
 .cx-head .sx-muted{font-size:12px}
 .cx-size{margin-left:auto;font-variant-numeric:tabular-nums}
-.cx-list>li+li{border-top:1px solid var(--line)}
+.cx-list>li+li,#cx-body>.cx-fold{border-top:1px solid var(--line)}
 .cx-in{padding:6px 6px 12px 28px;min-width:0}
 .cx-in p{margin:0 0 8px}
-.cx .cx-items{margin-bottom:10px}
-.cx-items li,.cx-ids li{display:flex;gap:4px 12px;align-items:baseline;min-width:0}
-.cx-items li{padding:6px 0;border-bottom:1px solid var(--line)}
-.cx-items li>div{min-width:0;flex:1}
-.cx-ids li{flex-wrap:wrap;padding:2px 0}
+.cx-ids li{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;min-width:0;padding:2px 0}
 .cx-ids li>.sx-muted{overflow-wrap:anywhere;min-width:0;font-size:12px}
-.cx-id{font:12px/1.6 var(--mono);min-width:52px;text-align:left;white-space:nowrap}
-.cx-text{white-space:pre-wrap;overflow-wrap:anywhere}
-.cx-items .sx-muted{font-size:12px}
-.cx-wait{border:1px solid var(--running);border-radius:var(--r-sm);padding:2px 4px;margin-bottom:8px}
-.cx-wait>summary .cx-title{color:var(--running)}
+.cx .cx-id{font-size:12px;min-width:84px;text-align:left;white-space:nowrap}
 .cx-rows li{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr);gap:4px 16px;padding:10px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .cx code,.cx-key{font-family:var(--mono);font-size:12px}
 .cx-file{font-size:12px;overflow-wrap:anywhere}
 .cx-warn{border:1px solid var(--running);border-radius:var(--r-sm);padding:8px 10px;margin-bottom:8px;overflow-wrap:anywhere}
 .cx-warn p{margin:0 0 6px}
-.cx-lead{margin:6px 6px 0 28px}
 .cx .cx-differs{list-style:disc;padding:6px 6px 0 46px}
 .cx-how{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;grid-column:1/-1;font-size:12px;min-width:0;max-width:100%}
 .cx-cmd{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;min-width:0;max-width:100%}
@@ -476,9 +487,6 @@ button.ln-b:focus-visible{outline-offset:-2px}
 .cx-fname{font-family:var(--mono);overflow-wrap:anywhere}
 .cx-rows .cx-key{justify-self:start}
 .cx-paths{margin:4px 0 0 28px;color:var(--muted)}
-.cx-ids li>div{flex:1;min-width:0}
-.cx-clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
-.cx-ids .sx-muted{font-size:12px}
 .cx-differs li{margin:4px 0;overflow-wrap:anywhere}
 .cx button.sx-plain{background:none;border-color:transparent;color:var(--accent);padding:2px 6px;min-height:28px;text-decoration:underline;text-underline-offset:2px}
 .cx .sx-muted{color:var(--muted)}
@@ -510,7 +518,6 @@ button.ln-b:focus-visible{outline-offset:-2px}
   .cx-field select,.cx-field input[type=text]{flex:1 1 0;max-width:none}
   .cx-field input[type=text]{flex-basis:100%}
   .cx-rows li{grid-template-columns:minmax(0,1fr)}
-  .cx-items li{flex-direction:column}
   .cx-size{margin-left:0}
 }
 @media (pointer:coarse){
@@ -642,7 +649,7 @@ button.ln-b:focus-visible{outline-offset:-2px}
 @keyframes p-pulse{to{opacity:.15}}
 @media (max-width:480px){.tabs [role=tab]{padding:4px 7px}}
 @media (pointer:coarse){.p-root button.p-sm,.p-toast button.p-sm,.p-root button.p-open,.p-root button.p-repo,#p-q{min-height:44px}}
-/* Ideas. Same tokens; every class starts with idea- to leave the other tabs alone. The scene is the hero. */
+/* Ideas. Same tokens; every class starts with idea- to leave the other places alone. The scene is the hero. */
 .ideas [hidden]{display:none!important}
 .idea-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:12px}
 .idea-bar label{max-width:100%;min-width:0}
@@ -756,7 +763,7 @@ button.ln-b:focus-visible{outline-offset:-2px}
   .find-dl dd{margin-bottom:8px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
-/* Assets tab */
+/* Files. Classes start with as-. */
 .as [hidden]{display:none!important}
 .as-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:12px}
 .as-bar label{max-width:100%;min-width:0}
@@ -1100,7 +1107,7 @@ button.ln-b:focus-visible{outline-offset:-2px}
           <p class="sx-muted" id="sx-work-note" hidden></p>
           <p class="sx-muted" id="sx-work-sum" role="status"></p>
           <div id="sx-work-err" role="alert"></div>
-          <div class="scroll" id="sx-work-scroll" tabindex="0" role="region" aria-label="Crew work table" hidden><table id="sx-work-table"></table></div>
+          <div class="scroll t-fit" id="sx-work-scroll" tabindex="0" role="region" aria-label="Crew work table" hidden><table id="sx-work-table"></table></div>
         </div>
         <div id="sx-got" class="sx-pane" hidden>
           <div id="sx-injline" class="sx-injline"></div>
@@ -1136,14 +1143,10 @@ button.ln-b:focus-visible{outline-offset:-2px}
   </div>
 
   <div id="view-crew" role="tabpanel" aria-labelledby="tab-crew" hidden>
-  <section class="panel ln-box" aria-label="Crew">
-    <div class="ln">
-      <h2 class="ln-h"><button type="button" class="ln-b" id="ln-runs" aria-expanded="false" aria-controls="lb-runs"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Runs</span> <span class="ln-c" id="lc-runs"></span></span></button></h2>
-      <div class="ln-body" id="lb-runs" hidden>
-    <div id="le-runs" role="alert"></div>
-  <section class="panel" aria-label="Filters">
-    <div class="filters">
-      <label for="since">Since
+  <section class="panel" aria-labelledby="crew-h">
+    <div class="n-head">
+      <h2 class="p-h" id="crew-h">What the crew did</h2>
+      <label class="c-since" for="since">Since
         <select id="since">
           <option value="24h">Last 24h</option>
           <option value="7d" selected>Last 7 days</option>
@@ -1152,61 +1155,24 @@ button.ln-b:focus-visible{outline-offset:-2px}
         </select>
       </label>
     </div>
+    <div id="le-runs" role="alert"></div>
+    <p class="muted n-state" id="empty" role="status" hidden></p>
+    <dl class="kpis" id="kpis"></dl>
   </section>
-
-  <p class="muted" id="runs-loading" hidden>Loading…</p>
-  <div id="empty" class="panel state" hidden>
-    <p>No crew activity in this range.</p>
-    <p>The log fills while the crew runs: dispatch a subagent through the crew orchestrator (for example <code>/agents-crew:crew</code>), then press Refresh. Try a wider "Since" range or all repos.</p>
-  </div>
-
-  <div id="content" hidden>
-    <section aria-label="Totals">
-      <dl class="kpis" id="kpis"></dl>
-    </section>
-
-    <section class="panel" aria-labelledby="h-daily">
-      <h2 id="h-daily">Daily activity (last 7 days, local time)</h2>
-      <div id="charts"></div>
-      <details>
-        <summary>Show chart data as table</summary>
-        <div class="scroll" tabindex="0" role="region" aria-label="Daily data table"><table id="daily-table"></table></div>
-      </details>
-    </section>
-
-    <div class="grid2">
-      <section class="panel" aria-labelledby="h-role">
-        <h2 id="h-role">By role</h2>
-        <div class="scroll" tabindex="0" role="region" aria-label="By role table"><table id="role-table"></table></div>
-      </section>
-      <section class="panel" aria-labelledby="h-model">
-        <h2 id="h-model">By model</h2>
-        <div class="scroll" tabindex="0" role="region" aria-label="By model table"><table id="model-table"></table></div>
-      </section>
-    </div>
-
-    <section class="panel" aria-labelledby="h-chains">
-      <h2 id="h-chains">Retry chains (latest 10)</h2>
-      <div id="chains"></div>
-    </section>
-
-  </div>
-      </div>
-    </div>
+  <section class="panel ln-box" aria-label="More about the crew">
     <div class="ln">
-      <h2 class="ln-h"><button type="button" class="ln-b" id="ln-agents" aria-expanded="false" aria-controls="lb-agents"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Agents</span> <span class="ln-c" id="lc-agents"></span></span></button></h2>
-      <div class="ln-body" id="lb-agents" hidden>
-    <section class="panel" aria-labelledby="ln-agents">
-      <div class="dbar">
-        <button type="button" class="primary" id="a-new">New agent</button>
-        <span class="muted">Changes take effect in the next chat.</span>
+      <div class="ln-top">
+        <h3 class="ln-h"><button type="button" class="ln-b" id="ln-agents" aria-expanded="false" aria-controls="lb-agents"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Agents</span> <span class="ln-c" id="lc-agents"></span></span></button></h3>
+        <button type="button" class="p-sm" id="a-new">New agent</button>
       </div>
+      <div class="ln-body" id="lb-agents" hidden>
+      <div id="le-agents" role="alert"></div>
       <div id="a-status" role="status" aria-live="polite" tabindex="-1"></div>
       <div id="a-warn" role="status" aria-live="polite"></div>
       <div id="a-error" role="alert"></div>
 
       <form id="a-form" class="panel" aria-labelledby="a-form-title" novalidate hidden>
-        <h2 id="a-form-title" tabindex="-1">New agent</h2>
+        <h4 id="a-form-title" tabindex="-1">New agent</h4>
         <p id="a-base-hint" hidden></p>
         <div class="a-field">
           <label for="a-id">Id (required)</label>
@@ -1242,28 +1208,55 @@ button.ln-b:focus-visible{outline-offset:-2px}
         <div class="a-row">
           <button type="submit" class="primary" id="a-save">Save</button>
           <button type="button" id="a-cancel">Cancel</button>
+          <span class="muted">Changes take effect in the next chat.</span>
           <span id="a-form-status" class="muted" role="status" aria-live="polite"></span>
         </div>
       </form>
 
-      <div id="a-state" class="state" role="status">Loading agents…</div>
-      <div class="scroll" id="a-scroll" tabindex="0" role="region" aria-label="Agent list" hidden>
-        <table id="a-table" aria-busy="false">
-          <thead><tr><th scope="col">Agent</th><th scope="col">Actions</th><th scope="col">Status</th><th scope="col">Description</th></tr></thead>
+      <p id="a-state" class="muted n-state" role="status">Loading agents…</p>
+      <div class="t-fit" id="a-list" hidden>
+        <table id="a-table" aria-busy="false" aria-labelledby="ln-agents">
+          <thead><tr><th scope="col">Agent</th><th scope="col" class="num">Runs</th><th scope="col" class="num">Blocked</th><th scope="col" class="num">Tokens</th><th scope="col" class="num">Cost</th><th scope="col" class="num">Avg</th><th scope="col">Actions</th></tr></thead>
           <tbody id="a-body"></tbody>
         </table>
       </div>
-    </section>
       </div>
     </div>
     <div class="ln">
-      <h2 class="ln-h"><button type="button" class="ln-b" id="ln-context" aria-expanded="false" aria-controls="lb-context"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>What a new chat gets</span> <span class="ln-c" id="lc-context"></span></span></button></h2>
+      <h3 class="ln-h"><button type="button" class="ln-b" id="ln-day" aria-expanded="false" aria-controls="lb-day"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Per day</span> <span class="ln-c" id="lc-day"></span></span></button></h3>
+      <div class="ln-body" id="lb-day" hidden>
+        <div id="le-day" role="alert"></div>
+        <p class="muted n-state" id="day-none" hidden>No runs in this time.</p>
+        <div id="charts"></div>
+        <details id="day-values" hidden>
+          <summary>Show the values as a table</summary>
+          <table id="daily-table"></table>
+        </details>
+      </div>
+    </div>
+    <div class="ln">
+      <h3 class="ln-h"><button type="button" class="ln-b" id="ln-models" aria-expanded="false" aria-controls="lb-models"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>By model</span> <span class="ln-c" id="lc-models"></span></span></button></h3>
+      <div class="ln-body" id="lb-models" hidden>
+        <div id="le-models" role="alert"></div>
+        <p class="muted n-state" id="models-none" hidden>No runs in this time.</p>
+        <div class="t-fit"><table id="model-table" aria-labelledby="ln-models"></table></div>
+      </div>
+    </div>
+    <div class="ln">
+      <h3 class="ln-h"><button type="button" class="ln-b" id="ln-retries" aria-expanded="false" aria-controls="lb-retries"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Retries</span> <span class="ln-c" id="lc-retries"></span></span></button></h3>
+      <div class="ln-body" id="lb-retries" hidden>
+        <div id="le-retries" role="alert"></div>
+        <div id="chains"></div>
+      </div>
+    </div>
+    <div class="ln">
+      <h3 class="ln-h"><button type="button" class="ln-b" id="ln-context" aria-expanded="false" aria-controls="lb-context"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>What a new chat gets</span> <span class="ln-c" id="lc-context"></span></span></button></h3>
       <div class="ln-body cx" id="lb-context" hidden>
     <div id="le-context" role="alert"></div>
-    <section class="panel" id="cx-ask" aria-label="What to preview">
+    <div id="cx-ask">
       <div class="cx-bar">
         <div class="cx-seg" role="group" aria-label="Moment">
-          <button type="button" data-moment="session" aria-pressed="true">Session start</button>
+          <button type="button" data-moment="session" aria-pressed="true">Chat start</button>
           <button type="button" data-moment="prompt" aria-pressed="false">Each message</button>
           <button type="button" data-moment="subagent" aria-pressed="false">Subagent start</button>
         </div>
@@ -1274,38 +1267,25 @@ button.ln-b:focus-visible{outline-offset:-2px}
       <div class="cx-bar" id="cx-rolebar" hidden>
         <label class="cx-field" for="cx-role">Subagent role <select id="cx-role"></select></label>
       </div>
-    </section>
+    </div>
     <div id="cx-state" aria-live="polite"></div>
     <div id="cx-body" hidden>
       <p class="cx-sum"><span id="cx-sum" role="status"></span> <span id="cx-busy" class="muted"></span></p>
-      <section class="panel" id="cx-blockbox" aria-labelledby="cx-h-blocks">
-        <h2 id="cx-h-blocks">Injected blocks</h2>
-        <ul id="cx-blocks" class="cx-list"></ul>
-      </section>
-      <section class="panel" aria-labelledby="cx-h-config">
-        <h2 id="cx-h-config">Settings changed for this repo</h2>
-        <div id="cx-config"></div>
-      </section>
-      <section class="panel" id="cx-leftbox" aria-labelledby="cx-h-left">
-        <h2 id="cx-h-left">Left out</h2>
-        <div id="cx-excluded"></div>
-      </section>
-      <section class="panel" id="cx-differsbox">
-        <details class="cx-fold"><summary><svg class="sx-ic sx-ic-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="cx-title">What can differ in a real chat</span></summary><p class="cx-lead">A real chat can receive a different text than the one shown here.</p><ul id="cx-differs" class="cx-differs"></ul></details>
-      </section>
-      <section class="panel" id="cx-rawbox">
-        <details class="cx-fold"><summary><svg class="sx-ic sx-ic-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="cx-title">Raw text</span></summary>
+      <ul id="cx-blocks" class="cx-list" aria-label="What is added"></ul>
+      <details class="cx-fold" id="cx-configbox"><summary><svg class="sx-ic sx-ic-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><h4 class="cx-title">Settings changed for this repo</h4> <span class="sx-muted" id="cx-config-n"></span></summary><div class="cx-in" id="cx-config"></div></details>
+      <details class="cx-fold" id="cx-leftbox"><summary><svg class="sx-ic sx-ic-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><h4 class="cx-title">Left out</h4> <span class="sx-muted" id="cx-excluded-n"></span></summary><div class="cx-in" id="cx-excluded"></div></details>
+      <details class="cx-fold" id="cx-differsbox"><summary><svg class="sx-ic sx-ic-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><h4 class="cx-title">What can differ in a real chat</h4></summary><ul id="cx-differs" class="cx-differs"></ul></details>
+      <details class="cx-fold" id="cx-rawbox"><summary><svg class="sx-ic sx-ic-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><h4 class="cx-title">Raw text</h4></summary>
           <div class="cx-in"><p class="cx-copy"><button type="button" id="cx-copy">Copy</button> <span id="cx-copied" role="status"></span></p>
-          <pre id="cx-raw" class="sx-out" tabindex="0" aria-label="Full injected text"></pre></div></details>
-      </section>
+          <pre id="cx-raw" class="sx-out" tabindex="0" aria-label="Full text that a chat gets"></pre></div></details>
     </div>
       </div>
     </div>
     <div class="ln">
-      <h2 class="ln-h"><button type="button" class="ln-b" id="ln-data" aria-expanded="false" aria-controls="lb-data"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Raw tables</span> <span class="ln-c" id="lc-data"></span></span></button></h2>
+      <h3 class="ln-h"><button type="button" class="ln-b" id="ln-data" aria-expanded="false" aria-controls="lb-data"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Raw tables</span> <span class="ln-c" id="lc-data"></span></span></button></h3>
       <div class="ln-body" id="lb-data" hidden>
     <div id="le-data" role="alert"></div>
-    <section class="panel" aria-label="Raw database tables (read-only)">
+    <div>
       <div class="dbar">
         <label for="d-table">Table <select id="d-table"></select></label>
         <label for="d-q">Search <input type="search" id="d-q" maxlength="200" placeholder="text columns" autocomplete="off"></label>
@@ -1322,7 +1302,7 @@ button.ln-b:focus-visible{outline-offset:-2px}
         <button type="button" id="d-next">Next</button>
         <span id="d-range" class="muted" aria-live="polite"></span>
       </div>
-    </section>
+    </div>
       </div>
     </div>
   </section>
