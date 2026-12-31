@@ -359,6 +359,37 @@ describe("dashboard reads by project", { skip }, () => {
     const stored = [sub, tree, main, canonRepo(main), canonRepo(tree), ...(WIN ? [main.toUpperCase()] : [])];
     assert.deepEqual(list[0].members, [...new Set(stored)].sort());
     assert.doesNotMatch(JSON.stringify(list), /host/);
+    assert.deepEqual(list[0].worktrees, [tree, canonRepo(tree)].sort((a, b) => (a < b ? -1 : 1)).filter((r, i, all) => all.indexOf(r) === i), "not the subfolder");
+    assert.ok(list.every((p) => p.notesOnly === undefined && p.noted === undefined));
+  });
+
+  test("/api/projects: only a real linked worktree is one; repos and folders with only notes are marked", async () => {
+    const real = gitRepo("mark-real");
+    const linked = worktree(real, "mark-tree");
+    const lone = gitRepo("mark-notes");
+    const deep = folder("mark-tree", "deep");
+    const { list } = createProjects();
+    const alias = join(base, "mark-alias");
+    const members = [real, linked, deep];
+    try {
+      symlinkSync(linked, alias, "junction");
+      members.push(alias);
+    } catch { /* no link here */ }
+    const [found] = list(new Map(members.map((r) => [r, 0])));
+    assert.deepEqual(found.worktrees, [linked]);
+    try {
+      lib.addNote(db, { repo: lone, kind: "fact", text: "mark" });
+      lib.addNote(db, { repo: real, kind: "fact", text: "mark" });
+      const at = async (repo) => (await get("/api/projects")).find((p) => p.key === canonRepo(repo));
+      assert.equal((await at(lone)).notesOnly, true);
+      assert.equal((await at(real)).notesOnly, true);
+      lib.addTodo(db, { repo: linked, text: "mark" });
+      const mixed = await at(real);
+      assert.deepEqual([mixed.notesOnly, mixed.noted], [undefined, [canonRepo(real)]]);
+      assert.equal((await at(lone)).noted, undefined);
+    } finally {
+      db.exec("DELETE FROM note WHERE text='mark'; DELETE FROM todo WHERE text='mark'");
+    }
   });
 
   test("/api/chats: saved and not saved in one list, by last activity", async () => {

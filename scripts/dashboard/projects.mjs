@@ -49,10 +49,11 @@ export function createProjects({ now = Date.now, listed = () => [] } = {}) {
     const root = gitRoot(folder);
     if (!root || unsafeRoot(root)) return { ...own, key: keyFor(realDir(folder)) };
     const main = mainRepo(root);
-    return { key: keyFor(realDir(main && !unsafeRoot(main) ? main : root)), root, git: true };
+    return { key: keyFor(realDir(main && !unsafeRoot(main) ? main : root)), root, git: true, tree: !!main && keyFor(realDir(root)) === keyFor(folder) };
   }
 
   // { key, root } of a stored folder; root: the top of its own repo, else the folder. git: root is a repo.
+  // tree: the folder is the top of a linked worktree, under its real name.
   // away: a link takes it to another machine, so nothing may read it. null for what is not a local absolute
   // path, before any disk access. Answers are kept for a minute from when they came, slow ones for longer.
   function find(stored) {
@@ -70,9 +71,10 @@ export function createProjects({ now = Date.now, listed = () => [] } = {}) {
 
   const keyOf = (folder) => find(folder)?.key ?? null;
 
-  // times: Map of stored folder -> time in ms of its last chat, 0 when none.
-  // -> [{ key, members, last }], the latest chat first; last is null without one.
-  function list(times) {
+  // times: Map of stored folder -> time in ms of its last chat, 0 when none. noted: those that only notes name.
+  // -> [{ key, members, last }], the latest chat first; last is null without one. worktrees: the members that
+  // are linked worktrees. notesOnly: true when only notes name all of them, else noted: those that are.
+  function list(times, noted = new Set()) {
     const byKey = new Map();
     for (const [folder, at] of times) {
       const key = keyOf(folder);
@@ -84,7 +86,12 @@ export function createProjects({ now = Date.now, listed = () => [] } = {}) {
     }
     return [...byKey.values()]
       .sort((a, b) => b.at - a.at || a.key.localeCompare(b.key))
-      .map(({ key, members, at }) => ({ key, members: members.sort(), last: at ? new Date(at).toISOString() : null }));
+      .map(({ key, members, at }) => {
+        const worktrees = members.sort().filter((m) => find(m).tree);
+        const only = members.filter((m) => noted.has(m));
+        const marks = only.length === members.length ? { notesOnly: true } : only.length ? { noted: only } : {};
+        return { key, members, last: at ? new Date(at).toISOString() : null, ...(worktrees.length ? { worktrees } : {}), ...marks };
+      });
   }
 
   return { find, keyOf, list };

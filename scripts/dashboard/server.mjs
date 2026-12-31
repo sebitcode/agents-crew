@@ -474,10 +474,12 @@ const isLocal = (r) => typeof r === "string" && isAbsolute(rooted(r)) && !isNetw
 // GET /api/projects. The time of a folder is that of its last chat in GET /api/chats.
 function projectList(db) {
   // A repo with only notes is shown too, and is not in listedFolders: its context, rules and assets stay refused.
-  const noted = [...storeRepos(db, ["note"])].filter(isLocal);
-  const times = new Map([...listedFolders(db), ...noted].map((r) => [r, 0]));
+  // It is marked, so that the page does not ask for them.
+  const listed = listedFolders(db);
+  const noted = new Set([...storeRepos(db, ["note"])].filter((r) => isLocal(r) && !listed.has(r)));
+  const times = new Map([...listed, ...noted].map((r) => [r, 0]));
   for (const { cwd, at } of chatRows(db)) if (cwd) times.set(cwd, Math.max(times.get(cwd) ?? 0, at));
-  return projectsOf(db).list(times);
+  return projectsOf(db).list(times, noted);
 }
 
 // The listed repo that `given` names, by its folder or its project key, or null. The request only selects one

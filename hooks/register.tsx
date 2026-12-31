@@ -109,52 +109,104 @@ const tokens = (n: number | null): string =>
   n === null ? '' : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n)
 
 async function home($: EngineInterface): Promise<string> {
-  return ((await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? '').replaceAll('\\', '/')
+  return ((await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || '').replaceAll('\\', '/')
 }
 
-// A path by its name alone, "." and ".." resolved. A drive path compares without case, as Windows does.
+// Two leading separators in any mix: another machine or a device (\\server, \\?\, \\.\).
+const isNetwork = (path: string): boolean => /^[\\/]{2}/.test(path)
+// A full path to this machine.
+const isAbsolute = (path: string): boolean => /^([A-Za-z]:[\\/]|\/(?![\\/]|\?\?))/.test(path)
+// A rooted path with no drive is on the drive of `base`.
+const onDrive = (path: string, base: string): string =>
+  /^[A-Za-z]:/.test(base) && /^[\\/](?![\\/]|\?\?)/.test(path) ? base.slice(0, 2) + path : path
+// A path by its name alone, "." and ".." resolved, a network one kept as such. A drive path compares without
+// case, as Windows does.
 const byName = (path: string): string => {
+  const local = path.replace(/^[\\/]{2}[?.][\\/](?=[A-Za-z]:)/, '')
   const parts: string[] = []
-  for (const p of path.replaceAll('\\', '/').split('/')) {
+  for (const p of local.replaceAll('\\', '/').split('/')) {
     if (p === '..') parts.pop()
     else if (p !== '' && p !== '.') parts.push(p)
   }
   const full = parts.join('/')
-  return /^[A-Za-z]:/.test(full) ? full.toLowerCase() : `/${full}`
+  if (/^[A-Za-z]:/.test(full)) return full.toLowerCase()
+  return `${isNetwork(local) ? '//' : '/'}${full}`
 }
 const under = (root: string, path: string): boolean => path === root || path.startsWith(`${root.replace(/\/$/, '')}/`)
-const isAbsolute = (path: string): boolean => /^([A-Za-z]:[\\/]|\/(?!\/))/.test(path) // never a \\server one
+
+// The git roots from `start` up, the nearest first. A network folder is not looked into.
+async function gitRoots($: EngineInterface, start: string): Promise<string[]> {
+  const roots: string[] = []
+  if (isNetwork(start)) return roots
+  for (let d = start; d.includes('/') && d !== '/'; d = d.slice(0, d.lastIndexOf('/')) || '/') {
+    if (await exists($, `${d}/.git`)) roots.push(d)
+  }
+  return roots
+}
+
+// The main repo of the linked worktree at `root`, by what its .git file names, or null.
+async function mainRepo($: EngineInterface, root: string): Promise<string | null> {
+  const file = await $.fs.read(`${root}/.git`).catch(() => '') // a folder cannot be read
+  const line = (file.split('\n')[0] ?? '').trim()
+  if (!line.startsWith('gitdir:')) return null
+  const target = onDrive(line.slice('gitdir:'.length).trim(), root)
+  if (isNetwork(target)) return null
+  const entry = byName(isAbsolute(target) ? target : `${root}/${target}`)
+  return /^(.+)\/\.git\/worktrees\/[^/]+$/.exec(entry)?.[1] ?? null
+}
+
+// The folders that the repo of this chat can write: the chat's own, the git repos around it, and the main
+// repo of a worktree with those around it.
+async function repoFolders($: EngineInterface): Promise<string[]> {
+  const cwd = byName(await $.session.root())
+  const roots = await gitRoots($, cwd)
+  const main = roots[0] === undefined ? null : await mainRepo($, roots[0])
+  return [cwd, ...roots, ...(main ? [main, ...(await gitRoots($, main))] : [])]
+}
+
+// The home folder of the environment, or null when a repo can have set it. The hooks use the account's,
+// which the module cannot ask for. One in the chat's folders counts only with this chat's transcript in it.
+async function trustedHome($: EngineInterface, folders: string[]): Promise<string | null> {
+  const h = await home($)
+  if (!isAbsolute(h)) return null
+  if (!folders.some(f => under(f, byName(h)))) return h
+  const transcript = await $.session.info().then(s => s.transcriptPath, () => '')
+  return transcript && under(byName(`${h}/.claude`), byName(transcript)) ? h : null
+}
+
+const NO_DATA = 'HOME or USERPROFILE is inside this repo, or not a full local path: the crew data folder is not read.'
+
+// A folder that holds home is the user's own.
+const isInRepo = (folders: string[], h: string | null, path: string): boolean =>
+  folders.some(f => under(f, path) && !(h !== null && under(f, byName(h))))
 
 // The data folder, by the rule of the hooks (foreignDir in scripts/lib/safety.mjs): an AGENTS_CREW_LOG_DIR
-// that a repo can have planted gives way to the account's folder. Only names are compared: the module
-// cannot follow links.
-async function logDir($: EngineInterface): Promise<string> {
-  const h = await home($)
+// that a repo can have planted gives way to the account's folder. null: there is none to be believed. Only
+// names are compared: the module cannot follow links.
+async function logDir($: EngineInterface): Promise<string | null> {
+  const folders = await repoFolders($)
+  const h = await trustedHome($, folders)
+  if (h === null) return null
   const own = `${h}/.agents-crew`
   const wanted = await $.env.get('AGENTS_CREW_LOG_DIR')
   if (!wanted) return own
-  const dir = byName(wanted)
-  if (!isAbsolute(wanted) || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(wanted) || under('/proc', dir)) return own
-  // The chat's folder, the git repos around it and the main repo of a worktree. A folder that holds home is not one.
-  const cwd = byName(await $.session.root())
-  const guarded = [cwd]
-  for (let d = cwd; d.includes('/') && d !== '/'; d = d.slice(0, d.lastIndexOf('/')) || '/') {
-    if (!(await exists($, `${d}/.git`))) continue
-    const link = await $.fs.read(`${d}/.git`).catch(() => '') // a folder cannot be read
-    const main = /^gitdir: (.+)[\\/]\.git[\\/]worktrees[\\/]/.exec(link)?.[1]
-    guarded.push(d, ...(main && isAbsolute(main) ? [byName(main)] : []))
-  }
-  return guarded.some(f => under(f, dir) && !under(f, byName(h))) ? own : wanted
+  const full = onDrive(wanted, byName(await $.session.root()))
+  const dir = byName(full)
+  if (!isAbsolute(full) || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(wanted) || under('/proc', dir)) return own
+  return dir !== byName(own) && isInRepo(folders, h, dir) ? own : wanted
 }
 
 // caveman-blocks in ~/.caveman/bin or on PATH. As crew looks it up: no relative or network entry, none in the repo.
-async function hasBlocksTool($: EngineInterface, h: string, cwd: string): Promise<boolean> {
+async function hasBlocksTool($: EngineInterface): Promise<boolean> {
+  const folders = await repoFolders($)
+  const h = await trustedHome($, folders)
   const path = (await $.env.get('PATH')) ?? (await $.env.get('Path')) ?? ''
   const isWindows = /^[A-Za-z]:|;/.test(path)
   const onPath = path.split(isWindows ? ';' : ':')
-    .filter(d => isAbsolute(d) && !under(byName(cwd), byName(d)))
+    .filter(d => isAbsolute(d) && !isInRepo(folders, h, byName(d)))
     .map(d => `${d}/caveman-blocks${isWindows ? '.exe' : ''}`)
-  for (const file of [`${h}/.caveman/bin/caveman-blocks.exe`, `${h}/.caveman/bin/caveman-blocks`, ...onPath]) {
+  const own = h === null ? [] : [`${h}/.caveman/bin/caveman-blocks.exe`, `${h}/.caveman/bin/caveman-blocks`]
+  for (const file of [...own, ...onPath]) {
     if (await exists($, file)) return true
   }
   return false
@@ -263,7 +315,6 @@ async function isBackupOn($: EngineInterface): Promise<boolean> {
 }
 
 async function loadInfo($: EngineInterface): Promise<void> {
-  const h = await home($)
   const mode = (await $.env.get('AGENTS_CREW_MODE')) ?? 'strict'
   const version = (await ownVersion($).catch(() => '')) || '?'
   const cwd = await $.session.root()
@@ -333,7 +384,7 @@ async function loadInfo($: EngineInterface): Promise<void> {
     note: chats === null || isOn === null ? 'could not load' : `${chats.length} chats · ${megabytes(bytes)}${newest ? ` · last ${newest.slice(0, 10)}` : ''}`,
     about: ABOUT.backups,
   }
-  const hasTool = await hasBlocksTool($, h, cwd)
+  const hasTool = await hasBlocksTool($)
   const found = await loadBlocks($, cwd).catch(() => null)
   const blocks = found ?? []
   const needsBlocks = hasTool && found === null
@@ -343,7 +394,9 @@ async function loadInfo($: EngineInterface): Promise<void> {
     (await $.fs.list(path).catch(() => [])).some(f => f.name === name && f.kind === kind)
   const hasIndex = (await isReal(cwd, indexDir, 'dir')) && (await isReal(`${cwd}/${indexDir}`, 'codegraph.db', 'file'))
   const index = hasIndex ? await sizeOf($, `${cwd}/${indexDir}/codegraph.db`) : null
-  const db = await sizeOf($, `${await logDir($)}/crew.db`)
+  const dir = await logDir($)
+  if (dir === null) error ??= NO_DATA
+  const db = dir === null ? null : await sizeOf($, `${dir}/crew.db`)
   const isLogOff = isOff(await $.env.get('AGENTS_CREW_LOG'))
   const isGuardOff = isOff(await $.env.get('AGENTS_CREW_BG_GUARD'))
   const system: Part[] = [
@@ -351,7 +404,7 @@ async function loadInfo($: EngineInterface): Promise<void> {
     { name: 'Blocks', state: found ? 'on' : 'missing', note: found ? '' : 'not set up in this repo', about: ABOUT.blocks },
     dashboard,
     backups,
-    { name: 'Crew DB', state: db === null ? 'missing' : isLogOff ? 'off' : 'on', note: `${db === null ? 'not found' : megabytes(db)}${isLogOff ? ' · agent history off' : ''}`, about: ABOUT.db },
+    { name: 'Crew DB', state: db === null ? 'missing' : isLogOff ? 'off' : 'on', note: `${db === null ? (dir === null ? 'not read' : 'not found') : megabytes(db)}${isLogOff ? ' · agent history off' : ''}`, about: ABOUT.db },
   ]
   // On is the normal state and needs no row.
   if (isGuardOff) system.push({ name: 'Bg guard', state: 'off', note: '', about: ABOUT.guard })
@@ -389,6 +442,7 @@ async function poll($: EngineInterface): Promise<void> {
   isPolling = true
   try {
     const dir = await logDir($)
+    if (dir === null) return
     const path = `${dir}/log.jsonl`
     const session = await $.session.id()
     await loadLoaded($, dir, session)
@@ -525,7 +579,9 @@ async function connect($: EngineInterface): Promise<Server> {
     live = await status()
   }
   if (live.running !== true) throw new Error('the dashboard did not start')
-  const dir = `${await logDir($)}/dashboard`
+  const data = await logDir($)
+  if (data === null) throw new Error(NO_DATA)
+  const dir = `${data}/dashboard`
   let key = ''
   for (const name of ['server.json', 'server-manual.json']) {
     try {

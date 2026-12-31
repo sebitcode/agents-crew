@@ -98,7 +98,7 @@ test('band and pane draw real values', async ($, on) => {
 test('approve and discard change only what was pressed', async ($, on) => {
   const ran: string[] = []
   const toasts: string[] = []
-  on('env.get', () => ({ value: undefined }) as never)
+  on('env.get', (_, e) => ({ value: (e as unknown as { name: string }).name === 'HOME' ? '/home/u' : undefined }) as never)
   on('session.root', () => ({ value: '/repo' }) as never)
   on('fs.stat', () => ({ value: { size: 0, mtimeMs: 0 } }) as never)
   on('state.set', () => ({ value: { isSet: true, version: 1 } }) as never)
@@ -200,7 +200,7 @@ test('security is not counted with, listed after or cut off by other findings', 
 })
 
 test('the agent record is part of Crew DB, and Bg guard is a row only when off', async ($, on) => {
-  const env: Record<string, string> = {}
+  const env: Record<string, string> = { HOME: '/home/u' }
   let system: { name: string; state: string; note: string; about: string }[] = []
   on('env.get', (_, e) => ({ value: env[(e as unknown as { name: string }).name] }) as never)
   on('session.root', () => ({ value: '/repo' }) as never)
@@ -274,7 +274,7 @@ const atoms = (on: On, values: Record<string, unknown>) => {
 
 // A repo with no crew files, so that a reload finds nothing and fails on nothing.
 const emptyRepo = (on: On) => {
-  mock.env(on, {})
+  mock.env(on, { HOME: '/home/u' })
   on('session.root', () => ({ value: '/repo' }) as never)
   on('fs.read', () => ({ value: '{"plugins":{}}' }) as never)
   on('fs.stat', () => ({ value: { size: 0, mtimeMs: 0 } }) as never)
@@ -380,7 +380,7 @@ test('a dropped Learn prompt leaves it suggested and can be pressed again', asyn
 
 test('the context warning is read from the notes state of this chat', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
-  mock.env(on, { AGENTS_CREW_LOG_DIR: '/logs' })
+  mock.env(on, { HOME: '/home/u', AGENTS_CREW_LOG_DIR: '/logs' })
   on('command.register', () => ({ value: undefined }) as never)
   on('session.start', () => ({ cwd: '/repo' }) as never)
   on('session.root', () => ({ value: '/repo' }) as never)
@@ -407,7 +407,7 @@ const world = (on: On, options: { isRunning?: boolean; refuse?: string; refusal?
   const ran: string[] = []
   const calls: string[] = []
   const probes: string[] = []
-  mock.env(on, {})
+  mock.env(on, { HOME: '/home/u' })
   on('session.root', () => ({ value: '/repo' }) as never)
   on('fs.stat', () => ({ value: { size: 0, mtimeMs: 0 } }) as never)
   on('fs.list', () => ({ value: [] }) as never)
@@ -629,7 +629,7 @@ test('a load asked for during a load is run after it, and the newest one stays',
   let release = () => {}
   const held = new Promise<void>(done => (release = done))
   let loads = 0
-  mock.env(on, {})
+  mock.env(on, { HOME: '/home/u' })
   on('session.root', () => ({ value: '/repo' }) as never)
   on('fs.stat', () => ({ value: { size: 0, mtimeMs: 0 } }) as never)
   on('fs.list', () => ({ value: [] }) as never)
@@ -656,7 +656,7 @@ test('a load asked for during a load is run after it, and the newest one stays',
 })
 
 test('a pending memory shows its kind and importance, and a trigger value cannot pass for panel text', async ($, on) => {
-  mock.env(on, {})
+  mock.env(on, { HOME: '/home/u' })
   on('session.root', () => ({ value: '/repo' }) as never)
   on('fs.read', () => ({ value: JSON.stringify({ version: '0.7.0' }) }) as never)
   on('fs.stat', () => ({ value: { size: 0, mtimeMs: 0 } }) as never)
@@ -749,7 +749,7 @@ const chat = (on: On, list: unknown[], options: { openError?: string; chatError?
   let release = () => {}
   const held = new Promise<void>(done => (release = done))
   const clock = mock.clock(on, { now: NOW })
-  mock.env(on, {})
+  mock.env(on, { HOME: '/home/u' })
   on('session.start', () => ({ cwd: '/repo' }) as never)
   on('turn.complete', () => ({ text: '' }) as never)
   on('command.register', () => ({ value: undefined }) as never)
@@ -934,7 +934,7 @@ const store = (on: On, options: { env?: Record<string, string>; answers?: Record
   const sent: string[] = []
   const status: (string | undefined)[] = []
   const clock = mock.clock(on, { now: NOW })
-  mock.env(on, options.env ?? {})
+  mock.env(on, { HOME: '/home/u', ...options.env })
   const repo: { root: string; note?: boolean } = { root: '/repo' }
   on('session.root', () => ({ value: repo.root }) as never)
   on('session.start', () => ({ cwd: '/repo' }) as never)
@@ -1244,7 +1244,7 @@ test('a data folder that the hooks refuse is not read: the default one is', asyn
     return read.find(p => p.endsWith('/notes-state/s1.json'))?.replace('/notes-state/s1.json', '')
   }
   // Relative, inside the git repo (also through ".."), on a network, or of the process.
-  for (const wanted of ['store', '/repo/store', '/logs/../repo/sub', '//host/share', '\\\\host\\share', '/proc/self/cwd']) {
+  for (const wanted of ['store', '/repo/store', '/logs/../repo/sub', '//host/share', '\\\\host\\share', '/\\host\\share', '\\/host/share', '//?/C:/x', '\\\\.\\pipe\\x', '/proc/self/cwd']) {
     expect(`${wanted}: ${await folderRead(wanted)}`).toBe(`${wanted}: /home/u/.agents-crew`)
   }
   expect(await folderRead('/logs')).toBe('/logs')
@@ -1252,9 +1252,84 @@ test('a data folder that the hooks refuse is not read: the default one is', asyn
 
 test('caveman-blocks on PATH offers the setup, one inside the repo does not', async ($, on) => {
   const stats: string[] = []
-  const s = store(on, { env: { PATH: '/repo/bin:relative:/opt/tools' }, blocksAt: '/opt/tools/caveman-blocks', stats })
+  const s = store(on, { env: { PATH: '/repo/bin:relative:/\\host\\bin:/opt/tools' }, blocksAt: '/opt/tools/caveman-blocks', stats })
   const ui = await openPanel($, s)
   expect(await ui.find({ key: 'set-up-blocks' })).toBeDefined()
-  expect(stats.filter(p => /\/repo\/bin\/|relative\//.test(p))).toEqual([])
+  expect(stats.filter(p => /^\/\/|\/repo\/bin\/|relative\//.test(p))).toEqual([])
+  await ui.unmount()
+})
+
+// A chat in `cwd` of a repo at /repo, with the environment and the .git files that a test sets.
+const repoChat = (on: On, cwd: string) => {
+  const clock = mock.clock(on, { now: NOW })
+  const c = { env: {} as Record<string, string>, git: {} as Record<string, string>, transcript: '', read: [] as string[], stats: [] as string[] }
+  const plain = (e: unknown) => (e as { path: string }).path.replaceAll('\\', '/').replace(/^[A-Za-z]:/, '')
+  on('env.get', (_, e) => ({ value: c.env[(e as unknown as { name: string }).name] }) as never)
+  on('command.register', () => ({ value: undefined }) as never)
+  on('session.start', () => ({ cwd }) as never)
+  on('session.root', () => ({ value: cwd }) as never)
+  on('session.id', () => ({ value: 's1' }) as never)
+  on('session.info', () => ({ value: { transcriptPath: c.transcript } }) as never)
+  on('ui.status', () => ({ value: undefined }) as never)
+  on('fs.list', () => ({ value: [] }) as never)
+  on('fs.stat', (_, e) => {
+    const path = plain(e)
+    c.stats.push(path)
+    if (path.endsWith('/.git') && !(path in c.git)) throw new Error('ENOENT')
+    return { value: { size: 0, mtimeMs: 0 } } as never
+  })
+  on('fs.read', (_, e) => {
+    const path = plain(e)
+    c.read.push(path)
+    return { value: c.git[path] ?? '{"plugins":{}}' } as never
+  })
+  // The data folder that the next poll reads, or undefined.
+  const dataFolder = async () => {
+    c.read.length = c.stats.length = 0
+    await clock.advance(2000)
+    return c.read.find(p => p.endsWith('/notes-state/s1.json'))?.replace('/notes-state/s1.json', '')
+  }
+  return { c, dataFolder }
+}
+
+test('the main repo of a worktree is guarded, also from a relative gitdir; a network one is not read', async ($, on) => {
+  const { c, dataFolder } = repoChat(on, '/trees/wt/sub')
+  atoms(on, { info: CALM })
+  c.env = { HOME: '/home/u', AGENTS_CREW_LOG_DIR: '/trees/main/store' }
+  c.git = { '/trees/wt/.git': 'gitdir: ../main/.git/worktrees/wt\n' }
+  await $.session.start({ isInteractive: true, cwd: '/trees/wt/sub' } as never)
+  expect(await dataFolder()).toBe('/home/u/.agents-crew')
+  // A repo around the main one is guarded too.
+  c.git = { '/trees/wt/.git': 'gitdir: /big/main/.git/worktrees/wt', '/big/.git': '' }
+  c.env.AGENTS_CREW_LOG_DIR = '/big/store'
+  expect(await dataFolder()).toBe('/home/u/.agents-crew')
+  c.git = { '/trees/wt/.git': 'gitdir: /\\host\\share/.git/worktrees/wt' }
+  c.env.AGENTS_CREW_LOG_DIR = '/logs'
+  expect(await dataFolder()).toBe('/logs')
+  expect(c.stats.filter(p => /host/.test(p))).toEqual([])
+})
+
+test('a home folder from the environment that the repo can have set is not used, and the panel says why', async ($, on) => {
+  const { c, dataFolder } = repoChat(on, '/repo/sub')
+  atoms(on, { info: CALM })
+  c.git = { '/repo/.git': '' }
+  await $.session.start({ isInteractive: true, cwd: '/repo/sub' } as never)
+  for (const HOME of ['/repo', '/repo/sub', '/repo/fake', 'fake', '//host/share', '/\\host\\share', '']) {
+    for (const wanted of ['', '/repo/store', '/logs']) {
+      c.env = { HOME, AGENTS_CREW_LOG_DIR: wanted }
+      expect(`${HOME} ${wanted}: ${await dataFolder()}`).toBe(`${HOME} ${wanted}: undefined`)
+      expect(c.stats.filter(p => /log\.jsonl|crew\.db|host/.test(p))).toEqual([])
+    }
+  }
+  // A real home that is a repo, with the chat in it: the host's own folder is under it.
+  c.env = { HOME: '/repo' }
+  c.transcript = '/repo/.claude/projects/p/s1.jsonl'
+  expect(await dataFolder()).toBe('/repo/.agents-crew')
+})
+
+test('the panel shows one line when it cannot believe the home folder', async ($, on) => {
+  const s = store(on, { env: { HOME: '/repo/fake' } })
+  const ui = await openPanel($, s)
+  expect(await ui.find({ type: 'Text', text: /HOME or USERPROFILE.*not read/ })).toBeDefined()
   await ui.unmount()
 })

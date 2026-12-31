@@ -2384,7 +2384,7 @@ test("project: a line does not say again what its heading or its group says", as
   assert.doesNotMatch(ui.$("r-list").textContent, /Active \(/);
   const loads = (key, box = "p-rules") => /Loads .*?(?=Approve|Remove|$)/.exec(ui.$(box).all().find((n) => n.attrs["data-item"] === key).textContent)?.[0];
   assert.equal(loads("M3"), undefined);
-  assert.equal(loads("M4"), "Loads when your message names a file that matches: *.css");
+  assert.equal(loads("M4"), "Loads when a session opens and when a subagent starts; or when your message names a file that matches: *.css");
   assert.equal(loads("M5"), "Loads when your message mentions: map, clock");
   assert.equal(ui.$("p-rules").textContent.match(/topic/gi).length, 1);
   // One that waits is under no heading.
@@ -2671,10 +2671,10 @@ test("crew: What a new chat gets offers no command that the file it writes to re
   }
 });
 
-test("project: what was saved in a linked worktree says that it works only there", async () => {
-  const tree = { repo: "C:\\y\\sub" };
-  const o = needsServer({ rules: [pRule(1, tree)], pending: [pMemory(2, tree), pMemory(3)], memories: [pMemory(4, tree)], todos: [pTodo(5, tree), pTodo(6, { scope: "global", ...tree }), pTodo(7, { repo: "C:\\y" })],
-    findings: [pFinding(8, tree)], notes: [{ id: 9, kind: "fact", text: "Note 9", hits: 0, keywords: [], scope: "repo", created: day(1), ...tree }] });
+test("project: what was saved in a linked worktree says that it works only there; another folder only says its name", async () => {
+  const tree = { repo: "C:\\y\\sub" }, alias = { repo: "c:/y-alias" };
+  const o = needsServer({ rules: [pRule(1, tree)], pending: [pMemory(2, tree), pMemory(3)], memories: [pMemory(4, tree)], todos: [pTodo(5, tree), pTodo(6, { scope: "global", ...tree }), pTodo(7, { repo: "C:\\y" }), pTodo(10, alias)],
+    projects: [PROJECTS[0], { key: "c:/y", members: ["C:\\y", "c:/y-alias", "c:/y/sub"], worktrees: ["c:/y/sub"], last: null }], findings: [pFinding(8, tree)], notes: [{ id: 9, kind: "fact", text: "Note 9", hits: 0, keywords: [], scope: "repo", created: day(1), ...tree }] });
   for (const repo of ["", "c:/y"]) {
     const ui = await openNeeds(o);
     await pickRepo(ui, repo);
@@ -2682,8 +2682,10 @@ test("project: what was saved in a linked worktree says that it works only there
     const said = (id) => ["n-rules", "n-memories", "n-findings", "n-todos", "p-rules", "note-list"].flatMap((box) => ui.$(box).all()).find((n) => n.attrs["data-item"] === id).textContent;
     for (const id of ["M2", "M4"]) assert.match(said(id), /worktree sub, loads only there/, id + repo);
     for (const id of ["T5", "N9"]) assert.match(said(id), /worktree sub, shown only there/, id + repo);
+    assert.match(said("T10"), /stored for folder y-alias/);
+    assert.doesNotMatch(said("T10"), /worktree|only there/);
     // Rules and findings are shared by the worktrees; the others are of no worktree.
-    for (const id of ["R1", "F8", "M3", "T6", "T7"]) assert.doesNotMatch(said(id), /worktree/, id + repo);
+    for (const id of ["R1", "F8", "M3", "T6", "T7"]) assert.doesNotMatch(said(id), /worktree|stored for/, id + repo);
   }
 });
 
@@ -2725,6 +2727,73 @@ test("crew: agents without runs wait behind one button, while others have some",
   await ui.auto();
   assert.equal(shown(ui).length, 6, "nobody has runs: all are listed");
   assert.equal(ui.$("a-more").hidden, true);
+});
+
+test("crew: agents whose runs could not be read are all listed", async () => {
+  const o = crewData({ roles: [role("crew-a")] });
+  const ui = await openCrew(o, "agents");
+  assert.equal(ui.$("a-body").childNodes.filter((tr) => tr.hidden).length, 2);
+  o.fail = "/api/roles";
+  ui.$("a-more").focus();
+  await pickRepo(ui, "c:/x");
+  await pickRepo(ui, "c:/y");
+  assert.equal(ui.$("a-body").childNodes.filter((tr) => tr.hidden).length, 0);
+  assert.equal(ui.$("a-more").hidden, true);
+  assert.equal(ui.doc.activeElement, ui.$("ln-agents"));
+});
+
+test("page: a repo with only notes, or only findings, is not asked for what the server refuses", async () => {
+  for (const what of ["notes", "findings"]) {
+    const said = "Only " + what + " are stored for this repo.";
+    const o = needsServer({ projects: what === "notes" ? [PROJECTS[0], { key: "c:/n", members: ["c:/n"], notesOnly: true, last: null }] : PROJECTS });
+    const base = o.handle;
+    o.handle = (p, opts) => (what === "findings" && p.startsWith("/api/findings") ? { repos: ["c:/n"], findings: [], elsewhere: { findings: 0 } } : base(p, opts));
+    const ui = await openPage(o, { files: false, stored: { "crew-repo": "c:/n" } });
+    assert.equal(ui.$("repo").value, "c:/n");
+    assert.equal(ui.$("lc-files").textContent, "only " + what);
+    await click(ui, "ln-files");
+    await ui.auto();
+    assert.equal(ui.$("as-choose").textContent, said);
+    assert.equal(ui.$("as-main").hidden, true);
+    await click(ui, "r-open");
+    assert.deepEqual(ui.$("r-scope").childNodes.map((n) => n.attrs.value), ["global"]);
+    assert.equal(ui.$("r-scope").value, "global");
+    assert.match(ui.$("r-scope-hint").textContent, /^Only /);
+    await click(ui, "tab-crew");
+    assert.equal(ui.$("lc-context").textContent, "only " + what);
+    await click(ui, "ln-context");
+    await ui.auto();
+    assert.equal(ui.$("cx-state").textContent, said);
+    assert.equal(ui.$("cx-ask").hidden, true);
+    assert.deepEqual(ui.calls.map((c) => c.path).filter((p) => /^\/api\/(assets|context)/.test(p)), []);
+    // Its first chat makes it a repo like the others.
+    o.projects = [PROJECTS[0], { key: "c:/n", members: ["c:/n"], last: ago(1) }];
+    await ui.auto();
+    assert.equal(ui.$("cx-ask").hidden, false);
+    await click(ui, "tab-project");
+    assert.equal(ui.$("as-main").hidden, false);
+    assert.equal(ui.$("r-scope").childNodes.length, 2);
+  }
+});
+
+test("files: a folder that only has notes does not stand for its repo", async () => {
+  const ui = await openPage({ projects: [{ key: "c:/y", members: ["c:/y", "c:/y-tree"], noted: ["c:/y"], last: ago(1) }] }, {});
+  assert.ok(ui.queries().length);
+  for (const query of ui.queries()) assert.equal(query.repo, "c:/y-tree");
+});
+
+test("chats: losing the copy leaves the scroll and an open chat list alone", async () => {
+  const o = chatsServer({ chats: [chatRow("a", { runs: 1 })], runs: [chatRun("r1")], entries: talk(4) });
+  const ui = await openChats(o);
+  await openChat(ui, "a");
+  const set = new Set(["sx-open"]);
+  Object.defineProperty(ui.$("sx"), "classList", { value: { add: (c) => set.add(c), remove: (c) => set.delete(c), contains: (c) => set.has(c), toggle: (c, on) => (on ? set.add(c) : set.delete(c)) } });
+  ui.window.scrollY = 400;
+  o.chats[0] = crewOnly("a", { runs: 1 });
+  await ui.auto();
+  assert.equal(pane(ui), "work");
+  assert.deepEqual([ui.window.scrollY, set.has("sx-open")], [400, true]);
+  await openChat(ui, "a");
 });
 
 test("chats: Crew work and Received keep the list next to them", async () => {

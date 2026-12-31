@@ -109,8 +109,8 @@
   // stored: the choice of the last visit, null when none. picked: the repo is known; ready: the list was asked for.
   // down: that failed, and is tried again before anything else is read.
   // q: the text of "Search this project". say: Refresh was pressed, so the time of the update is said once.
-  // keys: the projects, then repos that only findings name. byPath: a stored folder -> its key.
-  var page = { repo: "", stored: null, picked: false, chosen: false, ready: false, down: false, projects: [], keys: [], colors: [], names: {}, byPath: Object.create(null), batch: 0, fresh: false, q: "", say: false };
+  // keys: the projects, then repos that only findings name. byPath: a stored folder -> its key. trees: the stored folders that are linked worktrees.
+  var page = { repo: "", stored: null, picked: false, chosen: false, ready: false, down: false, projects: [], keys: [], colors: [], names: {}, byPath: Object.create(null), trees: Object.create(null), batch: 0, fresh: false, q: "", say: false };
   try { page.stored = localStorage.getItem("crew-repo"); } catch (err) { /* private mode */ }
 
   // One spelling per folder: the crew log and the stores can write a repo differently.
@@ -121,15 +121,26 @@
   function repoKey(path) { return (path && page.byPath[repoId(path)]) || null; }
   function repoLabel(path) { return repoName(repoKey(path) || path, page.names); }
   function repoIndex() {
-    page.byPath = Object.create(null);
+    page.byPath = Object.create(null); page.trees = Object.create(null);
     page.keys = page.projects.map(function (p) { return p.key; });
-    page.projects.forEach(function (p) { [p.key].concat(p.members || []).forEach(function (m) { page.byPath[repoId(m)] = p.key; }); });
+    page.projects.forEach(function (p) {
+      [p.key].concat(p.members || []).forEach(function (m) { page.byPath[repoId(m)] = p.key; });
+      (p.worktrees || []).forEach(function (m) { page.trees[repoId(m)] = true; });
+    });
     find.repos.forEach(function (r) { if (r && !repoKey(r)) { page.byPath[repoId(r)] = r; page.keys.push(r); } });
     page.colors = page.keys.slice().sort();
   }
+  function repoProject(key) { return page.projects.filter(function (x) { return x.key === key; })[0] || null; }
+  // What is stored for a repo that has nothing else: "notes" or "findings". The server refuses its context, files and rules. "" for the others.
+  function repoOnly(key) {
+    var p = repoProject(key);
+    return p ? (p.notesOnly ? "notes" : "") : key && page.keys.indexOf(key) >= 0 ? "findings" : "";
+  }
+  function repoOnlyText(only) { return "Only " + only + " are stored for this repo."; }
   // The folder of a project for a route that knows no keys: the key when it is listed itself, else a listed one in it.
+  // One that only notes name is not.
   function repoFolder(key) {
-    var p = page.projects.filter(function (x) { return x.key === key; })[0], id = repoId(key), list = (p && p.members) || [];
+    var p = repoProject(key), id = repoId(key), list = ((p && p.members) || []).filter(function (m) { return (p.noted || []).indexOf(m) < 0; });
     if (!list.length || list.some(function (m) { return repoId(m) === id; })) return key;
     return list.filter(function (m) { return repoId(m).indexOf(id + "/") === 0; })[0] || list[0];
   }
@@ -209,7 +220,7 @@
   }
   // For what needs one repo. after: moves the focus, as the buttons go away.
   function repoChoice(box, lead, after) {
-    var list = page.projects.slice(0, 12), sig = JSON.stringify([lead, list.map(function (p) { return p.key; }), page.keys.length]);
+    var list = page.projects.filter(function (p) { return !p.notesOnly; }).slice(0, 12), sig = JSON.stringify([lead, list.map(function (p) { return p.key; }), page.keys.length]);
     if (box.getAttribute("data-sig") === sig && box.firstChild) return;
     box.setAttribute("data-sig", sig);
     clear(box);
@@ -1042,9 +1053,10 @@
     sx.row = now;
     // Its copy is gone: only the crew work is left to show.
     if (was.saved && !now.saved) {
-      var act = document.activeElement, opened = sxOpen(now, true);
+      var act = document.activeElement;
+      sxSwap(now); // not sxOpen: the timer does not move the page or the list
       if (act && !act.getClientRects().length) $("s-title").focus({ preventScroll: true }); // it was in what is gone
-      return opened;
+      return sxWork();
     }
     // Without a copy the header is all there is, and what it says also depends on the time.
     if (!now.saved) { sx.chat = now; sxHead(); return null; }
@@ -2173,19 +2185,23 @@
     sxMarkList();
     sxNear();
   }
-  // keepFocus: opened with Newer or Older chat, the focus stays on the button. run: a crew run to show.
-  // A chat without a copy has no text to ask for.
-  function sxOpen(r, keepFocus, run) {
+  // Another chat, or another state of this one, takes the place of what is open. Nothing is loaded yet.
+  function sxSwap(r, run) {
     sx.seq++;
     sxBlank(r);
     if (run || !r.saved) sx.pane = "work";
     sx.work.run = sx.work.go = run || "";
     $("sx").classList.remove("sx-none");
-    sxSetList(false);
     sxMarkList();
     sxNear();
     sxState(null);
     sxHead();
+  }
+  // keepFocus: opened with Newer or Older chat, the focus stays on the button. run: a crew run to show.
+  // A chat without a copy has no text to ask for.
+  function sxOpen(r, keepFocus, run) {
+    sxSwap(r, run);
+    sxSetList(false);
     if (!keepFocus) $("s-title").focus({ preventScroll: true });
     window.scrollTo(0, 0);
     return sx.pane === "work" ? sxWork() : sxLoad();
@@ -2541,7 +2557,7 @@
   // Only for the count of the closed line.
   function cxPeek() {
     var repo = page.repo, seq = ++cx.seq;
-    if (!repo) { secCount("context", "choose a repo"); return Promise.resolve(); }
+    if (!repo || repoOnly(repo)) { secCount("context", repo ? "only " + repoOnly(repo) : "choose a repo"); return Promise.resolve(); }
     return fetchJson("/api/context?repo=" + encodeURIComponent(repo) + "&moment=session").then(function (data) { if (seq === cx.seq && repo === page.repo) cxCount(data); },
       function () { if (seq === cx.seq && repo === page.repo) secBad("context"); });
   }
@@ -2554,10 +2570,17 @@
   // auto: by the timer. An error on screen stays until there is another answer.
   function cxFetch(auto) {
     cxControls();
-    $("cx-ask").hidden = !cx.repo;
-    if (!cx.repo) {
+    var only = repoOnly(cx.repo);
+    $("cx-ask").hidden = !cx.repo || !!only;
+    if (!cx.repo || only) {
       cx.seq++; cx.query = ""; cx.base = "";
       $("cx-body").hidden = true;
+      if (only) {
+        cx.choice = null;
+        secCount("context", "only " + only);
+        if ($("cx-state").textContent !== repoOnlyText(only)) cxState(el("p", { class: "muted n-state", text: repoOnlyText(only) }));
+        return Promise.resolve();
+      }
       secCount("context", "choose a repo");
       if (!$("cx-state").firstChild || !cx.choice) { cx.choice = el("div"); cxState(cx.choice); }
       repoChoice(cx.choice, "What a chat gets depends on its repo. Choose one:", function () { $("ln-context").focus(); });
@@ -3321,8 +3344,8 @@
   }
   // While some agents have runs, those of the plugin without any wait behind a button. One in use stays.
   function agFold() {
-    if (!ag.roles) return; // not read: as it was
-    var some = ag.items.some(function (a) { return agRole(a.id); }), act = document.activeElement, idle = 0, b = $("a-more");
+    // Runs that were not read are not none: all are shown.
+    var some = !!ag.roles && ag.items.some(function (a) { return agRole(a.id); }), act = document.activeElement, idle = 0, b = $("a-more");
     ag.items.forEach(function (a) {
       var row = ag.rows["/" + a.id];
       if (!row) return;
@@ -3834,9 +3857,11 @@
     return !pj.repo || x.scope === "global" ? el("div", { class: "p-meta" }, pjRepoTag(x, key), sub) : sub;
   }
   // A todo, memory or note of a linked worktree is listed with its repo, but only the chats of that worktree get it.
+  // Another folder, such as a link to the repo, is only named: a chat may get it elsewhere too.
   function pjTree(x, does) {
     var key = x.scope === "global" ? null : repoKey(x.repo);
-    return key && repoId(key) !== repoId(x.repo) ? "worktree " + cxShort(x.repo) + ", " + does + " only there \u00B7 " : "";
+    if (!key || repoId(key) === repoId(x.repo)) return "";
+    return (page.trees[repoId(x.repo)] ? "worktree " + cxShort(x.repo) + ", " + does + " only there" : "stored for folder " + cxShort(x.repo)) + " \u00B7 ";
   }
   // A row of Needs you: what kind of item it is, then the item.
   function pjNeedRow(type, node) {
@@ -3881,9 +3906,10 @@
     if (failed) li.appendChild(failed);
     return done ? li : pjNeedRow("Todo", li);
   }
-  // When a memory loads, in one line. all: also what the heading of its group says; one that waits is under none.
+  // When a memory loads, in one line. all: also when the heading of its group says all of it; one that waits is under none.
   function pjLoadsWhen(m, all) {
     var when = [], of = { path: [], topic: [], role: [] };
+    all = all || (m.triggers || []).some(function (t) { return of[t.type]; });
     (m.triggers || []).forEach(function (t) {
       if (of[t.type]) of[t.type].push(t.value);
       else if (all && PJ_WHEN[t.type] && when.indexOf(PJ_WHEN[t.type]) < 0) when.push(PJ_WHEN[t.type]);
@@ -4159,18 +4185,18 @@
 
   // "This repo" is offered only when one repo is on screen.
   function rlSyncScope() {
-    var sel = $("r-scope"), name = pj.repo ? repoLabel(pj.repo) : "";
-    var sig = JSON.stringify([pj.repo, name]);
+    var sel = $("r-scope"), name = pj.repo ? repoLabel(pj.repo) : "", only = repoOnly(pj.repo), here = pj.repo && !only;
+    var sig = JSON.stringify([pj.repo, name, only]);
     if (sel.getAttribute("data-sig") !== sig) {
       var keep = sel.getAttribute("data-repo") === pj.repo ? sel.value : "";
       sel.setAttribute("data-sig", sig);
       sel.setAttribute("data-repo", pj.repo);
       clear(sel);
-      if (pj.repo) sel.appendChild(el("option", { value: "repo", text: "This repo: " + name }));
+      if (here) sel.appendChild(el("option", { value: "repo", text: "This repo: " + name }));
       sel.appendChild(el("option", { value: "global", text: "All repos" }));
-      sel.value = keep || (pj.repo ? "repo" : "global");
+      sel.value = here && keep ? keep : here ? "repo" : "global";
     }
-    $("r-scope-hint").textContent = pj.repo ? "" : "To add a rule for one repo, choose it in Repo at the top.";
+    $("r-scope-hint").textContent = only ? repoOnlyText(only) + " A rule of its own can be added after its first chat." : pj.repo ? "" : "To add a rule for one repo, choose it in Repo at the top.";
   }
   function rlCount() {
     var on = pj.data.rules.filter(function (r) { return r.status === "active" && (pj.repo || r.scope === "global"); }).length;
@@ -4540,7 +4566,7 @@
       var to = first ? null : pjMoved(was), counts = (d && d.counts) || null;
       pj.elsewhere = (d && d.elsewhere) || null; pj.doneTotal = (counts && counts.done_todos) || 0;
       stamp();
-      if (!same) pjRender(to); else { pjCount(); needsHead(); }
+      if (!same) pjRender(to); else { pjCount(); needsHead(); rlSyncScope(); }
       if (counts) {
         if (!secs.ideas.open) idCount(counts.ideas || {});
         if (!secs.notes.open) secCount("notes", fmtNum(counts.notes || 0));
@@ -5787,13 +5813,15 @@
       asRender();
     });
   }
+  // "" also for a repo that the server lists no files of.
+  function asRepo() { return page.repo && !repoOnly(page.repo) ? repoFolder(page.repo) : ""; }
   function asLoad() {
-    assets.repo = page.repo && repoFolder(page.repo);
+    assets.repo = asRepo();
     return asFetch();
   }
   function asDrop() {
     assets.seq++; assets.peek++;
-    assets.repo = page.repo && repoFolder(page.repo);
+    assets.repo = asRepo();
     assets.data = null; assets.error = null; assets.pages = 1; assets.folder = ""; $("as-folder").value = ""; $("as-status").textContent = "";
     asRender();
   }
@@ -5814,7 +5842,7 @@
   function asPeek() {
     var repo = page.repo, seq = ++assets.peek;
     if (!agToken() || assets.rejected) { secCount("files", "not shown"); return Promise.resolve(); }
-    if (!repo) { secCount("files", "choose a repo"); return Promise.resolve(); }
+    if (!repo || repoOnly(repo)) { secCount("files", repo ? "only " + repoOnly(repo) : "choose a repo"); return Promise.resolve(); }
     function here() { return seq === assets.peek && repo === page.repo && !secs.files.open; }
     return agApi("GET", "/api/assets?repo=" + encodeURIComponent(repoFolder(repo)) + "&sort=date&offset=0&limit=1").then(function (d) {
       if (here()) asCount((d && d.total) || 0, d && d.items && d.items[0] ? d.items[0].mtime : 0);
@@ -5984,7 +6012,13 @@
     if (!key) { secCount("files", "not shown"); secHits("files", 0); return; }
     if (!assets.repo) {
       asRenderList([]);
-      if (!page.repo) secHits("files", 0);
+      var only = repoOnly(page.repo), choose = $("as-choose");
+      if (!page.repo || only) secHits("files", 0);
+      if (only) {
+        secCount("files", "only " + only);
+        if (choose.getAttribute("data-sig") !== only) { choose.setAttribute("data-sig", only); clear(choose); choose.appendChild(el("p", { class: "muted n-state", text: repoOnlyText(only) })); }
+        return;
+      }
       if (page.repo) return; // not asked for yet
       secCount("files", "choose a repo");
       repoChoice($("as-choose"), "Files belong to one repo. Choose one:", function () { $("as-type").focus(); });
