@@ -646,7 +646,7 @@ async function closeFinding($: EngineInterface, f: Finding, status: 'accepted' |
   if (!reason) return $.ui.toast('Write a reason first')
   try {
     await send($, await connect($), 'PUT', `findings/${f.id}`, { rev: f.rev, status, reason })
-    $.ui.toast(`F${f.id} closed. Undo: Reopen, in the dashboard Findings tab`)
+    $.ui.toast(`F${f.id} closed. Undo: Reopen, in the dashboard, under Other findings`)
   } catch (e) {
     $.ui.toast(`F${f.id}: ${e instanceof Error ? e.message : String(e)}`)
   }

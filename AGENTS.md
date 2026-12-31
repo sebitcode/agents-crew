@@ -118,7 +118,7 @@ Rules:
 - Codex plugins have no agents. If Codex users need the behaviour, put it in
   a skill.
 - User-defined agents live outside the plugin, in `~/.agents-crew/agents/<id>.md`
-  (made with `crew agents` or the dashboard Agents tab). `scripts/validate.mjs`
+  (made with `crew agents` or the dashboard Crew tab, under Agents). `scripts/validate.mjs`
   and the README roles table cover only the plugin's `agents/`. Do not add
   user-defined agents to them.
 

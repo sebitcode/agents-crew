@@ -544,7 +544,7 @@ Budget (optional, advisory): warn when a chat or a day gets expensive. Never blo
 - Spend is summed from the last 512 KB of `~/.agents-crew/log.jsonl` (no database, works on Node 18),
   so only runs with a token breakdown count and very old runs may fall outside the window.
   "Session" is the current chat; "daily" is the local calendar day across all chats.
-- The dashboard shows budget bars on the Cost card.
+- The dashboard shows budget bars under Cost in the Crew tab.
 
 Commands (from a clone, `pnpm crew:config`, `pnpm crew:stats`, `pnpm crew:dashboard-status`):
 
@@ -615,24 +615,34 @@ pnpm crew:ui                 # http://127.0.0.1:4319/
 pnpm crew:ui --port 4320     # another port
 ```
 
-Press Ctrl+C to stop it. The dashboard shows sessions, dispatches, tokens, time,
-cost in USD (cards for cost, savings versus all-opus, retries and escalations; a cost
-column in every table), and the latest retry chains. A dispatch that retries an earlier
-one shows "↻ retry of #id", and "▲ escalated" when it moved to a higher tier or effort.
-When some finished runs have no token breakdown, a note says "cost known for N of M runs". It has a daily chart (local time, last 30 days) and tables by role and by
-model. Pick a session to see its dispatches. It refreshes every 15 seconds. You
-can filter by repo and time range.
+Press Ctrl+C to stop it.
 
-The **Project** tab shows todos by urgency and the rules agents follow, grouped by when they
-apply. Memories that wait for your approval are in their own group, "Waiting for your approval",
-with Approve and Discard buttons. Mark a todo done or change its status, and remove rules you no
-longer need. Everything except Approve has undo; use Remove for an approved rule. A removed or rejected rule is retired, not deleted:
-`crew memory restore <id>`, in your own terminal, brings it back (a rejected one goes back to waiting).
-It is also where you add, approve, turn off and remove your [rules](#rules).
-Changes need the same token as the Agents tab. Ask in the chat to open the dashboard: the agent runs
+The dashboard has three places, **Project**, **Chats** and **Crew**, and one repo selector for all of them.
+It refreshes every 15 seconds. The sections of Project and Crew start closed, each behind one line; Needs
+you is always open. Linked git worktrees and
+subfolders of a repo count as that repo. A home folder or drive that is a repo does not stand for the
+folders in it. A folder that a link takes to another machine is not read.
+
+The **Project** tab starts with **Needs you**: the rules and memories that wait for your approval, open
+critical and high findings, and unfinished todos, with their buttons. The number on the tab counts the
+approvals and those findings. Below it are Files (see [Assets](#assets)), Other findings (see
+[Findings](#findings)), Rules, Memories, Ideas, Notes (read only) and Done todos. One search covers them all.
+With one repo selected, "N more in other repos" says what waits elsewhere.
+
+Under Rules you add, approve, turn off and delete your [rules](#rules). Todo status changes and discarded or
+removed memories have Undo. A discarded or removed memory is retired, not deleted:
+`crew memory restore <id>`, in your own terminal, brings it back (a discarded one goes back to waiting).
+Changes need the same token as the agents. Ask in the chat to open the dashboard: the agent runs
 `crew server open`, which only opens the page, and you press the button. You can also run it yourself.
 
-The **Agents** tab lists the plugin agents and your custom agents. You can edit
+The **Chats** tab reads the transcript backups (see [Session backups](#session-backups)).
+
+The **Crew** tab shows four figures for the time range you pick: cost, savings against all-opus, runs and
+tokens. Below them are Agents, Per day, By model, Retries, What a new chat gets and Raw tables. A run that retries an
+earlier one shows "↻ retry of #id", and "▲ escalated" when it moved to a higher tier or effort. When some
+finished runs have no token breakdown, a note says "cost known for N of M runs".
+
+Under **Agents** you see the plugin agents and your custom agents, with their usage. You can edit
 an agent's description, tools and prompt, add an agent, disable or remove one,
 and reset an edited plugin agent. Changes apply in the next chat. The agent
 writes go through `POST`, `PUT` and `DELETE` endpoints that need a random token.
@@ -649,33 +659,23 @@ kills it; if the server does not answer, it asks you to try again. One limit rem
 on the computer that reads the process list could use the code first. Your own page then says that the
 link was already used; run `crew server restart`, which makes a new token, and then `crew server open`.
 Without the token the
-Agents tab still lists agents, but the write buttons stay disabled and a notice says to use
+page still lists agents, but the write buttons stay disabled and a notice says to use
 `crew server open`.
 Each write must pass the Origin and Sec-Fetch-Site checks, send JSON, and stay
 under 64 KB. The server listens on 127.0.0.1 only. `crew server stop` uses
 `POST /api/shutdown`.
 
-The **Findings** tab lists the [findings](#findings) of every kind, with their whole text and a filter by kind. You can set a status
-(`accepted` and `false_positive` with a reason) or remove one. It is the only tab that needs the
-token to read: open the dashboard with `crew server open`.
+**What a new chat gets** shows what Agents Crew would add to a new chat of the selected repo: the blocks,
+the memories, todos and notes in them and why, what was left out, and the settings in use with the command
+that changes each one. It reads only: nothing is counted, pruned or started. It uses the dashboard's own
+environment, so a chat started with other `AGENTS_CREW_*` variables can differ. For a backed-up chat,
+**Received** shows the injected text that the transcript recorded.
 
-The **Data** tab browses the raw SQLite tables (session, dispatch, meta, agent_map, note, todo, memory,
+**Raw tables** browses the SQLite tables (session, dispatch, meta, agent_map, note, todo, memory,
 rule, opinion, idea, idea_round; not finding),
 read-only: pick a table, search its text columns, sort by a column, page through rows
 and download the current filter as CSV (at most the first 5000 matching rows; cells starting with `=`, `+`,
-`-` or `@` get a leading `'` so spreadsheets do not run them). Auto-refresh pauses
-while this tab is open; Refresh reloads the current page.
-
-The **Sessions** tab reads the transcript backups (see [Session backups](#session-backups)).
-
-The **Assets** tab lists the images, videos, audio files and texts of a git repo that the dashboard
-knows. It is read-only. It needs the token, so open it with `crew server open`. See [Assets](#assets).
-
-The dashboard can show what Agents Crew would add to a new chat of a listed repo (the **Context**
-tab): the blocks, the memories, todos and notes in them and why, what was left out, and the settings in
-use with the command that changes each one. It reads only: nothing is counted, pruned or started. It uses the dashboard's own environment, so
-a chat started with other `AGENTS_CREW_*` variables can differ. For a backed-up chat it shows the
-injected text that the transcript recorded.
+`-` or `@` get a leading `'` so spreadsheets do not run them). Refresh reloads the current page.
 
 How the database stays in sync:
 
@@ -697,10 +697,10 @@ Security:
 
 - The dashboard listens on 127.0.0.1 only. It checks the Host header.
 - It refuses cross-site requests. Writes (agents, todos, memories, rules, ideas, your opinions on
-  ideas, findings and stopping the server) need a per-server token (see the Agents tab above).
+  ideas, findings and stopping the server) need a per-server token (see Agents above).
 - It has no login. On a shared machine, other local users can read it, including
-  your notes, todos, memories and backed-up chats. Findings and Assets are the exception: reading them needs the token.
-- The Assets tab does not show files that look like secrets, or files with a hard link. It only counts
+  your notes, todos, memories and backed-up chats. Findings and files are the exception: reading them needs the token.
+- Files does not show files that look like secrets, or files with a hard link. It only counts
   them. The secret check goes by name and is a best effort, not a safe list: a secret inside `notes.txt`
   is shown.
 
@@ -835,7 +835,7 @@ used, see [OpenCode](#opencode)).
 ## Custom agents
 
 You can add your own crew agents, change plugin agents and turn agents off.
-Use `crew agents` or the **Agents** tab of the dashboard.
+Use `crew agents` or **Agents** in the Crew tab of the dashboard.
 
 - Files: `~/.agents-crew/agents/<id>.md` holds each agent. `~/.agents-crew/agents.json`
   holds the disabled list and the base version of each edited agent. Plugin
@@ -910,12 +910,12 @@ crew ideas rm 1                 # needs your own terminal
 - The lead saves the ideas word for word. It asks agents for an opinion (`for`, `doubts` or
   `against`, with a reason) on the ideas you like or name. There is no vote and no score: you decide.
 - `crew ideas save` and `crew ideas opine` read their text only from `--file` (UTF-8 JSON).
-- The dashboard **Ideas** tab shows them. There you can like, discard or delete an idea and give
+- **Ideas** in the dashboard Project tab shows them. There you can like, discard or delete an idea and give
   your own opinion (open it with `crew server open`).
 
 ## Assets
 
-The **Assets** tab of the dashboard lists the files of a git repo that the dashboard knows: images,
+**Files** in the dashboard Project tab lists the files of a git repo that the dashboard knows: images,
 videos, audio files, and texts (`md`, `txt`, `json` and `csv`). It is read-only. It follows the repo's
 `.gitignore` and lists the first 5,000 files. A chat that ran in a folder of a repo stands for the whole
 repo. A nested repo is a repo of its own.
@@ -936,7 +936,7 @@ repo. A nested repo is a repo of its own.
 - **Open folder** starts Explorer on Windows, `open -R` on macOS, or `xdg-open` on Linux. Explorer can
   load icons that a hostile folder names, so use it only on repos you trust. Folder names with unusual
   characters are refused. **Copy path** always works.
-- The tab needs the dashboard token. Open the dashboard with `crew server open`.
+- Files needs one repo in the repo selector, and the dashboard token. Open the dashboard with `crew server open`.
 
 The CLI shows the images of a chat, and opens one image in the dashboard. An image of the chat's own repo
 opens without any setup, also when the dashboard does not know that repo yet. This is what **View** in
@@ -990,12 +990,13 @@ crew findings rm 3                        # needs your own terminal
 
 `--kind` combines with `--status` and `--all`.
 
-The dashboard **Findings** tab shows them and changes them. It can filter by kind. It counts open
-security findings separately. It needs the editing key even to read, so open the dashboard with
-`crew server open`. The crew panel shows "N serious security" (red) and
+The dashboard Project tab shows them and changes them: open critical and high ones under Needs you, the rest
+under Other findings, with filters by kind, severity and status. You can set a status (`accepted` and
+`false_positive` with a reason) or remove one. It needs the editing key even to read, so open the dashboard
+with `crew server open`. The crew panel shows "N serious security" (red) and
 "M serious non-security".
 
-- Session transcripts, their backups and the dashboard Sessions view can contain the hacker's
+- Session transcripts, their backups and the dashboard Chats view can contain the hacker's
   report, and any program on this computer can read that view.
 - Only you can mark a finding `accepted` or `false_positive`, undo that, or remove a finding:
   in your own terminal or in the dashboard. This is a working rule, not a security barrier: a
@@ -1122,8 +1123,8 @@ refuses a secret. The usefulness of a memory is for the agent to judge. At most 
 - Same text twice only refreshes the note (keywords merge, the higher importance stays). Notes can expire (`--expires 7d`).
 - Cap: 40 per repo and 40 global. Over the cap, the lowest score goes first (importance, kind, recency, use); lead notes go before yours. Notes with effective importance 5 are never dropped.
 - Stored in the stats database (`crew.db`): todos in table `todo`, memories in `memory`,
-  notes in `note`. The dashboard Project tab shows todos, approved memories and memories waiting for approval; the Data tab shows the
-  raw tables (read-only). Needs Node 22.13+.
+  notes in `note`. The dashboard Project tab shows todos, memories (the waiting ones too) and
+  notes; Raw tables in the Crew tab shows the tables (read-only). Needs Node 22.13+.
 - Older versions kept todos and memories as note kinds. On first use the database moves those
   rows into their own tables, in one step. If rows move, a backup is written next to the
   database as `crew.db.v5.bak` (`crew.db.v5.<timestamp>.bak` if an old one is already there).
@@ -1191,8 +1192,10 @@ transcripts already recorded, or `*.jsonl` files in a `--dir` you give.
   shared by every project: `{ "backup": { "enabled": true, "keep_days": 90, "max_mb": 500 } }`.
   A repo's `.agents-crew.json` can only set `backup.enabled` to `false`.
 - `AGENTS_CREW_BACKUP=off` turns it off. The status summary shows `[on] backups N (X MB)`.
-- Dashboard: the **Sessions** tab lists the backups by day, with search by title or repo, and
-  downloads the raw JSONL. Each chat has two views: **Conversation** reads like a chat (tool calls
+- Dashboard: the **Chats** tab lists the backups by day, with search by title or repo, and
+  downloads the raw JSONL. A chat with crew work and no saved copy is listed too. In a chat,
+  **Crew work** shows its crew runs and **Received** the text that was injected. Two views read the
+  transcript: **Conversation** reads like a chat (tool calls
   and thinking are folded into steps), and **Log** shows one row per action with a map of the
   requests, filters and the detail of the selected row. Both search the whole chat, and everything is
   shown as text: no HTML or markdown is rendered. The dashboard stays on 127.0.0.1 and has no login: it is for the

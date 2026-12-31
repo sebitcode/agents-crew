@@ -10,8 +10,21 @@ and this project uses [Semantic Versioning](https://semver.org/).
 - A second SessionStart hook, `scripts/hooks/session-data.mjs`, adds the stored memories, todos and context
   notes in a text of its own. Claude Code limits each hook output, so these no longer share their room with
   the protocol, roles and rules. Codex may ask you to trust the plugin's hooks again.
+- A Notes view in the dashboard Project tab. It is read-only.
+- Chats also lists chats with crew work and no saved copy.
+- New dashboard API reads: `/api/projects`, `/api/chats`, `/api/notes`, `project=`, and `counts=1` on
+  `/api/project` and `/api/findings`.
 
 ### Changed
+- The dashboard has three places instead of nine tabs: Project, Chats and Crew, with one repo selector in
+  the header. Project starts with Needs you: rules and memories to approve, serious open findings and open
+  todos, with their buttons. Its other sections start closed. Assets is now Files, Sessions is Chats,
+  Context is What a new chat gets and Data is Raw tables. A chat shows Conversation, Log, Crew work and
+  Received.
+- Linked git worktrees and subfolders of one repo count as one project in the dashboard, so totals per repo
+  can differ from 0.9.0.
+- Approving in the dashboard ignores a press just after the list changed.
+- The dashboard does not read folders that a link takes to another machine.
 - More loads at the start of a chat. Todos: 10 (was 5). Session and always memories: 20 and 3,600
   characters (was 12 and 2,400). Context notes: 12 notes and 4,000 characters (was 4 and 2,400). Active
   rules per project: 15 (was 10). With many rules, the role descriptions get shorter.
