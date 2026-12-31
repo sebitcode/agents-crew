@@ -326,6 +326,17 @@ describe("reachesNetwork: found by the text of the links alone", () => {
     assert.ok(Date.now() - start < 1000);
   });
 
+  test("a relative link that climbs out of a junction counts as one: Windows starts at the junction's own place", { skip: !canLink || process.platform !== "win32" }, () => {
+    mkdirSync(at("jt", "pkg", "in"), { recursive: true });
+    mkdirSync(at("jp"));
+    symlinkSync(at("jt", "pkg"), at("jp", "j"), "junction");
+    symlinkSync(join("..", "evil"), at("jt", "pkg", "rel"), "dir");
+    symlinkSync(join("..", "in"), at("jt", "pkg", "in", "fine"), "dir");
+    symlinkSync(far, at("jp", "evil"), "dir");
+    assert.equal(reachesNetwork(at("jp", "j", "rel", "x")), true);
+    assert.equal(reachesNetwork(at("jp", "j", "in", "fine")), false);
+  });
+
   test("a worktree whose .git, commondir or .git/worktrees leads there through a link has no main repo", { skip: !canLink }, () => {
     const box = sandbox();
     git(box.repo, "commit", "-q", "--allow-empty", "-m", "x");

@@ -630,7 +630,7 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
     knownRepos() {
       if (!currentDb) throw Object.assign(new Error("starting"), { code: "STARTING" });
       const { find } = projectsOf(currentDb);
-      return [...listedFolders(currentDb)].map(rooted).filter((r) => !find(r).away); // the routes read them
+      return [...listedFolders(currentDb)].map(rooted).filter((r) => !find(r).away && !reachesNetwork(r)); // the routes read them; find() may be a minute old
     },
     guard: writeRefusal,
     origin: originRefusal,

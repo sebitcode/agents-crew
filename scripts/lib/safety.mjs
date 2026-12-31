@@ -295,6 +295,7 @@ export function reachesNetwork(path) {
   let at = parse(full).root; // what is known to be real and local
   let parts = full.slice(at.length).split(sep);
   let links = 0;
+  let inside = null; // Windows: what the last absolute link leads to
   while (parts.length) {
     const part = parts.shift();
     if (!part || part === ".") continue;
@@ -315,7 +316,13 @@ export function reachesNetwork(path) {
     }
     if (away(target) || ++links > MAX_LINKS) return true;
     // Windows takes "x\\.." out of a target by name; elsewhere it is the parent of what x leads to.
-    if (process.platform === "win32") target = resolve(at, target);
+    if (process.platform === "win32") {
+      const absolute = isAbsolute(target);
+      target = resolve(at, target);
+      if (absolute) inside = target;
+      // Windows counts ".." from where that link stands, not from what it leads to.
+      else if (inside && relative(inside, target).split(sep)[0] === "..") return true;
+    }
     if (isAbsolute(target)) at = parse(target).root;
     parts = [...(isAbsolute(target) ? target.slice(at.length) : target).split(sep), ...parts];
   }
