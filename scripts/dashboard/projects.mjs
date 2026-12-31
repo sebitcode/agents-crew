@@ -1,44 +1,70 @@
 // Which stored folders are one project, for the dashboard's repo selector. No dependencies.
 // key: canonRepo of the git root under its real path. A linked worktree goes by its main repo. A home folder
-// or drive that is a repo (dotfiles) does not stand for the folders in it, and a deleted folder is its own.
+// or drive that is a repo (dotfiles) does not stand for the folders in it. A folder that is gone, or that a
+// link takes to another machine, is its own under the stored name; only a gone worktree can go by its repo.
 import { existsSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { gitRoot, unsafeRoot } from "../hooks/lib.mjs";
 import { canonRepo } from "../lib/notes.mjs";
 import { isNetworkPath } from "../lib/preview.mjs";
-import { mainRepo, realPath } from "../lib/safety.mjs";
+import { mainRepo, reachesNetwork, realPath } from "../lib/safety.mjs";
 
 const TTL_MS = 60_000;
+const SLOW = 100; // an answer is kept at least this many times as long as it took
+// <repo>/.claude/worktrees/<name>, where Claude Code puts its worktrees; of nested ones, the outermost repo.
+const WORKTREE = /^(.+?)(?:\/\.claude\/worktrees\/[^/]+)+$/;
 
-// A mapped drive or a link can lead to a share: that name is not used.
-function realKey(dir) {
+// canonRepo stores a drive root as "c:", which Windows reads as the current folder of that drive.
+export const rooted = (path) => (process.platform === "win32" && /^[a-z]:$/i.test(path) ? `${path}/` : path);
+export const keyFor = (path) => rooted(canonRepo(rooted(path)));
+
+// A mapped drive can lead to a share: that name is not used.
+export function realDir(dir) {
   const real = realPath(dir);
-  return canonRepo(isNetworkPath(real) ? dir : real);
+  return isNetworkPath(real) ? dir : real;
 }
 
-function lookUp(folder) {
-  if (!existsSync(folder)) return { key: canonRepo(folder), root: folder };
-  const root = gitRoot(folder);
-  if (!root || unsafeRoot(root)) return { key: realKey(folder), root: folder };
-  const main = mainRepo(root);
-  return { key: realKey(main && !unsafeRoot(main) ? main : root), root };
-}
+// now: the clock, for tests. listed: the folders that the dashboard lists.
+export function createProjects({ now = Date.now, listed = () => [] } = {}) {
+  const cache = new Map(); // stored folder -> { found, until }
+  let names = { until: -Infinity }; // the listed folders by canonRepo: { byName, until }
 
-// now: the clock, for tests.
-export function createProjects({ now = Date.now } = {}) {
-  const cache = new Map(); // folder -> { key, root }
-  let since = now();
+  function listedAs(name) {
+    if (now() >= names.until) names = { byName: new Map([...listed()].map((f) => [canonRepo(rooted(f)), f])), until: now() + TTL_MS };
+    return names.byName.get(name);
+  }
 
-  // { key, root } of a stored folder; root: the top of its own repo, else the folder. null for what is not a
-  // local absolute path, before any disk access. Disk answers are kept for a minute.
-  function find(folder) {
-    if (typeof folder !== "string" || !isAbsolute(folder) || isNetworkPath(folder)) return null;
-    if (now() - since >= TTL_MS) {
-      cache.clear();
-      since = now();
-    }
-    let found = cache.get(folder);
-    if (!found) cache.set(folder, (found = lookUp(folder)));
+  // The listed repo that a folder which is gone was a worktree of, by the names alone; or null.
+  function repoOfGone(folder) {
+    const name = WORKTREE.exec(canonRepo(folder))?.[1];
+    const repo = name && listedAs(name);
+    const found = repo && find(repo);
+    return found?.git && canonRepo(found.root) === name ? found : null;
+  }
+
+  function lookUp(folder) {
+    const own = { key: keyFor(folder), root: folder };
+    if (reachesNetwork(folder)) return { ...own, away: true }; // before anything that follows a link
+    if (!existsSync(folder)) return repoOfGone(folder) ?? own;
+    const root = gitRoot(folder);
+    if (!root || unsafeRoot(root)) return { ...own, key: keyFor(realDir(folder)) };
+    const main = mainRepo(root);
+    return { key: keyFor(realDir(main && !unsafeRoot(main) ? main : root)), root, git: true };
+  }
+
+  // { key, root } of a stored folder; root: the top of its own repo, else the folder. git: root is a repo.
+  // away: a link takes it to another machine, so nothing may read it. null for what is not a local absolute
+  // path, before any disk access. Answers are kept for a minute from when they came, slow ones for longer.
+  function find(stored) {
+    if (typeof stored !== "string") return null;
+    if (!isAbsolute(rooted(stored)) || isNetworkPath(stored)) return null;
+    const folder = resolve(rooted(stored));
+    const start = now();
+    const kept = cache.get(stored);
+    if (kept && start < kept.until) return kept.found;
+    const found = lookUp(folder);
+    const end = now();
+    cache.set(stored, { found, until: end + Math.max(TTL_MS, (end - start) * SLOW) });
     return found;
   }
 

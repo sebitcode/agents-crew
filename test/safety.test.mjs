@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, parse } from "node:path";
 import { after, describe, test } from "node:test";
 import { crewEnv, repoUrl, rmTemp, tempDir } from "./helpers.mjs";
 
@@ -16,7 +16,7 @@ delete process.env.GIT_CONFIG_COUNT;
 
 const { runInit } = await import(repoUrl("scripts/lib/repo-init.mjs"));
 const cg = await import(repoUrl("scripts/lib/codegraph-auto.mjs"));
-const { gitSafeEnv, echoFilter, safePath, safePathEnv, guardedRoot, gitConfigProblem, codegraphDir, blocksProblem, mainRepo, repoTop } = await import(repoUrl("scripts/lib/safety.mjs"));
+const { gitSafeEnv, echoFilter, safePath, safePathEnv, guardedRoot, gitConfigProblem, codegraphDir, blocksProblem, mainRepo, reachesNetwork, repoTop } = await import(repoUrl("scripts/lib/safety.mjs"));
 const { findOnPath, gitRoot, loadConfig, programPath, toolkit, toolkitLines } = await import(repoUrl("scripts/hooks/lib.mjs"));
 const { binPlan } = await import(repoUrl("scripts/lib/claude-plugin.mjs"));
 const { editFile, targetFile } = await import(repoUrl("scripts/lib/config-edit.mjs"));
@@ -294,6 +294,64 @@ describe("chat start and links to a network host", () => {
     const t = { codegraph: true, codegraphIndex: false };
     assert.equal(cg.codegraphPlan({ t, cwd: sub, env: {}, home: box.root + "-home" }).action, "none");
     assert.ok(Date.now() - start < 2000);
+  });
+});
+
+describe("reachesNetwork: found by the text of the links alone", () => {
+  const far = "\\\\192.0.2.1\\share\\x";
+  const dir = join(base, "reach");
+  mkdirSync(join(dir, "real", "sub"), { recursive: true });
+  const at = (...parts) => join(dir, ...parts);
+
+  test("names", () => {
+    for (const p of [far, "//192.0.2.1/share", "\\\\?\\C:\\x", "\\??\\C:\\x"]) assert.equal(reachesNetwork(p), true, p);
+    for (const p of [dir, at("real", "sub"), at("missing", "deep"), parse(dir).root]) assert.equal(reachesNetwork(p), false, p);
+  });
+
+  test("links: direct, relative, chained, local and endless", { skip: !canLink }, () => {
+    symlinkSync(far, at("far"), "dir");
+    symlinkSync("far", at("relative"), "dir");
+    symlinkSync(join("..", "reach", "relative"), at("chained"), "dir");
+    symlinkSync(join("real", "sub"), at("near"), "dir");
+    symlinkSync(join("..", "..", "far"), at("real", "sub", "out"), "dir");
+    symlinkSync("loop-b", at("loop-a"), "dir");
+    symlinkSync("loop-a", at("loop-b"), "dir");
+    const start = Date.now();
+    for (const name of ["far", "relative", "chained", "loop-a"]) {
+      assert.equal(reachesNetwork(at(name)), true, name);
+      assert.equal(reachesNetwork(at(name, "a", "b")), true, name);
+    }
+    assert.equal(reachesNetwork(at("near", "out", "x")), true, "relative to where the link really is");
+    assert.equal(reachesNetwork(at("near", "x")), false);
+    assert.ok(Date.now() - start < 1000);
+  });
+
+  test("a worktree whose .git, commondir or .git/worktrees leads there through a link has no main repo", { skip: !canLink }, () => {
+    const box = sandbox();
+    git(box.repo, "commit", "-q", "--allow-empty", "-m", "x");
+    const tree = join(box.root, "tree");
+    git(box.repo, "worktree", "add", "-q", tree);
+    assert.ok(mainRepo(tree), "control");
+    const away = join(box.root, "away");
+    symlinkSync(far, away, "dir");
+    const entry = join(box.repo, ".git", "worktrees", "tree");
+    const quick = (what) => {
+      const start = Date.now();
+      assert.equal(mainRepo(tree), null, what);
+      assert.ok(Date.now() - start < 2000, what);
+    };
+    const common = readFileSync(join(entry, "commondir"), "utf8");
+    writeFileSync(join(entry, "commondir"), join(away, ".git") + "\n");
+    quick("commondir");
+    rmSync(join(entry, "commondir"));
+    symlinkSync(far, join(entry, "commondir"), "file");
+    quick("commondir is a link");
+    rmSync(join(entry, "commondir"));
+    writeFileSync(join(entry, "commondir"), common);
+    assert.ok(mainRepo(tree), "control");
+    rmSync(join(tree, ".git")); // hidden on Windows, so it cannot be written over
+    writeFileSync(join(tree, ".git"), `gitdir: ${join(away, ".git", "worktrees", "tree")}\n`);
+    quick("gitdir");
   });
 });
 

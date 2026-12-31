@@ -1021,8 +1021,8 @@ export function repos(db, opts = {}) {
   );
 }
 
-// Every folder a dispatch ran in, with the time of the last one.
-export const repoTimes = (db) => plain(db.prepare("SELECT repo, MAX(ts) AS last FROM dispatch WHERE repo<>'' GROUP BY repo").all());
+// Every folder a dispatch ran in.
+export const dispatchRepos = (db) => db.prepare("SELECT DISTINCT repo FROM dispatch WHERE repo<>''").all().map((r) => r.repo);
 
 const localDay = (d) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;

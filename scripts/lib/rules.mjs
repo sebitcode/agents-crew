@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { basename, join, parse, resolve } from "node:path";
 import { agentCatalog, assertLogDir, logDirFor } from "../hooks/lib.mjs";
 import { SCOPES, canonRepo, check, cleanText, normalizeText, nowIso, parseId, repoRoot, tx } from "./notes.mjs";
-import { mainRepo, realPath } from "./safety.mjs";
+import { mainRepo, reachesNetwork, realPath } from "./safety.mjs";
 
 export const RULE_MAX_TEXT = 160;
 export const RULE_MAX_WHY = 200; // never injected
@@ -45,7 +45,7 @@ export function sameProject(stored, { name, real }) {
   const key = canonRepo(stored);
   if (key === name || key === real) return true;
   const alike = (p) => parse(p).root === parse(key).root && basename(p) === basename(key);
-  return (alike(name) || alike(real)) && canonRepo(realPath(key)) === real;
+  return (alike(name) || alike(real)) && !reachesNetwork(key) && canonRepo(realPath(key)) === real;
 }
 
 // audience_state: "ok", "disabled" (its role is off) or "missing" (no agent has that id any more).

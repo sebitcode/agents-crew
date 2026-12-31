@@ -1,7 +1,7 @@
 // Rules (lib/rules.mjs, scripts/crew-rules.mjs): the store, its limits and the terminal guard.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { REPO, crewEnv, repoUrl, rmTemp, runHook, sqliteAvailable, tempDir } from "./helpers.mjs";
@@ -323,4 +323,21 @@ test("a v7 database locked by another process: hooks stay inside their timeouts,
   db.exec("ROLLBACK");
   context("session-start.mjs", repo, env);
   assert.equal(Number(db.prepare("PRAGMA user_version").get().user_version), 10);
+});
+
+test("sameProject never follows a stored repo through a link to a share", { skip: process.platform !== "win32" && "Windows shares only" }, async (t) => {
+  const { sameProject } = await import(repoUrl("scripts/lib/rules.mjs"));
+  const dir = realpathSync.native(tempDir("crew-rule-share-"));
+  t.after(() => rmTemp(dir));
+  mkdirSync(join(dir, "there", "proj"), { recursive: true });
+  const link = join(dir, "link");
+  try {
+    symlinkSync("\\\\127.0.0.1\\" + dir[0] + "$" + join(dir, "there").slice(2), link, "dir");
+    realpathSync.native(join(link, "proj"));
+  } catch {
+    return t.skip("no link to a loopback share here");
+  }
+  // These keys match only when the link is followed.
+  const real = notes.canonRepo(realpathSync.native(join(link, "proj")));
+  assert.equal(sameProject(join(link, "proj"), { name: notes.canonRepo(join(dir, "there", "proj")), real }), false);
 });

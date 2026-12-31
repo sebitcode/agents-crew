@@ -1,10 +1,11 @@
 // Dashboard reads by project: /api/projects, /api/chats, /api/notes, project= and counts=1. Temp folders only.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, parse, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { repoUrl, rmTemp, sqliteAvailable, tempDir } from "./helpers.mjs";
 
@@ -45,6 +46,48 @@ function worktree(main, name) {
   const dir = join(base, name);
   git(main, "worktree", "add", "-q", dir);
   return dir;
+}
+
+// Links to a share. A junction cannot name one, so on Windows this needs the right to make symlinks.
+const SHARE = WIN ? "\\\\127.0.0.1\\crew-no-such-share\\x" : "//127.0.0.1/crew-no-such-share/x";
+const link = (target, path) => (symlinkSync(target, path, "dir"), path);
+const noLinks = (() => {
+  try {
+    link(SHARE, join(base, "probe"));
+    return false;
+  } catch (e) {
+    return `no link here: ${e.code}`;
+  }
+})();
+
+// The paths that fn asks the disk for, as fs is called. lstat and readlink of a link itself do not follow it.
+async function touched(fn) {
+  const paths = [];
+  const names = ["accessSync", "existsSync", "lstatSync", "openSync", "readFileSync", "readdirSync", "readlinkSync", "realpathSync", "statSync"];
+  const real = Object.fromEntries(names.map((n) => [n, fs[n]]));
+  const native = fs.realpathSync.native;
+  const spy = (name, call) => (path, ...rest) => {
+    if (typeof path === "string") paths.push([name, resolve(path)]);
+    return call(path, ...rest);
+  };
+  for (const n of names) fs[n] = spy(n, real[n]);
+  fs.realpathSync.native = spy("realpath", native);
+  syncBuiltinESMExports();
+  try {
+    await fn();
+  } finally {
+    Object.assign(fs, real);
+    syncBuiltinESMExports();
+  }
+  return paths;
+}
+async function staysBefore(away, fn) {
+  const at = resolve(away).toLowerCase();
+  const past = (await touched(fn)).filter(([name, path]) => {
+    const p = path.toLowerCase();
+    return p.startsWith(at + (WIN ? "\\" : "/")) || (p === at && !["lstatSync", "readlinkSync"].includes(name));
+  });
+  assert.deepEqual(past, [], "nothing at or past the link is asked for");
 }
 
 describe("project of a folder", () => {
@@ -117,6 +160,55 @@ describe("project of a folder", () => {
     assert.equal(keyOf(join(base, "alias")), canonRepo(main));
   });
 
+  test("a link that leads to a share is not followed: the stored name is the project", { skip: noLinks }, async () => {
+    const away = link(SHARE, join(base, "away"));
+    link("away", join(base, "away-relative"));
+    link(join(base, "away-relative"), join(base, "away-twice"));
+    for (const name of ["away", "away-relative", "away-twice"]) {
+      for (const folder of [join(base, name), join(base, name, "app", "src")]) {
+        await staysBefore(away, () => {
+          const { find, keyOf } = createProjects();
+          assert.equal(keyOf(folder), canonRepo(folder));
+          assert.equal(find(folder).away, true);
+        });
+      }
+    }
+  });
+
+  test("a .git file that leads to a share through a link is not followed", { skip: noLinks }, async () => {
+    const away = link(SHARE, join(base, "away-git"));
+    const tree = folder("claims-away");
+    writeFileSync(join(tree, ".git"), `gitdir: ${join(away, ".git", "worktrees", "x")}\n`);
+    await staysBefore(away, () => assert.equal(createProjects().keyOf(tree), canonRepo(tree)));
+  });
+
+  test("a drive root has a key that is a path", { skip: !WIN }, () => {
+    const { keyOf, list } = createProjects();
+    const drive = parse(base).root;
+    const key = drive.toLowerCase().replace("\\", "/");
+    for (const stored of [drive, drive[0] + ":", drive[0].toLowerCase() + ":/"]) assert.equal(keyOf(stored), key, stored);
+    assert.deepEqual(list(new Map([[drive, 0]])).map((p) => p.key), [key]);
+  });
+
+  test("a deleted worktree of a listed repo goes by that repo, in the usual form only", () => {
+    const main = gitRepo("has-trees");
+    folder("has-trees", "pkg");
+    const unlisted = gitRepo("unlisted-trees");
+    const wt = (repo, name) => join(repo, ".claude", "worktrees", name);
+    const { keyOf, find } = createProjects({ listed: () => [main, join(main, "pkg"), homedir()] });
+    const key = canonRepo(main);
+    const own = (path) => assert.equal(keyOf(path), canonRepo(path), path);
+    assert.equal(keyOf(wt(main, "gone")), key);
+    assert.equal(find(wt(main, "gone")).root, main, "never the folder that is gone");
+    assert.equal(keyOf(wt(wt(main, "gone"), "inner")), key, "nested: the outermost repo");
+    own(join(wt(main, "gone"), "src"));
+    own(join(main, "worktrees", "gone"));
+    own(wt(join(main, "pkg"), "gone")); // listed, but not a repo of its own
+    own(wt(unlisted, "gone"));
+    own(wt(join(base, "never-was"), "gone"));
+    own(wt(homedir(), "gone"));
+  });
+
   test("disk answers are kept for a minute", () => {
     let time = 0;
     const { keyOf } = createProjects({ now: () => time });
@@ -128,6 +220,17 @@ describe("project of a folder", () => {
     assert.equal(keyOf(sub), canonRepo(sub));
     time = 60_000;
     assert.equal(keyOf(sub), canonRepo(top));
+  });
+
+  test("each answer has its own time, from when it came; a slow one is kept longer", async () => {
+    let time = 0;
+    const slow = createProjects({ now: () => (time += 20_000) }); // each lookup takes 20 s
+    const folders = [1, 2, 3, 4, 5].map((n) => folder("slow", String(n)));
+    for (const f of folders) slow.keyOf(f);
+    const again = await touched(() => folders.forEach((f) => slow.keyOf(f)));
+    assert.deepEqual(again, [], "the pass is over: nothing is asked again");
+    time += 3_600_000;
+    assert.notDeepEqual(await touched(() => slow.keyOf(folders[0])), []);
   });
 });
 
@@ -252,7 +355,7 @@ describe("dashboard reads by project", { skip }, () => {
 
   test("/api/projects: one entry per repo, members as stored, last chat first", async () => {
     const list = await get("/api/projects");
-    assert.deepEqual(list.map((p) => [p.key, p.last]), [[key, at(55)], [canonRepo(gone), at(40)], [otherKey, at(30)]]);
+    assert.deepEqual(list.map((p) => [p.key, p.last]), [[key, at(55)], [canonRepo(gone), at(41)], [otherKey, at(31)]]);
     const stored = [sub, tree, main, canonRepo(main), canonRepo(tree), ...(WIN ? [main.toUpperCase()] : [])];
     assert.deepEqual(list[0].members, [...new Set(stored)].sort());
     assert.doesNotMatch(JSON.stringify(list), /host/);
@@ -364,6 +467,124 @@ describe("dashboard reads by project", { skip }, () => {
     assert.deepEqual((await get("/api/findings", { project: key, counts: 1 }, { key: true })).elsewhere, { findings: 2 });
     assert.deepEqual((await get("/api/findings", { counts: 1 }, { key: true })).elsewhere, { findings: 0 });
     assert.equal((await get("/api/findings", { project: canonRepo(foundOnly) }, { key: true })).findings.length, 1);
+  });
+
+  test("a drive root: its key works on chats, summary, project and notes", { skip: !WIN }, async () => {
+    const drive = parse(base).root;
+    const removed = [..."QXYWVUTS"].map((c) => c + ":\\").find((d) => !fs.existsSync(d));
+    const add = db.prepare("INSERT INTO dispatch(id,session_id,repo,status,ts,task) VALUES(?,?,?,'done',?,'at the drive')");
+    add.run("r1", "R1", drive, at(2));
+    add.run("r2", "R2", removed, at(2));
+    lib.addTodo(db, { repo: drive, text: "todo of the drive" });
+    lib.addNote(db, { repo: drive, kind: "fact", text: "note of the drive" });
+    try {
+      for (const [folder, session] of [[drive, "R1"], [removed, "R2"]]) {
+        const key = folder.toLowerCase().replace("\\", "/");
+        const p = { project: key };
+        assert.ok((await get("/api/projects")).some((x) => x.key === key), key);
+        const chats = await get("/api/chats", p);
+        assert.deepEqual(chats.items.map((c) => [c.id, c.project]), [[session, key]]);
+        assert.equal((await get("/api/summary", p)).dispatches, 1);
+      }
+      const p = { project: drive.toLowerCase().replace("\\", "/") };
+      assert.deepEqual((await get("/api/project", p)).todos.map((t) => t.text).sort(), ["todo for all", "todo of the drive"]);
+      assert.deepEqual((await get("/api/notes", p)).notes.map((n) => n.text).sort(), ["note for all", "note of the drive"]);
+    } finally {
+      db.exec("DELETE FROM dispatch WHERE id IN ('r1','r2'); DELETE FROM todo WHERE text='todo of the drive'; DELETE FROM note WHERE text='note of the drive'");
+    }
+  });
+
+  test("the newest chat of /api/projects is the one of /api/chats", async () => {
+    // C1 went on after its last dispatch.
+    const { ended } = db.prepare("SELECT ended FROM session WHERE id='C3'").get();
+    db.prepare("UPDATE session SET ended=? WHERE id='C3'").run(at(90));
+    try {
+      const [chat] = (await get("/api/chats")).items;
+      const [newest] = await get("/api/projects");
+      assert.deepEqual([chat.id, newest.key, newest.last], ["C3", otherKey, at(90)]);
+      assert.equal(chat.last, newest.last);
+    } finally {
+      db.prepare("UPDATE session SET ended=? WHERE id='C3'").run(ended);
+    }
+  });
+
+  test("a time outside the range of dates counts as none", async () => {
+    const file = join(base, "log", "backups", "index.json");
+    const before = fs.readFileSync(file, "utf8");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(before), BAD: { cwd: main, title: "odd time", source_mtime: 1e300 } }));
+    try {
+      const { items } = await get("/api/chats", { q: "odd time" });
+      assert.deepEqual(items.map((c) => [c.id, c.last]), [["BAD", null]]);
+      assert.equal((await get("/api/projects"))[0].key, key);
+    } finally {
+      writeFileSync(file, before);
+    }
+  });
+
+  test("a folder behind a link to a share: listed, but never read, whatever asks for it", { skip: noLinks }, async () => {
+    const away = link(SHARE, join(base, "away-listed"));
+    const app = join(away, "app");
+    db.prepare("INSERT INTO dispatch(id,session_id,repo,status,ts) VALUES('w1','W1',?,'done',?)").run(app, at(1));
+    try {
+      await staysBefore(away, async () => {
+        const key = canonRepo(app);
+        assert.ok((await get("/api/projects")).some((p) => p.key === key));
+        assert.deepEqual((await get("/api/chats", { project: key })).items.map((c) => c.id), ["W1"]);
+        for (const repo of [app, key]) {
+          assert.equal((await call("/api/context" + q({ repo }))).status, 400);
+          assert.equal((await call("/api/rules", { method: "POST", key: true, body: { text: "x", audience: "lead", scope: "repo", repo } })).status, 400);
+          assert.equal((await call("/api/assets" + q({ repo }), { key: true })).status, 404);
+          for (const path of ["/api/summary", "/api/project", "/api/ideas", "/api/notes", "/api/findings"]) await get(path, { repo, counts: 1 }, { key: true });
+        }
+        for (const path of ["/api/summary", "/api/project", "/api/ideas", "/api/notes", "/api/findings"]) await get(path, { project: key, counts: 1 }, { key: true });
+      });
+    } finally {
+      db.exec("DELETE FROM dispatch WHERE id='w1'");
+    }
+  });
+
+  test("a rule for a project whose listed folder has another name loads in that project", async (t) => {
+    const real = gitRepo("rule-real");
+    const alias = join(base, "rule-alias");
+    try {
+      symlinkSync(real, alias, "junction");
+    } catch (e) {
+      return t.skip(`no link here: ${e.code}`);
+    }
+    db.prepare("INSERT INTO dispatch(id,session_id,repo,status,ts) VALUES('a1','A1',?,'done',?)").run(alias, at(1));
+    try {
+      for (const [n, repo] of [canonRepo(real), alias].entries()) {
+        const text = `rule by name ${n}`;
+        const r = await call("/api/rules", { method: "POST", key: true, body: { text, audience: "lead", scope: "repo", repo } });
+        assert.equal(r.status, 201, r.text);
+        for (const cwd of [real, alias]) assert.ok(lib.rulesFrom(db, cwd).shown.some((x) => x.text === text), `${repo} in ${cwd}`);
+      }
+    } finally {
+      db.exec("DELETE FROM dispatch WHERE id='a1'; DELETE FROM rule WHERE text LIKE 'rule by name%'");
+    }
+  });
+
+  test("a deleted folder: no rule, no budget of a parent; its context says that it is gone", async () => {
+    const top = gitRepo("shrunk");
+    writeFileSync(join(top, ".agents-crew.json"), JSON.stringify({ budget: { daily_usd: 77 } }));
+    const lost = join(top, "lost");
+    const wt = join(top, ".claude", "worktrees", "w");
+    const add = db.prepare("INSERT INTO dispatch(id,session_id,repo,status,ts) VALUES(?,?,?,'done',?)");
+    add.run("g1", "G1", lost, at(1));
+    add.run("g2", "G2", wt, at(1));
+    const daily = async (params) => (await get("/api/summary", params)).budget?.daily_usd;
+    const rule = (repo) => call("/api/rules", { method: "POST", key: true, body: { text: "rule for the gone", audience: "lead", scope: "repo", repo } });
+    try {
+      for (const folder of [lost, wt]) {
+        assert.equal((await rule(folder)).status, 400, folder);
+        assert.equal(await daily({ repo: folder }), undefined, folder);
+        assert.equal((await call("/api/context" + q({ repo: folder }))).json.off, "the folder of this repo no longer exists");
+      }
+      assert.equal(await daily({ project: canonRepo(lost) }), undefined);
+      assert.equal((await call("/api/context" + q({ repo: canonRepo(top) }))).status, 400, "a gone worktree does not list its repo");
+    } finally {
+      db.exec("DELETE FROM dispatch WHERE id IN ('g1','g2')");
+    }
   });
 
   test("without the key nothing names or counts a finding, nor a repo that has only findings", async () => {

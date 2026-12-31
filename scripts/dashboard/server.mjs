@@ -9,26 +9,26 @@
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, get as httpGet } from "node:http";
-import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, parse } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, parse, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as crewDb from "../lib/crew-db.mjs";
 import { loadConfig, logDir, noChatFolder, roleOf, wantedLogDir } from "../hooks/lib.mjs";
-import { realPath } from "../lib/safety.mjs";
+import { mainRepo, reachesNetwork, realPath, repoTop } from "../lib/safety.mjs";
 import { CATEGORIES, FIND_QUERY_MAX, ID_RE, IMAGE_REF_RE, MAX_RAW_VIEW_BYTES, backupSettings, entryCategory, extractImage, findEntries, findIndex, foldText, injectedContext, listBackups, normalizeEntries, outlineEntries, readBackup, readIndex } from "../lib/backup.mjs";
 import { AgentError, addAgent, editAgent, getAgent, listAgents, removeAgent, resetAgent, setDisabled } from "../lib/agents.mjs";
 import { TODO_KEEP_DAYS, TODO_STATUSES, getTodo, isOverdue, listTodos, updateTodo } from "../lib/todos.mjs";
 import { approveMemory, getMemory, listMemories, memoryRev, restoreMemory, retireMemory } from "../lib/memories.mjs";
-import { canonRepo, listNotes, repoRoot, SCOPES } from "../lib/notes.mjs";
+import { canonRepo, listNotes, SCOPES } from "../lib/notes.mjs";
 import { addRule, listRules, removeRule, updateRule } from "../lib/rules.mjs";
 import { STATUSES as IDEA_STATUSES, listIdeas, removeIdea, removeOpinion, setOpinion, setStatus } from "../lib/ideas.mjs";
 import { STATUSES as FINDING_STATUSES, listFindings, removeFinding, setStatus as setFindingStatus } from "../lib/findings.mjs";
 import { MOMENTS, NETWORK_PATH_ERROR, PREVIEW_PROMPT_MAX, isNetworkPath, previewContext } from "../lib/preview.mjs";
 import { createAssetRoutes } from "./assets-routes.mjs";
-import { createProjects } from "./projects.mjs";
+import { createProjects, keyFor, realDir, rooted } from "./projects.mjs";
 import { VERSION, dashboardDir, liveLeaseCount, manualServerInfoPath, portBusyPath, replaceOutdated, serverInfoPath } from "./lifecycle.mjs";
 
-const { byModel, byRole, chains, costOfChats, crewChats, daily, dispatches, firstTaskOf, ingest, listTables, openDb, repoTimes, repos, sessions, summary, tableCsv, tablePage } = crewDb;
+const { byModel, byRole, chains, costOfChats, crewChats, daily, dispatchRepos, dispatches, firstTaskOf, ingest, listTables, openDb, repos, sessions, summary, tableCsv, tablePage } = crewDb;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // Fixed allow-list: only these two files are ever served.
@@ -55,14 +55,25 @@ const AGENT_STATUS = { BAD_ID: 400, BAD_INPUT: 400, NOT_FOUND: 404, EXISTS: 409,
 
 // `project` in a request is a key of GET /api/projects: every stored folder of that repo, worktrees included.
 // `repo` stays one stored spelling.
-const projects = createProjects();
+const perDb = new WeakMap();
+const NO_DB = {};
+function projectsOf(db) {
+  const at = db ?? NO_DB;
+  if (!perDb.has(at)) perDb.set(at, createProjects({ listed: () => listedFolders(db) }));
+  return perDb.get(at);
+}
 
 // For the queries that compare the stored folder as text: the key becomes the spellings of its dispatches.
 const byProject = (query) => (db, opts) => {
   if (!opts.project) return query(db, opts);
-  const folders = repoTimes(db).map((r) => r.repo);
-  return query(db, { ...opts, repos: folders.filter((r) => projects.keyOf(r) === opts.project) });
+  const { keyOf } = projectsOf(db);
+  return query(db, { ...opts, repos: dispatchRepos(db).filter((r) => keyOf(r) === opts.project) });
 };
+
+// For the stores: lib/ looks at the disk of `repo`. One that a link takes to another machine is compared by
+// name instead, as its project is.
+const localRepo = (query) => (db, opts) =>
+  query(db, opts.repo && reachesNetwork(opts.repo) ? { ...opts, repo: undefined, project: keyFor(opts.repo) } : opts);
 
 // sessions() plus first_task: the task of each session's earliest dispatch (whole session, not the filter).
 function sessionsWithTask(db, opts) {
@@ -71,24 +82,33 @@ function sessionsWithTask(db, opts) {
   return rows.map((r) => ({ ...r, first_task: firstTask(r.id) }));
 }
 
-// The time of a backup, as lib/backup.mjs sorts them.
-const savedAt = (e) => Date.parse(e.last_ts) || e.source_mtime || 0;
+// The time of a backup, as lib/backup.mjs sorts them. 0 for one that no Date can hold.
+const savedAt = (e) => {
+  const at = Number(Date.parse(e.last_ts) || e.source_mtime);
+  return Math.abs(at) <= 8.64e15 ? at : 0;
+};
+
+// The saved chats and those with crew work, one row per id. at: the last activity in ms, 0 when unknown.
+function chatRows(db) {
+  const crew = new Map((db ? crewChats(db) : []).map((c) => [c.id, c]));
+  const saved = readIndex();
+  return [...new Set([...saved.keys(), ...crew.keys()])].map((id) => {
+    const entry = saved.get(id);
+    const work = crew.get(id);
+    return { id, entry, work, cwd: entry?.cwd || work?.repo || null, at: Math.max(entry ? savedAt(entry) : 0, Date.parse(work?.last) || 0) };
+  });
+}
 
 // GET /api/chats: the saved chats and those with crew work, one row per id, latest first. saved: false has no
 // stored copy (it may still run). The crew numbers cover the whole chat. q: title and folder, and the first
 // task where there is no copy. db null: not open yet, so only the saved ones and `starting`.
 function chats(db, { q = "", limit = 200, offset = 0, project, pricing }) {
-  const crew = new Map((db ? crewChats(db) : []).map((c) => [c.id, c]));
-  const saved = readIndex();
+  const { keyOf } = projectsOf(db);
   const firstTask = db ? firstTaskOf(db) : () => null;
   const needle = q.trim().toLowerCase();
   const has = (text) => String(text ?? "").toLowerCase().includes(needle);
-  let rows = [...new Set([...saved.keys(), ...crew.keys()])].map((id) => {
-    const entry = saved.get(id);
-    const work = crew.get(id);
-    return { id, entry, work, cwd: entry?.cwd || work?.repo || null, at: Math.max(entry ? savedAt(entry) : 0, Date.parse(work?.last) || 0) };
-  });
-  if (project) rows = rows.filter((r) => projects.keyOf(r.cwd) === project);
+  let rows = chatRows(db);
+  if (project) rows = rows.filter((r) => keyOf(r.cwd) === project);
   if (needle) rows = rows.filter((r) => has(r.cwd) || has(r.entry ? r.entry.title : firstTask(r.id)));
   rows.sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : 1));
   const page = rows.slice(offset, offset + limit);
@@ -98,7 +118,7 @@ function chats(db, { q = "", limit = 200, offset = 0, project, pricing }) {
     saved: !!entry,
     title: entry?.title || null,
     cwd,
-    project: projects.keyOf(cwd),
+    project: keyOf(cwd),
     first_ts: entry?.first_ts ?? work?.started ?? null,
     last_ts: entry?.last_ts ?? null, // of the saved copy; `last` also counts crew work
     last: at ? new Date(at).toISOString() : null,
@@ -126,7 +146,8 @@ const userConfig = () => loadConfig(parse(logDir()).root);
 function summaryWithBudget(db, opts) {
   const out = summary(db, opts);
   const chosen = opts.repo ?? opts.project;
-  const repo = chosen ? listedRepo(db, chosen) : null;
+  const listed = chosen ? listedRepo(db, chosen) : null;
+  const repo = listed && existsSync(listed) ? listed : null; // the file of a folder above is not its own
   const b = (repo ? loadConfig(repo) : userConfig()).budget;
   if (b && (b.session_usd !== undefined || b.daily_usd !== undefined)) {
     const midnight = new Date();
@@ -174,13 +195,14 @@ function storeRepos(db) {
 
 // The rows that a request asks for: of its repo or project plus global, else all. read(opts): a list function
 // of lib/, which gives `repo` its meaning.
-function scoped(read, { repo, project }) {
+function scoped(db, read, { repo, project }) {
   if (!project) return read({ repo, all: !repo });
-  return read({ all: true }).filter((r) => r.scope === "global" || projects.keyOf(r.repo) === project);
+  const { keyOf } = projectsOf(db);
+  return read({ all: true }).filter((r) => r.scope === "global" || keyOf(r.repo) === project);
 }
 
 // How many rows belong to the repos that the request leaves out. Global rows are never among them.
-const elsewhere = (read, where) => (where.repo || where.project ? read({ all: true }).length - scoped(read, where).length : 0);
+const elsewhere = (db, read, where) => (where.repo || where.project ? read({ all: true }).length - scoped(db, read, where).length : 0);
 
 // counts=1 adds `counts` (ideas by status, notes, done todos of the last days) and `elsewhere` (what waits in
 // the other repos). Read without a token: neither says anything about findings.
@@ -192,17 +214,17 @@ function project(db, { counts, ...where }) {
   const readPending = (o) => (hasTable(db, "memory") ? listMemories(db, { ...o, pending: true }) : []);
   const readRules = (o) => (hasTable(db, "rule") ? listRules(db, o) : []);
   const since = new Date(Date.now() - TODO_KEEP_DAYS * 86_400_000).toISOString();
-  const done = scoped((o) => readTodos({ ...o, done: true }), where)
+  const done = scoped(db, (o) => readTodos({ ...o, done: true }), where)
     .filter((r) => r.done_at >= since)
     .sort((a, b) => b.done_at.localeCompare(a.done_at) || b.id - a.id);
-  const todos = [...scoped(readTodos, where), ...done.slice(0, DONE_TODOS_MAX)].map(todoOut);
+  const todos = [...scoped(db, readTodos, where), ...done.slice(0, DONE_TODOS_MAX)].map(todoOut);
   if (hasTable(db, "memory")) {
-    memories = scoped((o) => listMemories(db, { ...o, pending: false }), where).map(memoryOut);
-    pending = scoped(readPending, where)
+    memories = scoped(db, (o) => listMemories(db, { ...o, pending: false }), where).map(memoryOut);
+    pending = scoped(db, readPending, where)
       .sort((a, b) => String(b.created ?? "").localeCompare(String(a.created ?? "")) || b.id - a.id)
       .map(memoryOut);
   }
-  const rules = scoped(readRules, where).map(ruleOut);
+  const rules = scoped(db, readRules, where).map(ruleOut);
   const out = { repos: [...repos].sort(), todos, memories, pending, rules };
   if (!counts) return out;
   const found = ideasOf(db, where).ideas;
@@ -214,9 +236,9 @@ function project(db, { counts, ...where }) {
       done_todos: done.length,
     },
     elsewhere: {
-      rules: elsewhere((o) => readRules(o).filter((r) => r.status === "pending"), where),
-      memories: elsewhere(readPending, where),
-      todos: elsewhere(readTodos, where),
+      rules: elsewhere(db, (o) => readRules(o).filter((r) => r.status === "pending"), where),
+      memories: elsewhere(db, readPending, where),
+      todos: elsewhere(db, readTodos, where),
     },
   };
 }
@@ -226,7 +248,8 @@ function ideasOf(db, { repo, project }) {
   if (!hasTable(db, "idea")) return { rounds: [], ideas: [] };
   if (!project) return listIdeas(db, { repo, all: !repo });
   const all = listIdeas(db, { all: true });
-  const rounds = all.rounds.filter((r) => r.repo === null || projects.keyOf(r.repo) === project);
+  const { keyOf } = projectsOf(db);
+  const rounds = all.rounds.filter((r) => r.repo === null || keyOf(r.repo) === project);
   const ids = new Set(rounds.map((r) => r.id));
   return { rounds, ideas: all.ideas.filter((i) => ids.has(i.round_id)) };
 }
@@ -234,7 +257,7 @@ function ideasOf(db, { repo, project }) {
 // GET /api/ideas
 const ideas = (db, opts) => ({ repos: [...storeRepos(db)].sort(), ...ideasOf(db, opts) });
 
-const notesOf = (db, opts) => (hasTable(db, "note") ? scoped((o) => listNotes(db, o), opts) : []);
+const notesOf = (db, opts) => (hasTable(db, "note") ? scoped(db, (o) => listNotes(db, o), opts) : []);
 
 // GET /api/notes: the notes of a repo or project plus global, else all, newest first. Nothing writes them here.
 const NOTE_KEYS = ["id", "scope", "repo", "kind", "text", "category", "importance", "keywords", "created", "updated", "last_used", "hits", "expires"];
@@ -286,13 +309,13 @@ function findings(db, { counts, ...where }) {
   const stored = hasTable(db, "finding");
   const read = (o) => (stored ? listFindings(db, { ...o, full: true }).findings : []);
   const repos = stored ? db.prepare("SELECT DISTINCT repo FROM finding WHERE repo<>''").all().map((r) => r.repo).sort() : [];
-  const found = scoped(read, where);
+  const found = scoped(db, read, where);
   const serious = (o) => read(o).filter((f) => f.status === "open" && ["critical", "high"].includes(f.severity));
   return {
     repos,
     counts: Object.fromEntries(FINDING_STATUSES.map((s) => [s, found.filter((f) => f.status === s).length])),
     findings: found,
-    ...(counts ? { elsewhere: { findings: elsewhere(serious, where) } } : {}),
+    ...(counts ? { elsewhere: { findings: elsewhere(db, serious, where) } } : {}),
   };
 }
 
@@ -413,7 +436,10 @@ function writeRule(db, res, rp, method, body) {
       if (body.scope === "repo") {
         const listed = listedRepo(db, body.repo ?? "");
         if (!listed) return bad("repo must be one of the repos the dashboard lists");
-        repo = repoRoot(listed); // the root is what a chat loads rules for
+        if (!existsSync(listed)) return bad("the folder of this repo no longer exists");
+        const top = repoTop(listed); // the root is what a chat loads rules for
+        repo = realDir(mainRepo(top) ?? top); // its real name: every other name of the folder leads to it
+        if (rooted(canonRepo(repo)) !== canonRepo(repo)) return bad("a drive cannot have rules of its own: a chat there may not load them");
       }
       const { text, why, audience, scope } = body;
       return sendJson(res, 201, ruleOut(addRule(db, { text, why, audience, scope, repo, status: "active" })));
@@ -437,32 +463,37 @@ function writeRule(db, res, rp, method, body) {
   }
 }
 
-// The listed repos: those of the Project tab, of the dispatches and of the backed up chats, each with the time
-// of its last chat in ms (0: none).
-function listedTimes(db) {
-  const times = new Map();
-  const add = (folder, at) => {
-    if (typeof folder !== "string" || !isAbsolute(folder) || isNetworkPath(folder)) return;
-    times.set(folder, Math.max(times.get(folder) ?? 0, at));
-  };
-  for (const r of repoTimes(db)) add(r.repo, Date.parse(r.last) || 0);
-  for (const e of readIndex().values()) add(e.cwd, savedAt(e));
-  for (const r of storeRepos(db)) add(r, 0);
-  return times;
+// The listed repos, as stored: those of the Project tab, of the dispatches and of the backed up chats. Without a
+// db, only the last ones.
+function listedFolders(db) {
+  const stored = [...(db ? [...dispatchRepos(db), ...storeRepos(db)] : []), ...[...readIndex().values()].map((e) => e.cwd)];
+  return new Set(stored.filter((r) => typeof r === "string" && isAbsolute(rooted(r)) && !isNetworkPath(r)));
 }
-const listedRepos = (db) => [...listedTimes(db).keys()];
+
+// GET /api/projects. The time of a folder is that of its last chat in GET /api/chats.
+function projectList(db) {
+  const times = new Map([...listedFolders(db)].map((r) => [r, 0]));
+  for (const { cwd, at } of chatRows(db)) if (cwd) times.set(cwd, Math.max(times.get(cwd) ?? 0, at));
+  return projectsOf(db).list(times);
+}
 
 // The listed repo that `given` names, by its folder or its project key, or null. The request only selects one
 // of them; it is never used as a path of its own. A key gives the top of the listed folder's own repo: the
-// repo of that name when it is listed, else a worktree of it.
+// repo of that name when it is listed, else a worktree of it. Never one that a link takes to another machine.
+// A folder that is gone comes only when its own name was given: the caller checks.
 function listedRepo(db, given) {
-  if (given.length > 1000 || !isAbsolute(given) || isNetworkPath(given)) return null;
-  const key = canonRepo(given);
-  const listed = listedRepos(db);
-  const exact = listed.find((r) => canonRepo(r) === key);
-  if (exact) return exact;
-  const roots = listed.map((r) => projects.find(r)).filter((p) => p.key === key).map((p) => p.root);
-  return roots.find((r) => canonRepo(r) === key) ?? roots[0] ?? null;
+  const path = rooted(given);
+  if (path.length > 1000 || !isAbsolute(path) || isNetworkPath(path)) return null;
+  const name = canonRepo(path);
+  const listed = [...listedFolders(db)].map((r) => resolve(rooted(r)));
+  const { find } = projectsOf(db);
+  const named = (folders) => folders.find((r) => canonRepo(r) === name);
+  let repo = named(listed);
+  if (!repo) {
+    const roots = listed.map(find).filter((p) => p.key === keyFor(path) && !reachesNetwork(p.root) && existsSync(p.root)).map((p) => p.root);
+    repo = named(roots) ?? roots[0];
+  }
+  return repo && !reachesNetwork(repo) ? repo : null;
 }
 
 // GET /api/context: what a new chat of a repo would be given (lib/preview.mjs). Reads only: no ingest.
@@ -483,10 +514,10 @@ async function handleContext(db, res, url) {
 // Saved chats are files: this one also answers while there is no db. It is the only one with pages.
 const CHATS_ROUTE = "/api/chats";
 const ROUTES = {
-  "/api/project": project,
-  "/api/ideas": ideas,
-  "/api/notes": notes,
-  "/api/projects": (db) => projects.list(listedTimes(db)),
+  "/api/project": localRepo(project),
+  "/api/ideas": localRepo(ideas),
+  "/api/notes": localRepo(notes),
+  "/api/projects": projectList,
   [CHATS_ROUTE]: chats,
   "/api/summary": byProject(summaryWithBudget),
   "/api/chains": byProject(chains),
@@ -554,9 +585,9 @@ function parseQuery(params, { paged = false } = {}) {
   if (project !== null && project !== "") {
     const bad = (error) => ({ error, code: "BAD_INPUT" });
     if (project.length > 1000) return bad("project must be at most 1000 characters");
-    if (!isAbsolute(project) || isNetworkPath(project)) return bad("project must be a key from GET /api/projects");
+    if (!isAbsolute(rooted(project)) || isNetworkPath(project)) return bad("project must be a key from GET /api/projects");
     if (opts.repo) return bad("give repo or project, not both");
-    opts.project = canonRepo(project); // compared with keys only, never used as a path
+    opts.project = keyFor(project); // compared with keys only, never used as a path
   }
   if (params.get("counts") === "1") opts.counts = true;
   if (paged) {
@@ -598,7 +629,8 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
   const assetRoutes = createAssetRoutes({
     knownRepos() {
       if (!currentDb) throw Object.assign(new Error("starting"), { code: "STARTING" });
-      return listedRepos(currentDb);
+      const { find } = projectsOf(currentDb);
+      return [...listedFolders(currentDb)].map(rooted).filter((r) => !find(r).away); // the routes read them
     },
     guard: writeRefusal,
     origin: originRefusal,
@@ -1032,7 +1064,7 @@ export function createDashboardServer({ db, maxRawBytes = MAX_RAW_VIEW_BYTES, to
       const parsed = parseQuery(url.searchParams);
       if (parsed.error) return parsed.code ? coded(res, 400, parsed.code, parsed.error) : fail(res, 400, parsed.error);
       try {
-        return sendJson(res, 200, findings(currentDb, parsed.opts));
+        return sendJson(res, 200, localRepo(findings)(currentDb, parsed.opts));
       } catch (e) {
         console.error("query failed: " + (e?.message ?? String(e)));
         return fail(res, 500, "query failed");

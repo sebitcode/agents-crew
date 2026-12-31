@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
-import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, posix, relative, resolve, sep, win32 } from "node:path";
 
 // git settings for every child, by environment so that they beat the repo's own config: no implicit
 // bare repository (a clone can ship one as a plain folder) and no fsmonitor command. Appended after the
@@ -263,7 +263,7 @@ export function gitDir(root) {
   const line = gitLine(dir);
   if (!line.startsWith("gitdir:")) throw new Error(`not a gitdir file: ${dir}`);
   const target = resolve(root, line.slice("gitdir:".length).trim());
-  if (onNetwork(target) && !onNetwork(root)) throw new Error(`git folder on another machine: ${dir}`);
+  if (reachesNetwork(target) && !reachesNetwork(root)) throw new Error(`git folder on another machine: ${dir}`);
   return target;
 }
 
@@ -282,6 +282,45 @@ export function repoTop(start) {
 
 // \\server, //server, \\?\UNC\ and \\.\ : another machine or a device, by its name alone.
 const onNetwork = (p) => /^[\\/]{2}/.test(p);
+
+const MAX_LINKS = 40;
+
+// Whether a path is, or leads through a link to, another machine or a device. It reads the text of each link
+// on the way and follows none, so that host is not contacted. In doubt (too many links, a part that cannot be
+// read) yes. A mapped drive has no link to read: it counts as local.
+export function reachesNetwork(path) {
+  const away = (p) => onNetwork(p) || /^[\\/]\?\?[\\/]/.test(p);
+  const full = resolve(path);
+  if (away(path) || away(full)) return true;
+  let at = parse(full).root; // what is known to be real and local
+  let parts = full.slice(at.length).split(sep);
+  let links = 0;
+  while (parts.length) {
+    const part = parts.shift();
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      at = dirname(at);
+      continue;
+    }
+    const next = join(at, part);
+    let target;
+    try {
+      target = lstatSync(next).isSymbolicLink() ? readlinkSync(next) : null;
+    } catch (error) {
+      return !["ENOENT", "ENOTDIR"].includes(error.code);
+    }
+    if (target === null) {
+      at = next;
+      continue;
+    }
+    if (away(target) || ++links > MAX_LINKS) return true;
+    // Windows takes "x\\.." out of a target by name; elsewhere it is the parent of what x leads to.
+    if (process.platform === "win32") target = resolve(at, target);
+    if (isAbsolute(target)) at = parse(target).root;
+    parts = [...(isAbsolute(target) ? target.slice(at.length) : target).split(sep), ...parts];
+  }
+  return false;
+}
 
 const nameKey = (p) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
 
@@ -305,13 +344,13 @@ export function mainRepo(root) {
     if (!lstatSync(dotGit).isFile()) return null;
     // Paths a repo wrote: never follow one to another machine.
     const near = (path) => {
-      if (onNetwork(path) && !onNetwork(resolve(root))) throw new Error("network path");
+      if (reachesNetwork(path) && !reachesNetwork(resolve(root))) throw new Error("network path");
       return path;
     };
-    const named = (dir, file) => near(resolve(dir, gitLine(join(dir, file))));
+    const named = (dir, file) => near(resolve(dir, gitLine(near(join(dir, file)))));
     const entry = near(gitDir(root));
     const common = named(entry, "commondir");
-    if (basename(common) !== ".git" || !samePath(dirname(entry), join(common, "worktrees"))) return null;
+    if (basename(common) !== ".git" || !samePath(dirname(entry), near(join(common, "worktrees")))) return null;
     return samePath(named(entry, "gitdir"), dotGit) ? dirname(common) : null;
   } catch {
     return null;
