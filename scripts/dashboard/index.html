@@ -111,6 +111,11 @@ tr.sel td{background:var(--raised)}
   .t-fit .t-one .sub{display:inline;margin-left:6px}
   .t-fit tr.a-idle td.num~td.num{display:none}
 }
+/* Narrower, the numbers wrap: in columns, so that none is alone on a line. */
+@container (max-width:420px){
+  #a-table td.num{min-width:calc((100% - 28px)/3)}
+  #model-table td.num{min-width:calc(50% - 7px)}
+}
 .badge{display:inline-flex;gap:4px;align-items:center;border:1px solid currentColor;border-radius:999px;padding:0 8px;font-size:12px;font-weight:500;white-space:nowrap}
 .badge.done{color:var(--done)}.badge.blocked{color:var(--blocked)}.badge.running{color:var(--running)}.badge.stale{color:var(--stale)}.badge.not_started{color:var(--nostart)}.badge.other{color:var(--muted)}.badge.off{color:var(--muted);border-style:dashed}
 .reason{color:var(--blocked);display:block;margin-top:2px}
@@ -122,6 +127,7 @@ tr.sel td{background:var(--raised)}
 .chart{width:100%;height:auto;display:block}
 .chart .bar-d{fill:var(--accent)}.chart .bar-t{fill:var(--tokens)}
 .chart text{fill:var(--muted);font:10px var(--font)}
+.chart.chart-s text{font-size:12px}
 .chart line{stroke:var(--line-control);stroke-width:1}
 .chart-h{margin:8px 0 0;font-size:12px;font-weight:400}
 details{margin-top:12px}
@@ -352,7 +358,7 @@ button.ln-b:focus-visible{outline-offset:-2px}
   .sx:not(.sx-open):not(.sx-none) .sx-list{display:none}
   .sx .sx-days{max-height:60vh;columns:auto}
   .sx .sx-pick{display:flex}
-  .sx.sx-none .sx-pick{display:none}
+  .sx.sx-none .sx-chat{display:none}
 }
 /* A small screen: the bar scrolls away. While a find is active, the find row and its counter stay. */
 @media (max-width:640px),(max-height:620px){
@@ -396,6 +402,9 @@ button.ln-b:focus-visible{outline-offset:-2px}
 .a-id{overflow-wrap:anywhere}
 #a-body th{font-size:inherit;font-weight:400;color:var(--fg);white-space:normal}
 #a-body tr.a-off th{color:var(--muted)}
+#a-body tr[hidden]{display:none}
+#a-more{margin-top:8px}
+#a-more[hidden]{display:none}
 #a-body .a-idle td.num{color:var(--muted)}
 .a-badges{display:inline-flex;flex-wrap:wrap;gap:4px 6px;align-items:center;margin-left:8px}
 .a-badges:empty{display:none}
@@ -530,7 +539,7 @@ button.ln-b:focus-visible{outline-offset:-2px}
 .n-head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:4px}
 .n-head #p-q{margin-left:auto}
 .n-num{color:var(--muted);font-weight:500}
-.n-tab{margin-left:6px;padding:0 7px;border-radius:999px;background:var(--raised);border:1px solid var(--line-control);color:var(--fg);font-size:12px;font-variant-numeric:tabular-nums}
+.n-tab{margin-left:2px;padding:0 7px;border-radius:999px;background:var(--raised);border:1px solid var(--line-control);color:var(--fg);font-size:12px;font-variant-numeric:tabular-nums}
 .n-tab[hidden]{display:none}
 .n-list{list-style:none;margin:0;padding:0}
 .n-list[hidden]{display:none}
@@ -562,7 +571,8 @@ button.ln-b:focus-visible{outline-offset:-2px}
   .n-list>li>.n-type{padding:0}
   .n-more{margin-left:0}
   .p-root .p-item.p-rule{grid-template-columns:minmax(0,1fr)}
-  .p-item.p-rule>button{justify-self:start}
+  .p-item.p-rule>:is(button,.r-acts){justify-self:start}
+  .p-item.p-rule>.r-acts{margin-left:-8px}
 }
 /* Project: rules, todos and memories. Same tokens; every class starts with p- to leave the other places alone. */
 .p-root{container-type:inline-size}
@@ -626,7 +636,6 @@ button.ln-b:focus-visible{outline-offset:-2px}
 .p-root button.p-open:hover{color:var(--accent)}
 .p-clip{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .p-root button.p-sm,.p-toast button.p-sm{min-height:32px;padding:2px 10px;font-size:12px}
-.p-trigs{display:flex;flex-wrap:wrap;gap:4px 6px;margin-top:2px}
 .p-trig{font:12px/1.6 var(--mono);background:var(--raised);border-radius:4px;padding:0 6px;overflow-wrap:anywhere;max-width:100%}
 .p-more{grid-column:1/-1;background:var(--raised);border-radius:var(--r-sm);padding:10px 12px;display:grid;gap:8px}
 .p-more p{margin:0;overflow-wrap:anywhere}
@@ -802,6 +811,8 @@ button.ln-b:focus-visible{outline-offset:-2px}
   .as-bar{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:end}
   .as-bar label{display:flex;flex-direction:column;align-items:stretch;gap:2px}
   .as-bar select,.as-bar input[type=search]{width:100%;max-width:100%}
+  .as-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .as-grid>.as-wide{grid-column:1/-1}
 }
 @media (pointer:coarse){.as-bar input[type=search],.as .as-card .as-acts button{min-height:44px}}
 </style>
@@ -811,13 +822,14 @@ button.ln-b:focus-visible{outline-offset:-2px}
   <header>
     <h1>Agents Crew</h1>
     <div class="tabs" role="tablist" aria-label="Dashboard views">
-      <button type="button" role="tab" id="tab-project" aria-selected="true" aria-controls="view-project" tabindex="0">Project<span class="n-tab" id="n-tab" hidden><span id="n-tab-n"></span><span class="sr"> need you</span></span></button>
+      <button type="button" role="tab" id="tab-project" aria-selected="true" aria-controls="view-project" tabindex="0">Project <span class="n-tab" id="n-tab" hidden><span id="n-tab-n"></span><span class="sr"> need you</span></span></button>
       <button type="button" role="tab" id="tab-chats" aria-selected="false" aria-controls="view-chats" tabindex="-1">Chats</button>
       <button type="button" role="tab" id="tab-crew" aria-selected="false" aria-controls="view-crew" tabindex="-1">Crew</button>
     </div>
     <label class="head-repo" for="repo">Repo <select id="repo"><option value="">All repos</option></select></label>
     <div class="head-actions">
-      <span class="muted" id="updated" aria-live="polite">Not loaded yet</span>
+      <span class="muted" id="updated">Not loaded yet</span>
+      <span class="sr" id="updated-said" role="status"></span>
       <button type="button" id="refresh">Refresh</button>
       <label><input type="checkbox" id="auto" checked aria-label="Auto-refresh every 15 seconds"> Auto</label>
     </div>
@@ -1219,6 +1231,7 @@ button.ln-b:focus-visible{outline-offset:-2px}
           <thead><tr><th scope="col">Agent</th><th scope="col" class="num">Runs</th><th scope="col" class="num">Blocked</th><th scope="col" class="num">Tokens</th><th scope="col" class="num">Cost</th><th scope="col" class="num">Avg</th><th scope="col">Actions</th></tr></thead>
           <tbody id="a-body"></tbody>
         </table>
+        <button type="button" id="a-more" hidden></button>
       </div>
       </div>
     </div>
@@ -1226,7 +1239,7 @@ button.ln-b:focus-visible{outline-offset:-2px}
       <h3 class="ln-h"><button type="button" class="ln-b" id="ln-day" aria-expanded="false" aria-controls="lb-day"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Per day</span> <span class="ln-c" id="lc-day"></span></span></button></h3>
       <div class="ln-body" id="lb-day" hidden>
         <div id="le-day" role="alert"></div>
-        <p class="muted n-state" id="day-none" hidden>No runs in this time.</p>
+        <p class="muted n-state" id="day-none">Loading…</p>
         <div id="charts"></div>
         <details id="day-values" hidden>
           <summary>Show the values as a table</summary>
@@ -1238,7 +1251,7 @@ button.ln-b:focus-visible{outline-offset:-2px}
       <h3 class="ln-h"><button type="button" class="ln-b" id="ln-models" aria-expanded="false" aria-controls="lb-models"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>By model</span> <span class="ln-c" id="lc-models"></span></span></button></h3>
       <div class="ln-body" id="lb-models" hidden>
         <div id="le-models" role="alert"></div>
-        <p class="muted n-state" id="models-none" hidden>No runs in this time.</p>
+        <p class="muted n-state" id="models-none">Loading…</p>
         <div class="t-fit"><table id="model-table" aria-labelledby="ln-models"></table></div>
       </div>
     </div>
@@ -1246,7 +1259,7 @@ button.ln-b:focus-visible{outline-offset:-2px}
       <h3 class="ln-h"><button type="button" class="ln-b" id="ln-retries" aria-expanded="false" aria-controls="lb-retries"><svg class="sx-ic ln-chev" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5"/></svg><span class="ln-w"><span>Retries</span> <span class="ln-c" id="lc-retries"></span></span></button></h3>
       <div class="ln-body" id="lb-retries" hidden>
         <div id="le-retries" role="alert"></div>
-        <div id="chains"></div>
+        <div id="chains"><p class="muted n-state">Loading…</p></div>
       </div>
     </div>
     <div class="ln">

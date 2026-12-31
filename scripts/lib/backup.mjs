@@ -996,7 +996,7 @@ export function injectedContext(text, entries, { itemMax = ENTRY_TEXT_MAX, total
     return { n: position(x), event: x.event, source: source.slice(0, 300), kind: x.kind, text: c.text, ...(c.truncated ? { cut: true } : {}) };
   });
   if (items.length) return { items };
-  return { items, note: codex ? "this Codex rollout records no injected context" : "this transcript records no injected context" };
+  return { items, note: "This chat records no received context." };
 }
 
 // Plain-text rendering for the CLI: one block per entry.

@@ -1,6 +1,6 @@
 {
   "name": "agents-crew",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Makes the main agent a lead orchestrator that plans, builds and verifies each task in crew phases.",
   "author": {
     "name": "Sebastian"

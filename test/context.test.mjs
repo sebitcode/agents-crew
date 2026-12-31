@@ -435,7 +435,7 @@ test("injected context: order, source, position and no change to the other answe
     assert.deepEqual([page.total, page.items.length, page.items[0].text], [9, 1, "from settings"]);
 
     const old = (await app.get("/api/backup/context", { id: "without" })).body;
-    assert.deepEqual([old.total, old.items, old.note], [0, [], "this transcript records no injected context"]);
+    assert.deepEqual([old.total, old.items, old.note], [0, [], "This chat records no received context."]);
 
     assert.equal((await app.get("/api/backup/context", { id: "../x" })).status, 400);
     assert.equal((await app.get("/api/backup/context", { id: "nope" })).status, 404);
@@ -475,7 +475,7 @@ test("injected context of a Codex rollout: developer and harness messages", () =
     ],
   );
   const bare = [line({ type: "session_meta", payload: {} }), msg("user", "hello there")].join("\n");
-  assert.deepEqual(bk.injectedContext(bare, bk.normalizeEntries(bare)), { items: [], note: "this Codex rollout records no injected context" });
+  assert.deepEqual(bk.injectedContext(bare, bk.normalizeEntries(bare)), { items: [], note: "This chat records no received context." });
 });
 
 // ---- golden texts ----

@@ -4,6 +4,7 @@ import { runInNewContext } from "node:vm";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { validateConfigData } from "../scripts/hooks/lib.mjs";
 import { repoUrl, rmTemp, sqliteAvailable, tempDir } from "./helpers.mjs";
 
 const HAS_SQLITE = await sqliteAvailable();
@@ -1181,7 +1182,9 @@ async function openPage(server, { key = "token", hash = "", files = true, stored
     return reply(200, []);
   };
   let tick = () => {};
-  const window = { isSecureContext: true, matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener() {}, innerHeight: 800, scrollX: 0, scrollY: 0,
+  const heard = {};
+  const window = { isSecureContext: true, matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener(type, fn) { (heard[type] ??= []).push(fn); }, innerWidth: 1280,
+    resize(width) { window.innerWidth = width; (heard.resize ?? []).forEach((fn) => fn()); }, innerHeight: 800, scrollX: 0, scrollY: 0,
     scrollTo(x, y) { window.scrollY = y; }, scrollBy(x, y) { window.scrollY += y; } };
   runInNewContext(readFileSync(new URL(repoUrl("scripts/dashboard/app.js")), "utf8"), {
     document: doc, window, requestAnimationFrame: (fn) => setTimeout(fn, 0), cancelAnimationFrame: clearTimeout,
@@ -1327,7 +1330,7 @@ test("assets: hostile names stay text, a foreign src is refused, @path is quoted
   await ui.settle();
   assert.deepEqual(ui.copied, [`@"${hostile}"`, "@b.png"]);
   assert.equal(ui.calls.find((c) => c.path.startsWith("/api/assets?")).opts.headers["X-Crew-Token"], "token");
-  assert.equal(ui.$("as-hidden").textContent, "2 hidden: possible secrets or linked files.");
+  assert.equal(ui.$("as-hidden").textContent, "2 not shown: possible secrets or linked files.");
   assert.match(ui.$("as-truncated").textContent, /first 5,000/);
   const [tile] = ui.find(third, "button");
   assert.equal(tile.textContent, "mdShow text");
@@ -1371,7 +1374,7 @@ test("assets: filters make the query, and the empty, no-match, no-git and no-key
   const locked = await openPage({ items: [] }, { key: "" });
   assert.equal(locked.$("as-locked").hidden, false);
   assert.equal(locked.$("as-main").hidden, true);
-  assert.equal(locked.$("lc-files").textContent, "hidden");
+  assert.equal(locked.$("lc-files").textContent, "not shown");
   assert.equal(locked.queries().length, 0);
 });
 
@@ -1699,7 +1702,7 @@ test("page: the read-only note is on screen once, and goes away with the key", a
   assert.match(ui.$("ro-note").textContent, /crew server open/);
   const others = [...ui.byId].filter(([id, n]) => id !== "ro-note" && !n.parentNode && /crew server open/.test(n.textContent));
   assert.deepEqual(others.map(([id]) => id), []);
-  assert.deepEqual([ui.$("lc-findings").textContent, ui.$("find-main").hidden, ui.$("find-locked").hidden], ["hidden", true, false]);
+  assert.deepEqual([ui.$("lc-findings").textContent, ui.$("find-main").hidden, ui.$("find-locked").hidden], ["not shown", true, false]);
   const keyed = await openPage({}, {});
   assert.equal(keyed.$("ro-note").textContent, "");
 });
@@ -1965,7 +1968,7 @@ test("crew: four figures, and under them only what is above 0", async () => {
   ]);
   o.summary = { sessions: 0, dispatches: 0, tokens: 0, done: 0 };
   await ui.auto();
-  assert.deepEqual([ui.$("kpis").hidden, ui.$("empty").textContent], [true, "The crew did not run in this time. Choose a longer one in Since, or all repos."]);
+  assert.deepEqual([ui.$("kpis").hidden, ui.$("empty").textContent], [true, "No crew runs in this range. Try a longer range or all repos. Only Claude Code runs are recorded, not Codex or OpenCode ones."]);
 });
 
 test("crew: another time or repo takes the old numbers away at once, and open lines stay open", async () => {
@@ -1985,6 +1988,16 @@ test("crew: another time or repo takes the old numbers away at once, and open li
   // Rows can be blocks on a small screen: the roles and the names of the columns are in the cells.
   assert.deepEqual(row, ["row", "cell Model", "cell Runs", "cell Tokens", "cell Cost", "cell Avg", "cell Share"]);
   assert.ok(ui.calls.some((c) => c.path === "/api/models?project=c%3A%2Fx"), "all time sends no since");
+});
+
+test("crew: the charts are drawn again when the width of the window changes", async () => {
+  const ui = await openCrew(crewData({ days: [{ day: "2026-12-30", dispatches: 2, tokens: 5 }] }), "day");
+  const widths = () => ui.find(ui.$("charts"), "svg").map((s) => s.attrs.viewBox);
+  assert.deepEqual(widths(), ["0 0 720 140", "0 0 720 140"]);
+  ui.window.resize(360);
+  assert.deepEqual(widths(), ["0 0 300 140", "0 0 300 140"]);
+  ui.window.resize(1280);
+  assert.deepEqual(widths(), ["0 0 720 140", "0 0 720 140"]);
 });
 
 test("crew: an answer for the old time that comes late is not shown", async () => {
@@ -2135,7 +2148,7 @@ test("needs you: what waits is on top, in order and only there; the number leave
   assert.equal(ui.$("n-tab-n").textContent, "5");
   assert.equal(ui.$("needs-more").textContent, "4 more in other repos");
   // The whole text and its effect, before it can be approved.
-  assert.match(ui.$("n-rules").textContent, /Rule 1.*Reason 1.*Every agent it is for reads it/);
+  assert.match(ui.$("n-rules").textContent, /Rule 1.*Reason 1.*Read at the start of every chat, by the orchestrator and all agents\./);
   assert.match(ui.$("n-memories").textContent, /Memory 5.*Because 5.*Loads when a session opens/);
   await click(ui, "needs-more");
   assert.equal(ui.$("repo").value, "");
@@ -2365,11 +2378,17 @@ test("needs you: Details opens a finding like its title does", async () => {
 });
 
 test("project: a line does not say again what its heading or its group says", async () => {
-  const o = needsServer({ rules: [pRule(1, { status: "active" }), pRule(2, { status: "active" })], memories: [pMemory(3), pMemory(4, { triggers: [{ type: "always" }, { type: "path", value: "*.css" }] })] });
+  const o = needsServer({ rules: [pRule(1, { status: "active" }), pRule(2, { status: "active" })], memories: [pMemory(3), pMemory(4, { triggers: [{ type: "always" }, { type: "path", value: "*.css" }] }), pMemory(5, { triggers: [{ type: "topic", value: "map" }, { type: "topic", value: "clock" }] })],
+    pending: [pMemory(6, { triggers: [{ type: "session" }, { type: "role", value: "crew-ui" }] })] });
   const ui = await openNeeds(o);
   assert.doesNotMatch(ui.$("r-list").textContent, /Active \(/);
-  const chips = (key) => ui.$("p-rules").all().find((n) => n.attrs["data-item"] === key).all().filter((n) => n.className === "p-trig").map((n) => n.textContent);
-  assert.deepEqual([chips("M3"), chips("M4")], [[], ["On file: *.css"]]);
+  const loads = (key, box = "p-rules") => /Loads .*?(?=Approve|Remove|$)/.exec(ui.$(box).all().find((n) => n.attrs["data-item"] === key).textContent)?.[0];
+  assert.equal(loads("M3"), undefined);
+  assert.equal(loads("M4"), "Loads when your message names a file that matches: *.css");
+  assert.equal(loads("M5"), "Loads when your message mentions: map, clock");
+  assert.equal(ui.$("p-rules").textContent.match(/topic/gi).length, 1);
+  // One that waits is under no heading.
+  assert.equal(loads("M6", "n-memories"), "Loads when a session opens; subagents never get it; or when crew-ui starts");
   o.rules[1].status = "off";
   await ui.auto();
   assert.match(ui.$("r-list").textContent, /Active \(1\).*Off \(1\)/);
@@ -2556,4 +2575,223 @@ test("needs you: a message that comes or goes above the rows holds a press too",
   }
   await press(ui, "uap-1");
   assert.equal(o.writes.length, 1);
+});
+
+// ---- What the reviews of the three places found ----
+test("retries: a step opens its chat also when that belongs to another repo than the one shown", async () => {
+  const o = chatsServer({ chats: [chatRow("a"), chatRow("b", { project: "c:/y", cwd: "c:/y", runs: 2 })], runs: [chatRun("r2"), chatRun("r1")], entries: talk(2) });
+  const ui = await openPage(o, { files: false });
+  await pickRepo(ui, "c:/x");
+  await click(ui, "tab-crew");
+  await click(ui, "ln-retries");
+  ui.find(ui.$("chains"), "button")[0].fire("click");
+  await ui.settle();
+  await ui.settle();
+  assert.equal(ui.$("s-title").textContent, "Chat b");
+  assert.equal(ui.$("le-chats").textContent, "");
+  await ui.auto();
+  assert.equal(ui.$("s-title").textContent, "Chat b", "it stays open, though the list of this repo does not have it");
+  assert.equal(ui.$("repo").value, "c:/x");
+});
+
+test("chats: an open chat that loses its copy becomes one without a copy, and is not asked for again", async () => {
+  for (const at of ["sx-p-talk", "sx-p-work", "sx-p-got"]) {
+    const o = chatsServer({ chats: [chatRow("a", { runs: 1 })], runs: [chatRun("r1")], entries: talk(4) });
+    const ui = await openChats(o);
+    await openChat(ui, "a");
+    await click(ui, at);
+    const base = o.handle;
+    o.handle = (p) => (p.startsWith("/api/backup") ? 404 : base(p));
+    o.chats[0] = crewOnly("a", { runs: 1 });
+    const asked = backups(ui);
+    await ui.auto();
+    await ui.auto();
+    assert.equal(backups(ui), asked, at);
+    assert.equal(pane(ui), "work", at);
+    assert.equal(ui.$("sx-work-note").hidden, false, at);
+    assert.equal(ui.$("sx-p-talk").getAttribute("aria-disabled"), "true", at);
+    assert.equal(ui.$("le-chats").textContent, "", at);
+  }
+});
+
+test("chats: the header of a running chat without a copy follows the list", async () => {
+  const o = chatsServer({ chats: [crewOnly("b", { first_ts: ago(30), last: ago(29) })], runs: [chatRun("r1")] });
+  const ui = await openChats(o);
+  await openChat(ui, "b");
+  const facts = ui.$("sx-facts").textContent;
+  assert.match(ui.$("sx-work-note").textContent, /has no saved copy\./);
+  o.chats[0] = crewOnly("b", { first_ts: ago(30), last: ago(1), runs: 3, first_task: "Another task of b" });
+  await ui.auto();
+  assert.notEqual(ui.$("sx-facts").textContent, facts);
+  assert.equal(ui.$("s-title").textContent, "Another task of b");
+  assert.match(ui.$("sx-work-note").textContent, /no saved copy yet/);
+});
+
+test("needs you: the message about the limit of rules holds a press when it comes or goes", async () => {
+  const o = needsServer({ rules: [pRule(1), ...Array.from({ length: 15 }, (_, i) => pRule(20 + i, { status: "active" }))] });
+  const ui = await openNeeds(o);
+  await pause();
+  assert.equal(ui.$("needs-full").hidden, false);
+  o.rules[1].status = "off";
+  await ui.auto();
+  assert.equal(ui.$("needs-full").hidden, true);
+  await press(ui, "uap-1");
+  assert.deepEqual(o.writes, [], "the rows moved up just now");
+  await pause();
+  await press(ui, "uap-1");
+  assert.equal(o.writes.length, 1);
+});
+
+test("project: with Rules open the agents are asked for once per tick", async () => {
+  const ui = await openNeeds(needsServer({ rules: [pRule(1, { status: "active" })] }));
+  await click(ui, "ln-rules");
+  const from = ui.calls.length;
+  await ui.auto();
+  assert.equal(tick(ui, from).filter((p) => p === "/api/agents").length, 1);
+});
+
+test("crew: What a new chat gets offers no command that the file it writes to refuses", async () => {
+  const change = (key, value, from = null) => ({ key, value, default: null, from });
+  const changed = [change("routes.crew-ui.tier", "deep", "user"), change("models.fast", "haiku", "repo"), change("backup.keep_days", 14), change("backup.max_mb", 500), change("backup.enabled", true),
+    change("budget.daily_usd", 20), change("budget.warn_at", 0.9), change("notes.compact_step_tokens", 60000)];
+  for (const list of [changed, []]) {
+    const config = { changed: list, files: ["C:/u/.agents-crew/config.json"], warnings: [] };
+    const ui = await openCrew(crewData({ context: { off: null, blocks: [], excluded: [], differs: [], config, text: "", chars: 0, tokens_estimate: 0 } }), "context");
+    const offered = ui.find(ui.$("cx-config"), "code").map((n) => n.textContent).filter((t) => t.startsWith("crew config"));
+    assert.equal(offered.length, list.length || 1);
+    for (const command of offered) {
+      const [, key, value, repo] = /^crew config set (\S+) (\S+)( --repo)?$/.exec(command) ?? assert.fail(command);
+      const data = key.split(".").reduceRight((v, k) => ({ [k]: v }), /^[\d.]+$|^true$/.test(value) ? JSON.parse(value) : value);
+      assert.deepEqual(validateConfigData(data, repo ? "repo" : "user").warnings, [], command);
+      // A repo can only lower the budget of the user.
+      if (key.startsWith("budget.")) assert.equal(repo, undefined, command);
+    }
+    assert.ok(offered.some((c) => c.endsWith(" --repo")));
+    assert.doesNotMatch(ui.$("cx-config").textContent, /backups for/);
+  }
+});
+
+test("project: what was saved in a linked worktree says that it works only there", async () => {
+  const tree = { repo: "C:\\y\\sub" };
+  const o = needsServer({ rules: [pRule(1, tree)], pending: [pMemory(2, tree), pMemory(3)], memories: [pMemory(4, tree)], todos: [pTodo(5, tree), pTodo(6, { scope: "global", ...tree }), pTodo(7, { repo: "C:\\y" })],
+    findings: [pFinding(8, tree)], notes: [{ id: 9, kind: "fact", text: "Note 9", hits: 0, keywords: [], scope: "repo", created: day(1), ...tree }] });
+  for (const repo of ["", "c:/y"]) {
+    const ui = await openNeeds(o);
+    await pickRepo(ui, repo);
+    for (const n of ["memories", "notes"]) await click(ui, "ln-" + n);
+    const said = (id) => ["n-rules", "n-memories", "n-findings", "n-todos", "p-rules", "note-list"].flatMap((box) => ui.$(box).all()).find((n) => n.attrs["data-item"] === id).textContent;
+    for (const id of ["M2", "M4"]) assert.match(said(id), /worktree sub, loads only there/, id + repo);
+    for (const id of ["T5", "N9"]) assert.match(said(id), /worktree sub, shown only there/, id + repo);
+    // Rules and findings are shared by the worktrees; the others are of no worktree.
+    for (const id of ["R1", "F8", "M3", "T6", "T7"]) assert.doesNotMatch(said(id), /worktree/, id + repo);
+  }
+});
+
+test("project: a note that expired says that it is not loaded, one that will expire says when", async () => {
+  const note = (id, expires) => ({ id, kind: "fact", text: "Note " + id, hits: 0, keywords: [], scope: "repo", repo: "c:/x", created: day(90), expires });
+  const ui = await openNeeds(needsServer({ notes: [note(1, day(3)), note(2, day(-3)), note(3, null)] }));
+  await click(ui, "ln-notes");
+  const [gone, soon, never] = ui.$("note-list").childNodes.map((n) => n.textContent);
+  assert.match(gone, /expired, not loaded any more/);
+  assert.doesNotMatch(gone, /expires/);
+  assert.match(soon, /expires \S/);
+  assert.doesNotMatch(soon + never, /expired/);
+});
+
+test("crew: agents without runs wait behind one button, while others have some", async () => {
+  const all = [agent("crew-a"), agent("crew-b"), agent("crew-c"), agent("crew-d"), agent("crew-mine", { source: "user" }), agent("crew-off", { disabled: true })];
+  const shown = (ui) => ui.$("a-body").childNodes.filter((tr) => !tr.hidden).map((tr) => tr.attrs["data-agent"]).filter(Boolean).sort();
+  const o = crewData({ agents: all, roles: [role("crew-a"), role("crew-b")] });
+  const ui = await openCrew(o, "agents");
+  assert.deepEqual(shown(ui), ["crew-a", "crew-b", "crew-mine", "crew-off"]);
+  assert.equal(ui.$("a-more").textContent, "Show 2 more without runs");
+  ui.$("a-more").focus();
+  await click(ui, "a-more");
+  assert.equal(shown(ui).length, 6);
+  assert.equal(ui.doc.activeElement, agentButton(ui, "crew-c", "edit"));
+  await ui.auto();
+  assert.equal(shown(ui).length, 6, "a tick leaves them open");
+  ui.$("a-more").focus();
+  await click(ui, "a-more");
+  assert.equal(shown(ui).length, 4);
+  // One that was changed stays on screen, with the focus.
+  await click(ui, "a-more");
+  agentButton(ui, "crew-c", "toggle").fire("click");
+  await ui.settle();
+  ui.$("a-more").focus();
+  await click(ui, "a-more");
+  assert.deepEqual(shown(ui), ["crew-a", "crew-b", "crew-c", "crew-mine", "crew-off"]);
+  o.roles = [];
+  await ui.auto();
+  assert.equal(shown(ui).length, 6, "nobody has runs: all are listed");
+  assert.equal(ui.$("a-more").hidden, true);
+});
+
+test("chats: Crew work and Received keep the list next to them", async () => {
+  const ui = await openChats(chatsServer({ chats: [chatRow("a", { runs: 1 })], runs: [chatRun("r1")], entries: talk(4) }));
+  await openChat(ui, "a");
+  const view = [];
+  for (const id of ["sx-p-log", "sx-p-work", "sx-p-got", "sx-p-log"]) { await click(ui, id); view.push(ui.$("sx").getAttribute("data-view")); }
+  assert.deepEqual(view, ["log", "talk", "talk", "log"]);
+});
+
+test("findings: an opened one says the repo and the later times only when they add something", async () => {
+  const at = { created: day(5), updated: day(5), last_seen: day(5) };
+  const ui = await openNeeds(needsServer({ findings: [pFinding(1, at), pFinding(2, { ...at, last_seen: day(1) })] }));
+  const labels = (id) => ui.find(ui.doc.getElementById("find-body-" + id), "dt").map((n) => n.textContent).filter((t) => /Repo|Created|Updated|Last/.test(t));
+  await pickRepo(ui, "");
+  assert.deepEqual(labels(1), ["Repo", "Created"]);
+  assert.deepEqual(labels(2), ["Repo", "Created", "Last seen"]);
+  await pickRepo(ui, "c:/x");
+  assert.deepEqual(labels(2), ["Created", "Last seen"]);
+});
+
+test("sections: an error has Try again, which reads that section and keeps the focus", async () => {
+  const o = crewData({ models: [{ model: "opus", runs: 1, tokens: 5, avg_ms: 1000, cost_usd: 1 }], fail: "/api/models" });
+  const ui = await openCrew(o, "models");
+  const again = () => ui.button(ui.$("le-models"), "Try again");
+  again().focus();
+  again().fire("click");
+  await ui.settle();
+  assert.ok(again(), "it failed again, and says so again");
+  assert.equal(ui.doc.activeElement, ui.$("ln-models"));
+  o.fail = "";
+  const from = ui.calls.length;
+  again().fire("click");
+  await ui.settle();
+  assert.equal(ui.$("le-models").textContent, "");
+  assert.deepEqual(tick(ui, from).map((p) => p.split("?")[0]), ["/api/models"]);
+  // One that is always open has no line.
+  o.fail = "/api/summary";
+  await ui.auto();
+  ui.button(ui.$("le-runs"), "Try again").fire("click");
+  assert.equal(ui.doc.activeElement, ui.$("tab-crew"));
+});
+
+test("page: the time of the last update is said only after Refresh", async () => {
+  assert.doesNotMatch(/<span[^>]*id="updated"[^>]*>/.exec(PAGE_HTML)[0], /aria-live|role=/);
+  const ui = await openNeeds(needsServer());
+  await ui.auto();
+  assert.equal(ui.$("updated-said").textContent, "");
+  await click(ui, "refresh");
+  assert.match(ui.$("updated-said").textContent, /^Updated /);
+  ui.$("updated-said").textContent = "";
+  await ui.auto();
+  assert.equal(ui.$("updated-said").textContent, "");
+});
+
+test("crew: What a new chat gets has one line for the texts that are no items", async () => {
+  const blocks = [{ id: "lead", title: "Crew rules", source: "routing.md", text: "x".repeat(4000) }, { id: "mem", title: "Memories", source: "crew.db memories", text: "y".repeat(400), items: [{ kind: "memory", id: 3, text: "Do it", trigger: "session" }] },
+    { id: "tools", title: "Toolkit", source: "dashboard server", text: "z".repeat(2000) }];
+  const context = { off: null, blocks, excluded: [], differs: [], config: { changed: [], files: [], warnings: [] }, text: "raw", chars: 6400, tokens_estimate: 1600 };
+  const ui = await openCrew(crewData({ context }), "context");
+  const rows = ui.$("cx-blocks").childNodes;
+  assert.equal(rows.length, 2);
+  assert.match(rows[0].textContent, /^Memories/);
+  const fold = ui.find(rows[1], "details")[0];
+  assert.equal(ui.find(fold, "summary")[0].textContent, "From Agents Crew: 2 blocks, about 1.5k tokens");
+  assert.equal(fold.open, false);
+  assert.match(fold.textContent, /Crew rules.*Toolkit/);
+  assert.match(ui.$("lc-context").textContent, /tokens/);
+  assert.doesNotMatch(ui.$("cx-sum").textContent, /tokens/, "the line says it");
 });

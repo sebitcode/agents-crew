@@ -108,9 +108,9 @@
   // ---- The repo of the page: one selector for all places. Its value is a project key of /api/projects ----
   // stored: the choice of the last visit, null when none. picked: the repo is known; ready: the list was asked for.
   // down: that failed, and is tried again before anything else is read.
-  // q: the text of "Search this project".
+  // q: the text of "Search this project". say: Refresh was pressed, so the time of the update is said once.
   // keys: the projects, then repos that only findings name. byPath: a stored folder -> its key.
-  var page = { repo: "", stored: null, picked: false, chosen: false, ready: false, down: false, projects: [], keys: [], colors: [], names: {}, byPath: Object.create(null), batch: 0, fresh: false, q: "" };
+  var page = { repo: "", stored: null, picked: false, chosen: false, ready: false, down: false, projects: [], keys: [], colors: [], names: {}, byPath: Object.create(null), batch: 0, fresh: false, q: "", say: false };
   try { page.stored = localStorage.getItem("crew-repo"); } catch (err) { /* private mode */ }
 
   // One spelling per folder: the crew log and the stores can write a repo differently.
@@ -233,12 +233,13 @@
     return { title: title, text: e.message };
   }
   // Redrawn only when it changes, so that a failing auto-refresh does not repeat itself.
-  function errorBox(box, title, text) {
+  // again: what its Try again does; without it there is no button.
+  function errorBox(box, title, text, again) {
     var raw = text ? title + " " + text : "";
     if ((box.getAttribute("data-raw") || "") === raw) return;
     box.setAttribute("data-raw", raw);
     clear(box);
-    if (raw) box.appendChild(el("div", { class: "banner" }, el("strong", { text: title + " " }), pjRich(el("span"), text)));
+    if (raw) box.appendChild(el("div", { class: "banner" }, el("strong", { text: title + " " }), pjRich(el("span"), text), again ? document.createTextNode(" ") : null, again ? sxButton("Try again", "", again) : null));
     pj.acted = Date.now(); // it moves the rows below it: see pjOnce
   }
   // The error that concerns the whole page. One of a section goes to that section.
@@ -325,7 +326,16 @@
   // The error of one section, in its own box le-<name>. "" takes it away; no other section can do that.
   function secError(name, text) {
     if (text) secBad(name);
-    errorBox($("le-" + name), "Could not load data.", text);
+    errorBox($("le-" + name), "Could not load data.", text, secAgain(name));
+  }
+  // The focus waits on the line of the section, or on the tab of one without a line.
+  function secAgain(name) {
+    return function () {
+      var s = secs[name];
+      $(s.always ? "tab-" + s.place : "ln-" + name).focus({ preventScroll: true });
+      errorBox($("le-" + name), "", "");
+      secShow(s);
+    };
   }
   // all: Refresh, which also asks again for the counts that are read once per repo.
   function secLoad(s, auto, all) {
@@ -360,7 +370,10 @@
     if (!s.always) secSet(s, true);
     if (state.tab !== s.place) selectTab(s.place); else secShow(s);
   }
-  function stampNow() { $("updated").textContent = "Updated " + new Date().toLocaleTimeString(); }
+  function stampNow() {
+    var text = $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+    if (page.say) { page.say = false; $("updated-said").textContent = text; }
+  }
   // Fresh data is on screen. Written once per load of a place, after all its sections.
   function stamp() { if (page.batch) page.fresh = true; else stampNow(); }
 
@@ -440,16 +453,17 @@
   }
 
   function barChart(rows, key, cls, label, fmt) {
-    var W = 720, H = 140, padL = 40, padB = 20, padT = 8;
+    // On a small screen one unit is about one pixel, so that the text of the axes can be read.
+    var small = window.innerWidth < 700, W = small ? Math.max(300, window.innerWidth - 60) : 720, H = 140, padL = 40, padB = 20, padT = 8;
     var max = Math.max.apply(null, rows.map(function (r) { return Number(r[key]) || 0; }).concat([1]));
-    var s = svg("svg", { "class": "chart", viewBox: "0 0 " + W + " " + H, role: "img",
+    var s = svg("svg", { "class": small ? "chart chart-s" : "chart", viewBox: "0 0 " + W + " " + H, role: "img",
       "aria-label": label + " per day, " + rows.length + " days; values in the table below the chart." });
     var plotW = W - padL - 8, plotH = H - padB - padT;
     s.appendChild(svg("line", { x1: padL, y1: padT + plotH, x2: W - 8, y2: padT + plotH }));
     var top = svg("text", { x: padL - 4, y: padT + 8, "text-anchor": "end" }); top.textContent = fmt(max); s.appendChild(top);
     var zero = svg("text", { x: padL - 4, y: padT + plotH, "text-anchor": "end" }); zero.textContent = "0"; s.appendChild(zero);
     var slot = plotW / Math.max(rows.length, 1), bw = Math.max(2, Math.min(28, slot * 0.7));
-    var every = Math.ceil(rows.length / 8);
+    var every = Math.ceil(rows.length / (small ? 4 : 8));
     rows.forEach(function (r, i) {
       var v = Number(r[key]) || 0, h = Math.round((v / max) * plotH);
       var x = padL + i * slot + (slot - bw) / 2;
@@ -463,16 +477,25 @@
     });
     return s;
   }
+  // The line of a part that has no rows on screen. "" takes it away.
+  function crewNone(id, text) { $(id).textContent = text; $(id).hidden = !text; }
+  var dayRows = [];
+  // The width of the window sets the scale of the charts: a new width draws them again.
+  function drawCharts() {
+    var box = $("charts"); clear(box);
+    if (!dayRows.length) return;
+    box.appendChild(el("h4", { class: "chart-h", text: "Runs per day" }));
+    box.appendChild(barChart(dayRows, "dispatches", "bar-d", "Runs", fmtNum));
+    box.appendChild(el("h4", { class: "chart-h", text: "Tokens per day" }));
+    box.appendChild(barChart(dayRows, "tokens", "bar-t", "Tokens", fmtTokens));
+  }
   function renderDaily(rows) {
-    var box = $("charts"), t = $("daily-table");
-    clear(box); clear(t);
-    $("day-none").hidden = !!rows.length;
+    var t = $("daily-table"); clear(t);
+    dayRows = rows;
+    drawCharts();
+    crewNone("day-none", rows.length ? "" : "No runs in this time.");
     $("day-values").hidden = !rows.length;
     if (!rows.length) return;
-    box.appendChild(el("h4", { class: "chart-h", text: "Runs per day" }));
-    box.appendChild(barChart(rows, "dispatches", "bar-d", "Runs", fmtNum));
-    box.appendChild(el("h4", { class: "chart-h", text: "Tokens per day" }));
-    box.appendChild(barChart(rows, "tokens", "bar-t", "Tokens", fmtTokens));
     head(t, [["Day"], ["Runs", "num"], ["Tokens", "num"]]);
     var tb = el("tbody");
     rows.forEach(function (r) {
@@ -483,7 +506,7 @@
 
   function renderModels(rows) {
     var t = $("model-table"); clear(t);
-    $("models-none").hidden = !!rows.length;
+    crewNone("models-none", rows.length ? "" : "No runs in this time.");
     if (!rows.length) return;
     head(t, [["Model"], ["Runs", "num"], ["Tokens", "num"], ["Cost", "num"], ["Avg", "num"], ["Share"]]);
     var total = rows.reduce(function (a, r) { return a + (r.runs || 0); }, 0) || 1;
@@ -536,7 +559,8 @@
 
   // ---- Crew: what it did in the time that Since says. The figures are always on screen, the rest are lines ----
   // One request each: the newest one counts, and the timer does not ask again while one is on its way.
-  // o: name, path, extra(sn) for the request, draw(data), count(data) for its line, drop() that takes it off the screen.
+  // o: name, path, extra(sn) for the request, draw(data), count(data) for its line, drop() that takes it off the screen,
+  //    failed() when nothing could be read.
   function crewPart(o) {
     var part = { seq: 0, sig: "", asked: null };
     function load(auto) {
@@ -570,17 +594,18 @@
     renderKpis(s);
     $("kpis").hidden = none;
     $("empty").hidden = !none;
-    if (none) pjRich($("empty"), range !== "all" ? "The crew did not run in this time. Choose a longer one in Since" + (page.repo ? ", or all repos." : ".")
-      : page.repo ? "The crew did not run in this repo." : "The crew has not run yet. To start it, write `/agents-crew:crew` and a task in a chat.");
+    if (none) pjRich($("empty"), (range !== "all" ? "No crew runs in this range. Try a longer range" + (page.repo ? " or all repos." : ".")
+      : page.repo ? "The crew did not run in this repo." : "The crew has not run yet. To start it, write `/agents-crew:crew` and a task in a chat.")
+      + " Only Claude Code runs are recorded, not Codex or OpenCode ones.");
   }
   function runsWait(blank) { $("empty").hidden = true; $("kpis").hidden = false; renderKpis(null, blank); }
-  var CHAINS = 10;
+  var CHAINS = 10, CREW_WAIT = "Loading\u2026";
   var runsPart = crewPart({ name: "runs", path: "/api/summary", draw: runsDraw, count: showStale, drop: function () { runsWait("…"); }, failed: function () { runsWait("–"); } });
-  var dayPart = crewPart({ name: "day", path: "/api/daily", extra: function (sn) { return { since: dailySince(sn) }; }, draw: renderDaily, drop: function () { renderDaily([]); $("day-none").hidden = true; },
+  var dayPart = crewPart({ name: "day", path: "/api/daily", extra: function (sn) { return { since: dailySince(sn) }; }, draw: renderDaily, drop: function () { renderDaily([]); crewNone("day-none", CREW_WAIT); }, failed: function () { crewNone("day-none", ""); },
     count: function (rows) { secCount("day", rows.length ? plural(rows.length, "day") + " with runs" + ($("since").value === "all" ? " in the last year" : "") : "0"); } });
-  var modelsPart = crewPart({ name: "models", path: "/api/models", draw: renderModels, drop: function () { renderModels([]); $("models-none").hidden = true; },
+  var modelsPart = crewPart({ name: "models", path: "/api/models", draw: renderModels, drop: function () { renderModels([]); crewNone("models-none", CREW_WAIT); }, failed: function () { crewNone("models-none", ""); },
     count: function (rows) { secCount("models", fmtNum(rows.length)); } });
-  var retriesPart = crewPart({ name: "retries", path: "/api/chains", extra: function () { return { limit: CHAINS }; }, draw: renderChains, drop: function () { clear($("chains")); },
+  var retriesPart = crewPart({ name: "retries", path: "/api/chains", extra: function () { return { limit: CHAINS }; }, draw: renderChains, drop: function () { clear($("chains")); $("chains").appendChild(el("p", { class: "muted n-state", text: CREW_WAIT })); }, failed: function () { clear($("chains")); },
     count: function (rows) { secCount("retries", rows.length < CHAINS ? fmtNum(rows.length) : "latest " + CHAINS); } });
   runsWait("…");
   // First: it also says whether the log was read well.
@@ -981,8 +1006,8 @@
   }
   function sxNear() { sxOff($("sx-newer"), !sxSibling(-1)); sxOff($("sx-older"), !sxSibling(1)); }
 
-  function sxAsk(q, offset, limit) {
-    var p = new URLSearchParams(); p.set("limit", limit); if (offset) p.set("offset", offset); if (q) p.set("q", q); if (page.repo) p.set("project", page.repo);
+  function sxAsk(q, offset, limit, everyRepo) {
+    var p = new URLSearchParams(); p.set("limit", limit); if (offset) p.set("offset", offset); if (q) p.set("q", q); if (page.repo && !everyRepo) p.set("project", page.repo);
     return fetchJson("/api/chats?" + p.toString());
   }
   function loadSessions() {
@@ -1015,6 +1040,14 @@
   function sxNews(now) {
     var was = sx.grown || sx.chat, changed = ["saved", "bytes_raw", "bytes_br", "last_ts", "messages"].some(function (k) { return now[k] !== was[k]; });
     sx.row = now;
+    // Its copy is gone: only the crew work is left to show.
+    if (was.saved && !now.saved) {
+      var act = document.activeElement, opened = sxOpen(now, true);
+      if (act && !act.getClientRects().length) $("s-title").focus({ preventScroll: true }); // it was in what is gone
+      return opened;
+    }
+    // Without a copy the header is all there is, and what it says also depends on the time.
+    if (!now.saved) { sx.chat = now; sxHead(); return null; }
     if (!changed) return null;
     if (sx.pane === "read") return sxReload(now);
     if (sx.m) sx.grown = now; else { sx.chat = now; sxHead(); }
@@ -1987,7 +2020,7 @@
   }
   function sxLayout() {
     var text = sx.pane === "read" && !$("sx-body").hidden;
-    $("sx").setAttribute("data-view", sx.view);
+    $("sx").setAttribute("data-view", sx.pane === "read" ? sx.view : "talk"); // only the log needs the place of the list
     $("sx-read").hidden = sx.pane !== "read";
     $("sx-work").hidden = sx.pane !== "work";
     $("sx-got").hidden = sx.pane !== "got";
@@ -2064,10 +2097,12 @@
   }
   // The title and the facts of the open chat, and what it has. Again when a chat gets its copy.
   function sxHead() {
-    var r = sx.chat, title = $("s-title"), note = $("sx-work-note");
-    title.textContent = title.title = sxTitle(r);
+    var r = sx.chat, title = $("s-title"), note = $("sx-work-note"), name = sxTitle(r);
+    var said = r.saved ? "" : sxLater(r) ? "This chat has no saved copy yet: one is made when it ends. Its crew work is here now." : "This chat has no saved copy. Only the crew work is kept.";
+    // Written only when it changes: a selection in it stays.
+    if (title.textContent !== name) title.textContent = title.title = name;
     note.hidden = !!r.saved;
-    note.textContent = r.saved ? "" : sxLater(r) ? "This chat has no saved copy yet: one is made when it ends. Its crew work is here now." : "This chat has no saved copy. Only the crew work is kept.";
+    if (note.textContent !== said) note.textContent = said;
     sxFacts();
     sxLayout();
   }
@@ -2334,11 +2369,11 @@
     if (w.go) at.scrollIntoView({ block: "center" });
     w.go = "";
   }
-  // A chat by its id: in the list on screen, else in all those of this repo.
+  // A chat by its id: in the list on screen, else in all. A run in this repo can be of a chat that started in another one.
   function sxLookUp(id, offset) {
     var r = offset ? null : pjById(sx.items, id);
     if (r) return Promise.resolve(r);
-    return sxAsk("", offset, 1000).then(function (d) {
+    return sxAsk("", offset, 1000, true).then(function (d) {
       return pjById(d.items, id) || (d.items.length && offset + d.items.length < d.total ? sxLookUp(id, offset + d.items.length) : null);
     });
   }
@@ -2346,7 +2381,7 @@
   function sxGoRun(id, run) {
     var open = sx.chat && sx.chat.id;
     var done = selectTab("chats");
-    $("s-title").focus({ preventScroll: true });
+    $(open ? "s-title" : "tab-chats").focus({ preventScroll: true }); // a small screen has no title while no chat is open
     return done.then(function () { return open === id ? sx.row : sxLookUp(id, 0); }).then(function (r) {
       // The user went on to something else meanwhile.
       if (state.tab !== "chats" || (sx.chat && sx.chat.id) !== open) return;
@@ -2446,6 +2481,7 @@
   window.addEventListener("resize", function () {
     if (window.innerWidth === sxWidth) return;
     sxWidth = window.innerWidth;
+    drawCharts();
     if (state.tab !== "chats" || sx.pane !== "read" || !sx.m || !sx.m.rows.length) return;
     sxHold();
     cancelAnimationFrame(sx.resize);
@@ -2637,6 +2673,16 @@
     items.forEach(function (x) { ul.appendChild(el("li", null, cxId(x.kind, x.id, "i-", x.text), el("span", { class: "sx-muted", text: cxMatched(x) }))); });
     return el("li", null, cxFold("b-" + cx.moment + "-" + b.id, head, [ul]));
   }
+  // The items first: they are of this repo. The texts that every chat gets are one closed line.
+  function cxBlocks(box, blocks) {
+    var own = blocks.filter(function (b) { return !(b.items || []).length; });
+    blocks.forEach(function (b) { if (own.indexOf(b) < 0) box.appendChild(cxBlock(b)); });
+    if (!own.length) return;
+    var ul = el("ul", { class: "cx-list" }), chars = own.reduce(function (n, b) { return n + b.text.length; }, 0);
+    own.forEach(function (b) { ul.appendChild(cxBlock(b)); });
+    box.appendChild(el("li", null, cxFold("own-" + cx.moment, el("span", { class: "cx-head" },
+      el("span", { class: "cx-title", text: "From Agents Crew: " + plural(own.length, "block") + ", " + cxTokens(chars) })), [ul])));
+  }
   // The settings file a row comes from: named by the server for routes and models, else the files in use.
   function cxWhere(c, files) {
     var from = c.from === "repo" ? files.filter(function (f) { return /\.agents-crew\.json$/.test(f); })
@@ -2654,7 +2700,9 @@
     how.appendChild(cxWhere(c, files));
     // Only plain words go into a command that is pasted into a shell; anything else is edited in the file.
     var plain = typeof c.value !== "object" && /^[\w.-]+$/.test(c.key) && /^[\w.-]+$/.test(String(c.value));
-    how.appendChild(cxCommand(plain ? "crew config set " + c.key + " " + c.value + " --repo" : "crew config edit --repo", i));
+    // The backups and the budget are of the user, for every repo: a repo file cannot set the first and only lowers the second.
+    var where = /^(backup|budget)(\.|$)/.test(c.key) ? "" : " --repo";
+    how.appendChild(cxCommand((plain ? "crew config set " + c.key + " " + c.value : "crew config edit") + where, i));
     if (c.key.indexOf("routes.") === 0) {
       var go = sxButton("See the agents", "sx-plain", function () { secGo("agents"); $("ln-agents").focus(); });
       go.setAttribute("data-k", "a-" + c.key);
@@ -2674,10 +2722,10 @@
     });
     if (!config.changed.length) {
       box.appendChild(el("p", { text: "Everything is at its default." }));
-      box.appendChild(el("div", { class: "cx-how" }, el("span", { text: "To change a setting for this repo, ask in the chat: \"keep chat backups for 30 days in this repo\". Or run a command like this in its folder:" }),
-        cxCommand("crew config set backup.keep_days 30 --repo", "example")));
+      box.appendChild(el("div", { class: "cx-how" }, el("span", { text: "To change a setting for this repo, ask in the chat: \"use the deep tier for crew-ui in this repo\". Or run a command like this in its folder:" }),
+        cxCommand("crew config set routes.crew-ui.tier deep --repo", "example")));
     } else {
-      box.appendChild(el("p", { class: "sx-muted", text: "To change one for this repo, ask in the chat: \"change this setting for this repo\", with its name and new value. Or run its command in the repo folder with the new value. Without --repo it changes your setting for every repo." }));
+      box.appendChild(el("p", { class: "sx-muted", text: "To change one, ask in the chat, with its name and new value. Or run its command with the new value: with --repo in the repo folder, for this repo; without it, for every repo." }));
       var ul = el("ul", { class: "cx-rows" });
       var show = function (v) { return v === null || v === undefined ? "not set" : typeof v === "object" ? JSON.stringify(v) : String(v); };
       config.changed.forEach(function (c, i) {
@@ -2729,9 +2777,10 @@
     var sum = data.off ? (empty ? "Type a sample message to see what it would add." : "Nothing would be added: " + data.off + "." +
         (/^AGENTS_CREW_MODE=/.test(data.off) ? " This comes from the environment variable AGENTS_CREW_MODE of the dashboard. Change it where that variable is set." : ""))
       : !data.blocks.length ? "Nothing would be added."
-      : plural(data.blocks.length, "block") + ", " + fmtNum(data.chars) + " characters, about " + fmtNum(data.tokens_estimate) + " tokens (estimate).";
+      // The line of the section says the tokens of a chat start.
+      : plural(data.blocks.length, "block") + ", " + fmtNum(data.chars) + " characters" + (cx.moment === "session" ? "." : ", about " + fmtNum(data.tokens_estimate) + " tokens (estimate).");
     if ($("cx-sum").textContent !== sum) $("cx-sum").textContent = sum;
-    cxSection("cx-blocks", [cx.moment, data.blocks], function (box) { data.blocks.forEach(function (b) { box.appendChild(cxBlock(b)); }); });
+    cxSection("cx-blocks", [cx.moment, data.blocks], function (box) { cxBlocks(box, data.blocks); });
     $("cx-blocks").hidden = !data.blocks.length;
     cxSection("cx-config", data.config, function (box) { cxConfig(box, data.config); });
     cxSection("cx-excluded", data.excluded, function (box) { cxExcluded(box, data.excluded); });
@@ -3049,7 +3098,8 @@
 
   // ---- Agents. Agent ids, descriptions and bodies are user-controlled: textContent only.
   // roles: the runs of each role in the time of Since, null when not read. order: the ids as they are on screen. rows: by id, the row and its cells with numbers.
-  var ag = { items: [], roles: null, order: [], rows: {}, seq: 0, sig: "", failed: false, loaded: false, loading: false, busy: false, editing: null, opener: null, confirmEl: null, confirmOpener: null, baseline: "" };
+  var ag = { items: [], roles: null, order: [], rows: {}, seq: 0, sig: "", failed: false, loaded: false, loading: false, busy: false, editing: null, opener: null, confirmEl: null, confirmOpener: null, baseline: "",
+    more: false, kept: "" }; // more: also those without runs; kept: the one that was changed last
   var AG_ID = /^crew-[a-z0-9]+(?:-[a-z0-9]+)*$/;
   var AG_SRC = { user: "Custom", override: "Edited" };
   var AG_NEW_TOOLS = "Read, Grep, Glob";
@@ -3220,7 +3270,7 @@
       var list = Array.isArray(r[0]) ? r[0] : [], roles = r[1], off = list.filter(function (a) { return a.disabled; }).length;
       var used = roles ? list.filter(function (a) { return roles.some(function (x) { return x.role === a.id; }); }).length : 0;
       secCount("agents", fmtNum(list.length) + (off ? ", " + off + " disabled" : "") + (used ? ", " + used + " used" : ""));
-      errorBox($("le-agents"), "Could not load the runs of the agents.", bad ? bad.message || "Unknown error" : "");
+      errorBox($("le-agents"), "Could not load the runs of the agents.", bad ? bad.message || "Unknown error" : "", secAgain("agents"));
       stamp();
       // A form or a question opened while the timer's answer was on its way.
       if (auto && agAsks()) return;
@@ -3267,6 +3317,22 @@
       row.cells.forEach(function (c, i) { var text = said ? said[i] : ag.roles ? "–" : ""; if (c.textContent !== text) c.textContent = text; });
       row.tr.className = [row.cls, r ? "" : "a-idle"].filter(Boolean).join(" ");
     });
+    agFold();
+  }
+  // While some agents have runs, those of the plugin without any wait behind a button. One in use stays.
+  function agFold() {
+    if (!ag.roles) return; // not read: as it was
+    var some = ag.items.some(function (a) { return agRole(a.id); }), act = document.activeElement, idle = 0, b = $("a-more");
+    ag.items.forEach(function (a) {
+      var row = ag.rows["/" + a.id];
+      if (!row) return;
+      var used = !some || a.source !== "plugin" || a.disabled || a.invalid || agRole(a.id) || a.id === ag.kept || a.id === ag.editing || row.tr.contains(act) || (ag.confirmEl && row.tr.contains(ag.confirmOpener));
+      if (!used) idle++;
+      row.tr.hidden = !used && !ag.more;
+    });
+    if (!idle && act === b) $("ln-agents").focus();
+    b.hidden = !idle;
+    b.textContent = ag.more ? "Hide those without runs" : "Show " + idle + " more without runs";
   }
   // Another repo or time: the agents stay, with a form or a question in use, and their numbers go.
   function agDrop() {
@@ -3381,6 +3447,7 @@
   // Runs a change, then reloads. PROTECTED errors offer a forced retry labelled by forceLabel (if given).
   function agMutate(a, opener, run, okText, forceLabel, force) {
     if (ag.busy) return;
+    ag.kept = a.id;
     agError(""); agNotice(""); agWarn(null);
     agBusy(true);
     run(!!force).then(function (r) {
@@ -3560,6 +3627,13 @@
     $("a-plugin-body").hidden = !open;
   });
 
+  $("a-more").addEventListener("click", function () {
+    var was = Array.prototype.filter.call(agRowButtons(), function (b) { return agRowEl(b.getAttribute("data-agent")).hidden; });
+    ag.more = !ag.more;
+    agFold();
+    if (ag.more && was[0] && !was[0].disabled) was[0].focus();
+  });
+
   function agAsksRow() { return !!ag.confirmEl && $("a-body").contains(ag.confirmEl); }
   function agAsks() { return ag.editing !== null || !!ag.confirmEl || ag.busy; }
   section({ name: "agents", place: "crew", load: function (auto) { return agLoad(true, auto); }, peek: function () { return agLoad(true, true); }, drop: agDrop, busy: agAsks });
@@ -3568,11 +3642,10 @@
   var PJ_STATUS = { open: "Open", doing: "In progress", blocked: "Blocked", done: "Done" };
   var PJ_KIND = { preference: "Preference", complaint: "Complaint", convention: "Convention", gotcha: "Gotcha" };
   // A memory with several triggers is listed once, under the first of these that it has.
-  // Who gets a memory and when it loads. The stored trigger types do not change.
-  var PJ_WHEN = { always: "when a session opens and when a subagent starts", session: "when a session opens; subagents never get it",
-    path: "when your message names a matching file", topic: "when your message mentions the topic", role: "when that agent starts" };
+  // Who gets a memory and when it loads. The stored trigger types do not change. The rows of the last three say their file, topic or agent.
+  var PJ_WHEN = { always: "when a session opens and when a subagent starts", session: "when a session opens; subagents never get it" };
   var PJ_GROUPS = [["always", "Orchestrator + agents", PJ_WHEN.always], ["session", "Orchestrator", PJ_WHEN.session],
-    ["path", "On file", PJ_WHEN.path], ["topic", "On topic", PJ_WHEN.topic], ["role", "Agent", PJ_WHEN.role]];
+    ["path", "On file", ""], ["topic", "On topic", ""], ["role", "Agent", ""]];
   var RL_CAP = 15, RL_STATUS = { pending: ["Waiting for approval", "running"], active: ["Active", "done"], off: ["Off", "off"] };
   // Shown for the server's code LIMIT. Its own text is not used: it names the folder of the repo.
   var RL_FULL = RL_CAP + " of " + RL_CAP + " active. Turn one off or delete one first.";
@@ -3628,7 +3701,7 @@
   }
   function pjAudience(a) { return a === "lead" ? "Orchestrator" : a === "all" ? "Orchestrator + agents" : "Agent: " + a; }
   function pjKeywords(v) { return (Array.isArray(v) ? v : String(v || "").split(",")).filter(Boolean).join(", "); }
-  function pjWhere(x) { return x.scope === "global" ? "global" : repoLabel(x.repo); }
+  function pjWhere(x) { return x.scope === "global" ? "All repos" : repoLabel(x.repo); }
   function pjById(list, id) { for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i]; return null; }
 
   // Text with `commands`: the parts between backticks become <code>.
@@ -3743,7 +3816,7 @@
   }
   // Colored dot and repo name; a click shows only that repo. The color never stands alone.
   function pjRepoTag(x, key) {
-    var all = x.scope === "global", name = all ? "All repos" : pjWhere(x), i = all ? -1 : sxColor(x.repo);
+    var all = x.scope === "global", name = pjWhere(x), i = all ? -1 : sxColor(x.repo);
     var link = !pj.repo && !all && repoKey(x.repo);
     var tag = el(link ? "button" : "span", { class: "p-repo", title: all ? "Applies to every repo" : x.repo || "" },
       el("span", { class: "p-dot" + (i < 0 ? "" : " p-c" + i), "aria-hidden": "true" }), el("span", { class: "p-repo-name", text: name }));
@@ -3759,6 +3832,11 @@
   function pjSub(x, key, text) {
     var sub = el("span", { class: "sub", text: text });
     return !pj.repo || x.scope === "global" ? el("div", { class: "p-meta" }, pjRepoTag(x, key), sub) : sub;
+  }
+  // A todo, memory or note of a linked worktree is listed with its repo, but only the chats of that worktree get it.
+  function pjTree(x, does) {
+    var key = x.scope === "global" ? null : repoKey(x.repo);
+    return key && repoId(key) !== repoId(x.repo) ? "worktree " + cxShort(x.repo) + ", " + does + " only there \u00B7 " : "";
   }
   // A row of Needs you: what kind of item it is, then the item.
   function pjNeedRow(type, node) {
@@ -3779,7 +3857,7 @@
     else if (t.due) sub.push("Due " + pjDay(t.due));
     sub.push("priority " + t.priority);
     var li = el(done ? "li" : "div", { class: "p-item p-rule", "data-item": key },
-      el("div", null, pjOpenButton(key, t.text), pjSub(t, key, sub.join(" \u00B7 "))), pjTick(t));
+      el("div", null, pjOpenButton(key, t.text), pjSub(t, key, pjTree(t, "shown") + sub.join(" \u00B7 "))), pjTick(t));
     if (pj.open === key) {
       // Buttons, not a select: on Windows the arrow keys on a closed select would save every status passed over.
       var set = el("div", { class: "p-status p-tog", role: "group", "aria-label": "Status of " + key });
@@ -3803,22 +3881,28 @@
     if (failed) li.appendChild(failed);
     return done ? li : pjNeedRow("Todo", li);
   }
-  // Only the triggers that say more than their group does: a file, a topic or an agent.
-  function pjChips(m) {
-    var chips = el("div", { class: "p-trigs" });
-    (m.triggers || []).forEach(function (t) { if (t.value) chips.appendChild(el("span", { class: "p-trig", text: pjTrigger(t) })); });
-    return chips.firstChild ? chips : null;
+  // When a memory loads, in one line. all: also what the heading of its group says; one that waits is under none.
+  function pjLoadsWhen(m, all) {
+    var when = [], of = { path: [], topic: [], role: [] };
+    (m.triggers || []).forEach(function (t) {
+      if (of[t.type]) of[t.type].push(t.value);
+      else if (all && PJ_WHEN[t.type] && when.indexOf(PJ_WHEN[t.type]) < 0) when.push(PJ_WHEN[t.type]);
+    });
+    if (of.path.length) when.push("when your message names a file that matches: " + of.path.join(", "));
+    if (of.topic.length) when.push("when your message mentions: " + of.topic.join(", "));
+    if (of.role.length) when.push("when " + of.role.join(" or ") + " starts");
+    return when.length ? el("span", { class: "sub muted", text: "Loads " + when.join("; or ") }) : null;
   }
   function pjRuleItem(m) {
     var key = "M" + m.id;
     var uses = m.hits ? fmtNum(m.hits) + (m.hits === 1 ? " use" : " uses") + (m.last_used ? ", last " + pjDay(m.last_used) : "") : "never used";
-    var rm = el("button", { type: "button", class: "danger p-sm", "data-k": "rm-" + m.id, "aria-label": "Remove " + key + ": " + m.rule, text: "Remove" });
+    var rm = el("button", { type: "button", class: "p-sm", "data-k": "rm-" + m.id, "aria-label": "Remove " + key + ": " + m.rule, text: "Remove" });
     if (pj.pending[key]) rm.setAttribute("aria-disabled", "true");
     agLock(rm).addEventListener("click", pjOnce(function () { pjRetire(m); }));
     var li = el("li", { class: "p-item p-rule", "data-item": key },
       el("div", null, pjOpenButton(key, m.rule),
-        pjSub(m, key, (PJ_KIND[m.kind] || m.kind) + " \u00B7 importance " + m.importance + " \u00B7 " + uses), pjChips(m)),
-      rm);
+        pjSub(m, key, pjTree(m, "loads") + (PJ_KIND[m.kind] || m.kind) + " \u00B7 importance " + m.importance + " \u00B7 " + uses), pjLoadsWhen(m, false)),
+      el("div", { class: "r-acts" }, rm));
     if (pj.open === key) {
       li.appendChild(el("div", { class: "p-more" },
         el("p", null, el("span", { class: "muted", text: "Why: " }), el("span", { text: m.why || "No reason recorded." })),
@@ -3827,12 +3911,6 @@
     var failed = pjFailed(key);
     if (failed) li.appendChild(failed);
     return li;
-  }
-  // A waiting memory is not under a trigger heading, so it says itself when it would load.
-  function pjLoadsWhen(m) {
-    var when = [];
-    (m.triggers || []).forEach(function (t) { if (PJ_WHEN[t.type] && when.indexOf(PJ_WHEN[t.type]) < 0) when.push(PJ_WHEN[t.type]); });
-    return when.length ? el("span", { class: "sub muted", text: "Loads " + when.join("; or ") + "." }) : null;
   }
   // The whole text and its effect are on screen before it can be approved.
   // A row to approve: the text, one line about it, then why and what approving does. The same for rules and memories.
@@ -3850,8 +3928,8 @@
     ok.addEventListener("click", pjOnce(function () { pjApprove(m); }));
     no.addEventListener("click", pjOnce(function () { pjRetire(m, true); }));
     var item = pjWaitRow(key, m.rule,
-      pjSub(m, key, key + " \u00B7 " + (PJ_KIND[m.kind] || m.kind) + " \u00B7 importance " + m.importance + (m.created ? " \u00B7 created " + pjDay(m.created) : "")),
-      m.why || "No reason recorded.", el("div", null, pjLoadsWhen(m), pjChips(m)));
+      pjSub(m, key, pjTree(m, "loads") + key + " \u00B7 " + (PJ_KIND[m.kind] || m.kind) + " \u00B7 importance " + m.importance + (m.created ? " \u00B7 created " + pjDay(m.created) : "")),
+      m.why || "No reason recorded.", pjLoadsWhen(m, true));
     item.appendChild(el("div", { class: "p-acts" }, ok, no));
     var failed = pjFailed(key);
     if (failed) item.appendChild(failed);
@@ -4043,6 +4121,10 @@
       rlSyncAudience();
     }).catch(function () { pj.agentsFailed = true; rlSyncAudience(); });
   }
+  // What approving a rule does. On screen before it can be approved.
+  function rlEffect(a) {
+    return a === "all" ? "Read at the start of every chat, by the orchestrator and all agents." : a === "lead" ? "Read at the start of every chat, by the orchestrator only." : "Read by " + a + " each time it starts.";
+  }
   // Why the rule loads for nobody, and how to fix it. "" when its audience exists.
   function rlWarning(r) {
     if (r.audience_state === "disabled") return "this rule loads for nobody now. Agent " + r.audience + " is disabled. Enable it in Crew, under Agents, or change the audience.";
@@ -4085,7 +4167,7 @@
       sel.setAttribute("data-repo", pj.repo);
       clear(sel);
       if (pj.repo) sel.appendChild(el("option", { value: "repo", text: "This repo: " + name }));
-      sel.appendChild(el("option", { value: "global", text: "Global: every repo" }));
+      sel.appendChild(el("option", { value: "global", text: "All repos" }));
       sel.value = keep || (pj.repo ? "repo" : "global");
     }
     $("r-scope-hint").textContent = pj.repo ? "" : "To add a rule for one repo, choose it in Repo at the top.";
@@ -4093,8 +4175,8 @@
   function rlCount() {
     var on = pj.data.rules.filter(function (r) { return r.status === "active" && (pj.repo || r.scope === "global"); }).length;
     if (on >= RL_CAP) return RL_FULL;
-    return pj.repo ? on + " of " + RL_CAP + " active for this project (this repo + global)."
-      : on + " of " + RL_CAP + " global rules active. Choose a repo to see the total for that project.";
+    return pj.repo ? on + " of " + RL_CAP + " active for this project, with those for all repos."
+      : on + " of " + RL_CAP + " active for all repos. Choose a repo to see the total for that project.";
   }
   function rlButton(key, text, cls, label, fn) {
     var b = el("button", { type: "button", class: (cls ? cls + " " : "") + "p-sm", "data-k": key, "aria-label": label, text: text });
@@ -4107,11 +4189,10 @@
     var effect = warning ? el("p", { class: "r-warn" }, el("strong", { text: "Warning: " }), el("span", { text: warning })) : null;
     // The place or the group says its status. Only what they cannot say is a badge.
     var li = waits ? pjWaitRow(key, r.text, pjSub(r, key, key + " \u00B7 " + pjAudience(r.audience) + (r.created ? " \u00B7 created " + pjDay(r.created) : "")), r.why,
-      effect || el("span", { class: "sub muted", text: "Every agent it is for reads it at the start of its work, from the next chat on." })) : el("li", { class: "p-item r-item", "data-item": key },
+      effect || el("span", { class: "sub muted", text: rlEffect(r.audience) })) : el("li", { class: "p-item r-item", "data-item": key },
       el("div", { class: "r-top" }, el("span", { class: "mono", text: key }), warning ? el("span", { class: "badge " + status[1], text: status[0] }) : null,
         el("span", { class: "p-trig", text: pjAudience(r.audience) }),
-        r.scope === "global" ? el("span", { class: "sub", text: "Global: every repo" })
-          : pj.repo ? el("span", { class: "sub", text: "This repo", title: r.repo }) : pjRepoTag(r, key)),
+        !pj.repo || r.scope === "global" ? pjRepoTag(r, key) : null),
       el("p", { class: "r-text", tabindex: "-1", "data-k": "o-" + key, text: r.text }),
       r.why ? el("p", { class: "p-why" }, el("span", { class: "muted", text: "Why: " }), el("span", { text: r.why })) : null, effect);
     if (failed) li.appendChild(failed);
@@ -4165,7 +4246,10 @@
     };
     var waits = of("pending"), why = full(waits, "Approve");
     needsList("rules", waits, "R", rlItem);
-    $("needs-full").textContent = why;
+    if ($("needs-full").textContent !== why) {
+      $("needs-full").textContent = why;
+      pj.acted = Date.now(); // it moves the rows below it: see pjOnce
+    }
     $("needs-full").hidden = !why;
 
     box = $("r-list"); clear(box);
@@ -4443,7 +4527,7 @@
   function pjLoad() {
     var seq = ++pj.seq, epoch = pj.epoch, repo = pj.repo;
     if (!pj.data) pjRender();
-    if (state.tab === "project" && (secs.rules.open || pj.edit)) rlLoadAgents();
+    if (state.tab === "project" && pj.edit && !secs.rules.open && !page.q) rlLoadAgents(); // open or searched, that section asks for them
     // counts: the ideas and notes, whose own sections can be closed, and what waits in other repos.
     return agApi("GET", "/api/project?counts=1" + (repo ? "&project=" + encodeURIComponent(repo) : "")).then(function (d) {
       if (seq !== pj.seq) return;
@@ -4660,8 +4744,8 @@
     clear(list);
     rows.forEach(function (n) {
       var sub = ["N" + n.id, NOTE_KIND[n.kind] || n.kind, n.hits ? "used " + fmtNum(n.hits) + (n.hits === 1 ? " time" : " times") + (n.last_used ? ", last " + pjDay(n.last_used) : "") : "never used"];
-      if (n.expires) sub.push("expires " + pjDay(n.expires));
-      list.appendChild(el("li", { class: "p-item p-rule", "data-item": "N" + n.id }, el("div", null, el("p", { class: "note-text", tabindex: "-1", "data-k": "o-N" + n.id, text: n.text }), pjSub(n, "N" + n.id, sub.join(" \u00B7 ")))));
+      if (n.expires) sub.push(pjTime(n.expires) < Date.now() ? "expired, not loaded any more" : "expires " + pjDay(n.expires));
+      list.appendChild(el("li", { class: "p-item p-rule", "data-item": "N" + n.id }, el("div", null, el("p", { class: "note-text", tabindex: "-1", "data-k": "o-N" + n.id, text: n.text }), pjSub(n, "N" + n.id, pjTree(n, "shown") + sub.join(" \u00B7 ")))));
     });
     pjRich($("note-foot"), all.length ? "To change a note, ask in the chat: `change note N" + (rows[0] || all[0]).id + " to ...`." : "No note yet. Ask in the chat: `save a note that ...`.");
     secHits("notes", rows.length);
@@ -4981,7 +5065,7 @@
     s.title.textContent = r.topic || "Round " + r.id;
     s.wish.textContent = r.wish ? "Wish: " + r.wish : "";
     s.wish.hidden = !r.wish;
-    s.when.textContent = pjDay(r.created) + " \u00B7 " + (r.repo ? repoName(r.repo, names) : "Global");
+    s.when.textContent = pjDay(r.created) + " \u00B7 " + (r.repo ? repoName(r.repo, names) : "All repos");
     s.when.setAttribute("title", r.repo || "");
     return s;
   }
@@ -5411,6 +5495,7 @@
   function fdFill(c) {
     var f = c.data, needs = fdNeeds(c), sig = JSON.stringify(f) + find.repo + needs;
     c.row.setAttribute("aria-expanded", c.open ? "true" : "false");
+    c.row.setAttribute("tabindex", needs ? "-1" : "0"); // there Details does the same
     c.more.setAttribute("aria-expanded", c.open ? "true" : "false");
     c.more.setAttribute("aria-label", "Details of " + fdName(f) + ": " + (f.title || "(no title)"));
     c.body.hidden = !c.open;
@@ -5458,17 +5543,17 @@
     fact("Proposed fix", f.fix || "Not given");
     // The row already names the kind: a category that only repeats it is left out.
     if (f.category !== fdKind(f)) fact("Category", f.category || "Not given");
-    fact("Repo", f.repo || "Unknown");
+    if (!find.repo) fact("Repo", f.repo || "Unknown");
     fact("Found by", f.found_by || "Unknown");
-    fact("Created", fmtTime(f.created));
-    fact("Updated", fmtTime(f.updated));
-    fact("Last seen", fmtTime(f.last_seen));
+    var created = fmtTime(f.created);
+    fact("Created", created);
+    [["Updated", f.updated], ["Last seen", f.last_seen]].forEach(function (t) { if (t[1] && fmtTime(t[1]) !== created) fact(t[0], fmtTime(t[1])); });
   }
 
   // What is in the line, whatever its filters say.
   function fdRest() { return find.data.findings.filter(function (f) { return !fdNeeds(find.cards[f.id] || { data: f }); }); }
   function fdCount() {
-    if (!agToken() || (find.rejected && !find.data)) { secCount("findings", "hidden"); return; }
+    if (!agToken() || (find.rejected && !find.data)) { secCount("findings", "not shown"); return; }
     if (!find.data) return;
     var all = fdRest(), parts = Object.keys(FD_STATUS).map(function (s) {
       return [all.filter(function (f) { return f.status === s; }).length, FD_STATUS[s][0].toLowerCase()];
@@ -5728,13 +5813,13 @@
   // The count of the closed line. It reads the files of the repo, so it is asked for seldom.
   function asPeek() {
     var repo = page.repo, seq = ++assets.peek;
-    if (!agToken() || assets.rejected) { secCount("files", "hidden"); return Promise.resolve(); }
+    if (!agToken() || assets.rejected) { secCount("files", "not shown"); return Promise.resolve(); }
     if (!repo) { secCount("files", "choose a repo"); return Promise.resolve(); }
     function here() { return seq === assets.peek && repo === page.repo && !secs.files.open; }
     return agApi("GET", "/api/assets?repo=" + encodeURIComponent(repoFolder(repo)) + "&sort=date&offset=0&limit=1").then(function (d) {
       if (here()) asCount((d && d.total) || 0, d && d.items && d.items[0] ? d.items[0].mtime : 0);
     }, function (e) {
-      if (e.status === 403) { assets.rejected = true; roNote(); secCount("files", "hidden"); return; }
+      if (e.status === 403) { assets.rejected = true; roNote(); secCount("files", "not shown"); return; }
       if (here()) { if (e.code === "NO_GIT") secCount("files", "no git repository"); else secBad("files"); }
     });
   }
@@ -5852,12 +5937,12 @@
       b.addEventListener("click", function () { run(b); });
       return b;
     }
-    var date = new Date(item.mtime), more = [act("Copy path", "Copy path", "as-quiet", function (b) { asCopy(path, false, b); }),
+    var more = [act("Copy path", "Copy path", "as-quiet", function (b) { asCopy(path, false, b); }),
       act("Folder", "Open folder", "as-quiet", function () { asOpenFolder(assets.repo, path); })];
     quiet();
-    c.li = el("li", { class: "as-card panel" }, box,
+    c.li = el("li", { class: "as-card panel" + (item.type === "image" ? "" : " as-wide") }, box,
       el("h4", { class: "as-name", text: name, title: path }),
-      el("p", { class: "muted as-meta", text: [asFolder(path), fmtBytes(item.size), isNaN(date.getTime()) ? "" : date.toLocaleDateString()].filter(Boolean).join(" \u00b7 ") }),
+      el("p", { class: "muted as-meta", text: [asFolder(path), fmtBytes(item.size), sxDate(item.mtime) ? sxDay(item.mtime) : ""].filter(Boolean).join(" \u00b7 ") }),
       rest,
       el("div", { class: "as-acts" },
         act("Copy @path", "Copy @path", "", function (b) { asCopy(path, true, b); }), more[0], more[1]));
@@ -5896,7 +5981,7 @@
     $("as-locked").hidden = key;
     $("as-choose").hidden = !key || !!assets.repo;
     $("as-main").hidden = !key || !assets.repo;
-    if (!key) { secCount("files", "hidden"); secHits("files", 0); return; }
+    if (!key) { secCount("files", "not shown"); secHits("files", 0); return; }
     if (!assets.repo) {
       asRenderList([]);
       if (!page.repo) secHits("files", 0);
@@ -5919,7 +6004,7 @@
     asText("as-none", d && !d.total && !filtered ? "No images, video, audio or texts in this repo." : "");
     $("as-nomatch").hidden = !(d && !d.total && filtered);
     asText("as-truncated", d && d.truncated ? "This list is incomplete: only the first 5,000 files are listed." : "");
-    asText("as-hidden", d && d.hidden ? fmtNum(d.hidden) + " hidden: possible secrets or linked files." : "");
+    asText("as-hidden", d && d.hidden ? fmtNum(d.hidden) + " not shown: possible secrets or linked files." : "");
     asText("as-count", d && d.items.length < d.total ? "Showing " + fmtNum(d.items.length) + " of " + fmtNum(d.total) : "");
     $("as-more").hidden = !(d && d.items.length < d.total);
     if (d) asFolders(d.folders);
@@ -6062,7 +6147,11 @@
     });
   });
 
-  $("refresh").addEventListener("click", function () { checkVersion(); refresh(); });
+  $("refresh").addEventListener("click", function () {
+    page.say = true; $("updated-said").textContent = "";
+    checkVersion();
+    refresh().then(function () { page.say = false; });
+  });
   $("auto").addEventListener("change", function (e) { setAuto(e.target.checked); });
   $("repo").addEventListener("change", function () { setRepo($("repo").value); });
   // What was read for the old time goes at once, as with another repo.
