@@ -1,7 +1,7 @@
 "use strict";
 (function () {
   var $ = function (id) { return document.getElementById(id); };
-  var state = { tab: "overview", session: null, timer: null, running: false, pending: false, seq: 0, ingestError: false, limit: 50 };
+  var state = { tab: "project", session: null, timer: null, running: false, pending: false, seq: 0, ingestError: false, limit: 50, repo: "", sig: "", detail: "" };
   var STEP = 50, MAX_LIMIT = 1000;
   var RANGE = { "24h": "last 24h", "7d": "last 7 days", "30d": "last 30 days", all: "all time (max 1 year)" };
 
@@ -89,12 +89,12 @@
     return hours ? new Date(Date.now() - hours * 3600e3).toISOString() : "";
   }
   // Filter values are read once per refresh and reused for every request in it.
-  function snap() { return { since: sinceValue(), repo: $("repo").value }; }
+  function snap() { return { since: sinceValue(), project: page.repo }; }
   function query(extra, sn) {
     sn = sn || snap();
     var p = new URLSearchParams();
     if (sn.since) p.set("since", sn.since);
-    if (sn.repo) p.set("repo", sn.repo);
+    if (sn.project) p.set("project", sn.project);
     if (extra) for (var k in extra) p.set(k, extra[k]);
     var q = p.toString();
     return q ? "?" + q : "";
@@ -108,6 +108,223 @@
       });
     });
   }
+
+  // ---- The repo of the page: one selector for all places. Its value is a project key of /api/projects ----
+  // stored: the choice of the last visit, null when none. picked: the repo is known; ready: the list was asked for.
+  // down: that failed, and is tried again before anything else is read.
+  // keys: the projects, then repos that only findings name. byPath: a stored folder -> its key.
+  var page = { repo: "", stored: null, picked: false, chosen: false, ready: false, down: false, projects: [], keys: [], colors: [], names: {}, byPath: Object.create(null), batch: 0, fresh: false };
+  try { page.stored = localStorage.getItem("crew-repo"); } catch (err) { /* private mode */ }
+
+  // One spelling per folder: the crew log and the stores can write a repo differently.
+  function repoId(r) {
+    var p = String(r).replace(/\\/g, "/").replace(/\/+$/, "");
+    return /^[A-Za-z]:/.test(p) ? p.toLowerCase() : p;
+  }
+  function repoKey(path) { return (path && page.byPath[repoId(path)]) || null; }
+  function repoLabel(path) { return repoName(repoKey(path) || path, page.names); }
+  function repoIndex() {
+    page.byPath = Object.create(null);
+    page.keys = page.projects.map(function (p) { return p.key; });
+    page.projects.forEach(function (p) { [p.key].concat(p.members || []).forEach(function (m) { page.byPath[repoId(m)] = p.key; }); });
+    find.repos.forEach(function (r) { if (r && !repoKey(r)) { page.byPath[repoId(r)] = r; page.keys.push(r); } });
+    page.colors = page.keys.slice().sort();
+  }
+  // The folder of a project for a route that knows no keys: the key when it is listed itself, else a listed one in it.
+  function repoFolder(key) {
+    var p = page.projects.filter(function (x) { return x.key === key; })[0], id = repoId(key), list = (p && p.members) || [];
+    if (!list.length || list.some(function (m) { return repoId(m) === id; })) return key;
+    return list.filter(function (m) { return repoId(m).indexOf(id + "/") === 0; })[0] || list[0];
+  }
+  function repoOptions() {
+    var sel = $("repo"), list = page.keys.slice();
+    if (page.repo && list.indexOf(page.repo) < 0) list.push(page.repo);
+    page.names = baseCounts(list);
+    list = list.map(function (r) { return [r, repoName(r, page.names)]; }).sort(function (a, b) { return a[1].localeCompare(b[1]) || a[0].localeCompare(b[0]); });
+    var sig = JSON.stringify(list);
+    // Rebuilt only when it changes, so that an open list is not closed under the user.
+    if (sel.getAttribute("data-sig") !== sig) {
+      sel.setAttribute("data-sig", sig);
+      clear(sel);
+      sel.appendChild(el("option", { value: "", text: "All repos" }));
+      list.forEach(function (r) { sel.appendChild(el("option", { value: r[0], text: r[1], title: r[0] })); });
+    }
+    sel.value = page.repo;
+    sel.title = page.repo;
+  }
+  // The choice of the last visit while it is listed, else the project of the newest chat, else all repos.
+  function repoPick() {
+    if (page.picked) return Promise.resolve();
+    var want = page.stored, newest = page.projects[0];
+    function pick() {
+      if (page.picked) return;
+      page.picked = true;
+      page.repo = want === "" ? "" : repoKey(want) || (newest && newest.last ? newest.key : "");
+    }
+    if (!want || repoKey(want) || !agToken() || find.rejected) return Promise.resolve(pick());
+    // Maybe only findings name it, and they need the key.
+    return agApi("GET", "/api/findings?project=" + encodeURIComponent(want)).then(function (d) {
+      find.repos = (d && d.repos) || [];
+      repoIndex();
+    }).catch(function () { /* not listed, then */ }).then(pick);
+  }
+  // Resolves to whether the sections can be read now.
+  function loadProjects() {
+    return agApi("GET", "/api/projects").then(function (rows) {
+      page.projects = (Array.isArray(rows) ? rows : []).filter(function (p) { return p && typeof p.key === "string"; });
+      repoIndex();
+      return repoPick();
+    }).then(function () {
+      page.ready = true; page.down = false;
+      repoOptions();
+      pageError(null);
+      return true;
+    }, function (e) {
+      page.ready = page.down = true;
+      // Not known yet: the stored choice stays, and is looked up when the server answers.
+      if (!page.picked) page.repo = page.stored || "";
+      repoOptions();
+      pageError(e);
+      // Said once, on top. Saved chats are files: they can be read before the database is open.
+      return e.status === 503 ? state.tab === "chats" : !!e.status && e.status !== 404;
+    });
+  }
+  function setRepo(key) {
+    if (page.picked && key === page.repo) return Promise.resolve();
+    page.repo = key; page.picked = page.chosen = true;
+    try { localStorage.setItem("crew-repo", key); } catch (err) { /* private mode */ }
+    Object.keys(secs).forEach(function (k) { secs[k].counted = null; if (!secs[k].everyRepo) secCount(k, ""); });
+    repoOptions();
+    // An open chat of another repo closes; its place in the text is not worth a chat that the list does not show.
+    if (sx.chat && key && sx.chat.project !== key) sxClose();
+    return reload();
+  }
+  // For what needs one repo. after: moves the focus, as the buttons go away.
+  function repoChoice(box, lead, after) {
+    var list = page.projects.slice(0, 12), sig = JSON.stringify([lead, list.map(function (p) { return p.key; }), page.keys.length]);
+    if (box.getAttribute("data-sig") === sig && box.firstChild) return;
+    box.setAttribute("data-sig", sig);
+    clear(box);
+    if (!list.length) { box.appendChild(el("p", { text: "No repo yet. A repo is listed after its first chat, todo or memory." })); return; }
+    var wrap = el("div", { class: "ln-repos" }, el("p", { text: lead }));
+    list.forEach(function (p) {
+      var b = el("button", { type: "button", title: p.key }, el("span", { class: "p-dot p-c" + sxColor(p.key), "aria-hidden": "true" }), el("span", { text: repoLabel(p.key) }));
+      b.addEventListener("click", function () { setRepo(p.key); after(); });
+      wrap.appendChild(b);
+    });
+    if (page.keys.length > list.length) wrap.appendChild(el("p", { class: "muted", text: "The others are in Repo at the top." }));
+    box.appendChild(wrap);
+  }
+
+  // What a failed request means, in words. title: said when the server answered with a plain error.
+  function serverText(e, title) {
+    if (e.status === 503) return { title: "The crew database is not available.",
+      text: "The server has not opened it yet. Retry in a few seconds; if it keeps failing, use Open in the crew panel (SYSTEM section), or run `crew server restart`." };
+    if (e.status === 404) return { title: title, text: "This dashboard server is older than this page. Use Open in the crew panel (SYSTEM section), or run `crew server restart`." };
+    if (!e.status) return { title: title, text: "The dashboard server did not answer. Use Open in the crew panel (SYSTEM section), or check it with `crew server status`." };
+    return { title: title, text: e.message };
+  }
+  // Redrawn only when it changes, so that a failing auto-refresh does not repeat itself.
+  function errorBox(box, title, text) {
+    var raw = text ? title + " " + text : "";
+    if ((box.getAttribute("data-raw") || "") === raw) return;
+    box.setAttribute("data-raw", raw);
+    clear(box);
+    if (raw) box.appendChild(el("div", { class: "banner" }, el("strong", { text: title + " " }), pjRich(el("span"), text)));
+  }
+  // The error that concerns the whole page. One of a section goes to that section.
+  function pageError(e) {
+    var said = e ? serverText(e, "Could not load data.") : { title: "", text: "" };
+    errorBox($("error"), said.title, said.text);
+  }
+  // Said once for the whole page; what needs the key only says that it is not shown.
+  function roNote() {
+    var box = $("ro-note"), rejected = find.rejected || assets.rejected;
+    var how = "use Open in the crew panel (SYSTEM section), or run `crew server open`.";
+    var said = agPending || $("link-note").firstChild || (agToken() && !rejected) ? ["", ""]
+      : rejected ? ["The editing key was rejected.", "Copy any text you typed, then " + how]
+      : ["Read-only.", "To approve, edit, or see findings and files, " + how];
+    if ((box.getAttribute("data-raw") || "") === said[1]) return;
+    box.setAttribute("data-raw", said[1]);
+    clear(box);
+    if (said[1]) box.appendChild(el("div", { class: "banner note" }, el("strong", { text: said[0] + " " }), pjRich(el("span"), said[1])));
+  }
+
+  // ---- Places (tabs) and their sections ----
+  // A section is one line, ln-<name>, with its count, lc-<name>, and its content, lb-<name>, closed at first.
+  // Closed is hidden, never cleared: what was typed stays. section({ ... }) makes one work:
+  //   name, place   the ids above, and the tab it is in
+  //   load(auto)    reads and draws it, for page.repo. Called when it opens, and with its place while it is open.
+  //                 auto: by the timer. It handles its own errors (secError, or secBad and a box of its own).
+  //   peek()        reads the count of a closed one: with its place, after a repo change and on Refresh
+  //   every: true   peek also on the timer (cheap only)
+  //   late: true    peek is slow: after the others, once per repo and on Refresh
+  //   busy()        true: the timer leaves it alone
+  //   shut()        called when it leaves the screen
+  //   always: true  it has no line and is always open
+  //   everyRepo: true  the same for every repo: its count stays when the repo changes
+  // The count is set with secCount(name, text) by load and peek.
+  var secs = {};
+  function section(s) {
+    secs[s.name] = s;
+    s.open = !!s.always;
+    if (s.always) return;
+    $("ln-" + s.name).addEventListener("click", function () { secSet(s, !s.open); if (s.open) secShow(s); });
+    secSet(s, false);
+  }
+  function secSet(s, open) {
+    s.open = open;
+    $("ln-" + s.name).setAttribute("aria-expanded", open ? "true" : "false");
+    $("lb-" + s.name).hidden = !open;
+    if (!open && s.shut) s.shut();
+  }
+  function secCount(name, text, bad) {
+    if (secs[name].always) return;
+    var n = $("lc-" + name);
+    if (n.textContent !== text) n.textContent = text;
+    n.className = bad ? "ln-c ln-bad" : "ln-c";
+  }
+  // Said on the line too, as the section can be closed.
+  function secBad(name) { secs[name].counted = null; secCount(name, "could not load", true); }
+  // It was read again, with an answer that says nothing about the count.
+  function secOk(name) { if ($("lc-" + name).className !== "ln-c") secCount(name, ""); }
+  // The error of one section, in its own box le-<name>. "" takes it away; no other section can do that.
+  function secError(name, text) {
+    if (text) secBad(name);
+    errorBox($("le-" + name), "Could not load data.", text);
+  }
+  // all: Refresh, which also asks again for the counts that are read once per repo.
+  function secLoad(s, auto, all) {
+    if (agPending || !page.ready) return Promise.resolve();
+    if (s.open) return auto && s.busy && s.busy() ? Promise.resolve() : s.load(auto);
+    if (!s.peek || (auto && !s.every) || (s.late && !all && s.counted === page.repo)) return Promise.resolve();
+    s.counted = page.repo;
+    return s.peek();
+  }
+  function loadPlace(auto, all) {
+    var here = state.tab, repo = page.repo, first = [], late = [];
+    Object.keys(secs).forEach(function (k) { if (secs[k].place === here) (secs[k].late && !secs[k].open ? late : first).push(secs[k]); });
+    // One that cannot draw its answer does not stop the others.
+    function run(list) { return Promise.all(list.map(function (s) { return secLoad(s, auto, all).catch(function (e) { console.error(e); if (!s.always) secBad(s.name); }); })); }
+    page.batch++;
+    return run(first).then(function () {
+      page.batch--;
+      if (page.fresh) { page.fresh = false; stampNow(); }
+      if (here === state.tab && repo === page.repo) return run(late);
+    });
+  }
+  // After a change by the user. While the server had no list of projects, that is asked for first.
+  function reload() { return page.down ? refresh() : loadPlace(false, false); }
+  function secShow(s) { return page.down ? refresh() : secLoad(s); }
+  // Opens a section wherever it is, and loads it. The caller moves the focus.
+  function secGo(name) {
+    var s = secs[name];
+    if (!s.always) secSet(s, true);
+    if (state.tab !== s.place) selectTab(s.place); else secShow(s);
+  }
+  function stampNow() { $("updated").textContent = "Updated " + new Date().toLocaleTimeString(); }
+  // Fresh data is on screen. Written once per load of a place, after all its sections.
+  function stamp() { if (page.batch) page.fresh = true; else stampNow(); }
 
   function badge(status) {
     var s = status || "unknown";
@@ -200,7 +417,9 @@
     clear(box); clear(t);
     $("h-daily").textContent = "Daily activity (" + rangeLabel() + ", local time)";
     if (!rows.length) { box.appendChild(el("p", { class: "state", text: "No daily data in the " + rangeLabel() + "." })); return; }
+    box.appendChild(el("p", { class: "chart-h", text: "Dispatches" }));
     box.appendChild(barChart(rows, "dispatches", "bar-d", "Dispatches", fmtNum));
+    box.appendChild(el("p", { class: "chart-h", text: "Tokens" }));
     box.appendChild(barChart(rows, "tokens", "bar-t", "Tokens", fmtTokens));
     head(t, [["Day"], ["Dispatches", "num"], ["Tokens", "num"]]);
     var tb = el("tbody");
@@ -237,21 +456,23 @@
   }
 
   function renderSessions(rows) {
-    var t = $("session-table"); clear(t);
+    var t = $("session-table"), act = document.activeElement, had = act && t.contains(act) ? act.getAttribute("data-id") : null, back = null;
+    clear(t);
     updateMore(rows.length);
     if (!rows.length) { t.appendChild(el("caption", { text: "No sessions in this range." })); return; }
     head(t, [["Session"], ["Repo"], ["Dispatches", "num"], ["Tokens", "num"], ["Cost", "num"]]);
     var names = baseCounts(rows.map(function (r) { return r.repo; }));
     var tb = el("tbody");
     rows.forEach(function (r) {
-      var btn = el("button", { type: "button", class: "link", "aria-controls": "detail",
+      var btn = el("button", { type: "button", class: "link", "aria-controls": "detail", "data-id": r.id,
         "aria-pressed": r.id === state.session ? "true" : "false", title: "Session " + r.id,
         "aria-label": "Show dispatches of session started " + fmtTime(r.started) + (r.first_task ? ": " + trunc(r.first_task, 60) : "") + " (" + r.id + ")",
         text: fmtTime(r.started) });
       if (r.id === state.session) state.sessionTotal = r.dispatches;
+      if (had && r.id === had) back = btn;
       btn.addEventListener("click", function () {
         state.session = r.id; state.sessionTotal = r.dispatches; renderSessionsSelection();
-        loadDetail(snap()).catch(function (e) { showError(e && e.message ? e.message : "Unknown error"); });
+        loadDetail(snap()).catch(function (e) { secError("runs", e && e.message ? e.message : "Unknown error"); });
       });
       var first = el("td", null, btn);
       if (r.first_task) first.appendChild(el("span", { class: "sub", title: r.first_task, text: trunc(r.first_task, 80) }));
@@ -261,6 +482,7 @@
       tb.appendChild(tr);
     });
     t.appendChild(tb);
+    if (back) back.focus({ preventScroll: true });
   }
   // "Show more" raises the sessions limit by STEP, up to MAX_LIMIT.
   function updateMore(count) {
@@ -279,11 +501,14 @@
 
   function loadDetail(sn) {
     var box = $("detail"), body = $("detail-body");
-    if (!state.session) { box.hidden = true; return Promise.resolve(); }
+    if (!state.session) { box.hidden = true; state.detail = ""; return Promise.resolve(); }
     box.hidden = false;
     var sid = state.session;
     return get("/api/dispatches", { session: sid, limit: 200 }, sn).then(function (rows) {
       if (state.session !== sid) return;
+      var sig = JSON.stringify([sid, state.sessionTotal, rows]);
+      if (sig === state.detail) return;
+      state.detail = sig;
       clear(body);
       body.appendChild(el("p", { class: "muted mono", text: "Session " + sid }));
       if (rows.length >= 200 && state.sessionTotal > rows.length) body.appendChild(el("p", { class: "muted", text: "Showing " + rows.length + " of " + fmtNum(state.sessionTotal) + " dispatches." }));
@@ -327,54 +552,54 @@
     box.appendChild(ol);
   }
 
-  function showError(msg) {
-    var box = $("error"); clear(box);
-    if (msg) box.appendChild(el("div", { class: "banner" }, el("strong", { text: "Could not load data. " }), el("span", { text: msg })));
-  }
-
-  function loadRepos(sn) {
-    var sel = $("repo"), cur = sn.repo;
-    // Repo list ignores the repo filter itself so the select stays complete.
-    var p = new URLSearchParams(); if (sn.since) p.set("since", sn.since);
-    var q = p.toString();
-    return fetch("/api/repos" + (q ? "?" + q : "")).then(function (r) { return r.ok ? r.json() : []; }).then(function (rows) {
-      clear(sel);
-      sel.appendChild(el("option", { value: "", text: "All repos" }));
-      var found = false, names = baseCounts(rows.map(function (r) { return r.repo; }));
-      rows.forEach(function (r) {
-        if (!r.repo) return;
-        if (r.repo === cur) found = true;
-        sel.appendChild(el("option", { value: r.repo, text: repoName(r.repo, names) + " (" + r.dispatches + ")", title: r.repo }));
-      });
-      if (cur && !found) sel.appendChild(el("option", { value: cur, text: repoName(cur) }));
-      sel.value = cur;
-    }).catch(function () {});
-  }
-
   function showStale() {
     var box = $("stale-note"); clear(box);
     if (state.ingestError) box.appendChild(el("div", { class: "banner note" }, el("strong", { text: "Data may be stale. " }),
       el("span", { text: "The latest log import failed; showing what was already indexed." })));
   }
 
-  function refreshOnce() {
+  function runsCount(s, sn) {
+    if (sn.project !== page.repo) return;
+    secCount("runs", fmtNum(s.dispatches) + ", " + ($("since").value === "all" ? "all time" : rangeLabel()));
+  }
+  function runsPeek() {
     var seq = ++state.seq, sn = snap();
     state.ingestError = false;
-    return loadRepos(sn).then(function () {
-      return Promise.all([get("/api/summary", null, sn), get("/api/daily", { since: dailySince(sn) }, sn), get("/api/roles", null, sn),
-        get("/api/models", null, sn), get("/api/sessions", { limit: state.limit }, sn), get("/api/chains", { limit: 10 }, sn)]);
-    }).then(function (r) {
+    return get("/api/summary", null, sn).then(function (s) {
       if (seq !== state.seq) return;
-      showError("");
-      var empty = !r[0].dispatches && !r[4].length;
-      $("empty").hidden = !empty;
-      $("content").hidden = empty;
-      renderKpis(r[0]); renderDaily(r[1]); renderRoles(r[2]); renderModels(r[3]); renderSessions(r[4]); renderChains(r[5]);
+      runsCount(s, sn); showStale(); stamp();
+    }).catch(function () { if (seq === state.seq) secBad("runs"); });
+  }
+  function refreshOnce() {
+    var seq = ++state.seq, sn = snap(), range = $("since").value;
+    if (state.repo !== sn.project) {
+      state.repo = sn.project; state.session = null; state.limit = STEP; state.sig = "";
+      $("content").hidden = $("empty").hidden = true;
+      errorBox($("le-runs"), "", "");
+    }
+    $("runs-loading").hidden = !!state.sig;
+    state.ingestError = false;
+    return Promise.all([get("/api/summary", null, sn), get("/api/daily", { since: dailySince(sn) }, sn), get("/api/roles", null, sn),
+      get("/api/models", null, sn), get("/api/sessions", { limit: state.limit }, sn), get("/api/chains", { limit: 10 }, sn)]).then(function (r) {
+      if (seq !== state.seq || sn.project !== page.repo) return; // of another repo: the next turn of runsLoad has it
+      secError("runs", "");
+      runsCount(r[0], sn);
+      // The same answer is not drawn again: a redraw would take the focus and the place in a table.
+      var sig = JSON.stringify([r, range, state.limit]), empty = !r[0].dispatches && !r[4].length;
+      if (sig !== state.sig) {
+        state.sig = sig;
+        $("runs-loading").hidden = true;
+        $("empty").hidden = !empty;
+        $("content").hidden = empty;
+        renderKpis(r[0]); renderDaily(r[1]); renderRoles(r[2]); renderModels(r[3]); renderSessions(r[4]); renderChains(r[5]);
+      }
       showStale();
-      $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+      stamp();
       return loadDetail(sn);
     }).catch(function (e) {
-      if (seq === state.seq) showError(e && e.message ? e.message : "Unknown error");
+      if (seq !== state.seq || sn.project !== page.repo) return;
+      $("runs-loading").hidden = true;
+      secError("runs", e && e.message ? e.message : "Unknown error");
     });
   }
 
@@ -393,29 +618,24 @@
   }
 
   // Never drops a request: a call while busy sets pending, re-run once afterwards.
-  // auto: called by the timer or on return to the page, not by the user.
-  function refresh(auto) {
-    // Loading now would show the read-only notes before the editing key has arrived.
-    if (agPending) return Promise.resolve();
-    if (state.tab === "project") return pjLoad();
-    if (state.tab === "ideas") return idLoad();
-    if (state.tab === "findings") return fdLoad();
-    if (state.tab === "context") return cxLoad();
-    if (state.tab === "assets") return asLoad();
-    if (state.tab === "data") return reloadData();
-    // The form is not touched by a reload, but the timer leaves the tab alone while one is open.
-    if (state.tab === "agents") return auto && (ag.editing !== null || ag.confirmEl || ag.busy) ? Promise.resolve() : agLoad(true, auto);
-    if (state.tab === "sessions") return loadSessions();
+  function runsLoad() {
     if (state.running) { state.pending = true; return Promise.resolve(); }
     state.running = true;
-    $("refresh").disabled = true;
     function loop() {
       state.pending = false;
       return refreshOnce().then(function () { if (state.pending) return loop(); });
     }
-    return loop().then(function () {
-      state.running = false; $("refresh").disabled = false;
-    });
+    return loop().then(function () { state.running = false; });
+  }
+  section({ name: "runs", place: "crew", load: runsLoad, peek: runsPeek });
+
+  // Reads what is on screen: the open sections of the place, and the counts of the others.
+  // auto: called by the timer or on return to the page, not by the user.
+  function refresh(auto) {
+    // Loading now would show the read-only notes before the editing key has arrived.
+    if (agPending) return Promise.resolve();
+    roNote();
+    return loadProjects().then(function (ok) { if (ok) return loadPlace(auto, !auto); });
   }
 
   function setAuto(on) {
@@ -423,7 +643,7 @@
     if (on) state.timer = setInterval(function () { if (!document.hidden) { checkVersion(); refresh(true); } }, 15000);
   }
 
-  // ---- Data tab: read-only browser over the raw SQLite tables ----
+  // ---- Raw tables: read-only browser over the raw SQLite tables ----
   var data = { tables: [], name: null, sort: "", dir: "asc", offset: 0, limit: 100, q: "", total: 0, seq: 0, timer: null };
   var CELL_MAX = 120;
 
@@ -462,6 +682,7 @@
         data.name = list.length ? list[0].name : null; data.sort = ""; data.dir = "asc"; data.offset = 0; data.q = ""; $("d-q").value = "";
       }
       if (data.name) sel.value = data.name;
+      secCount("data", fmtNum(list.length));
     });
   }
 
@@ -512,25 +733,24 @@
       var p = dataParams({ limit: data.limit, offset: data.offset });
       return fetchJson("/api/table?" + p.toString()).then(function (page) {
         if (sn !== data.seq) return;
-        showError("");
+        secError("data", "");
+        // A sort button that has the focus now, not one that had it when the request started.
+        var act = document.activeElement, col = focusCol || (act && act.tagName && $("data-table").contains(act) && act.firstChild ? act.firstChild.textContent : "");
         renderData(page);
-        if (focusCol) {
+        if (col) {
           var bs = $("data-table").querySelectorAll("th button");
-          for (var i = 0; i < bs.length; i++) if (bs[i].firstChild.textContent === focusCol) { bs[i].focus(); break; }
+          for (var i = 0; i < bs.length; i++) if (bs[i].firstChild.textContent === col) { bs[i].focus(); break; }
         }
-        $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+        stamp();
       });
     }).catch(function (e) {
-      if (sn === data.seq) showError(e && e.message ? e.message : "Unknown error");
+      if (sn === data.seq) secError("data", e && e.message ? e.message : "Unknown error");
     });
   }
 
-  // Reads the table list and the page again. A focused sort button keeps the focus.
-  function reloadData() {
-    var act = document.activeElement;
-    var col = act && act.tagName && $("data-table").contains(act) && act.firstChild ? act.firstChild.textContent : undefined;
-    return loadData(col, true);
-  }
+  // Reads the table list and the page again.
+  function reloadData() { return loadData("", true); }
+  section({ name: "data", place: "crew", everyRepo: true, load: reloadData });
   $("d-table").addEventListener("change", function (e) {
     data.name = e.target.value; data.sort = ""; data.dir = "asc"; data.offset = 0; data.q = ""; $("d-q").value = ""; loadData();
   });
@@ -543,11 +763,11 @@
   $("d-prev").addEventListener("click", function () { data.offset = Math.max(0, data.offset - data.limit); loadData(); });
   $("d-next").addEventListener("click", function () { data.offset += data.limit; loadData(); });
 
-  // ---- Sessions tab: brotli transcript backups, read-only. Text only (textContent), never HTML. ----
+  // ---- Chats: brotli transcript backups, read-only. Text only (textContent), never HTML. ----
   // One chat list and two views of the open chat: Conversation and Log. Both share one position, the entry number sx.n.
   var PAGE = 200, OUTLINE_PAGE = 10000, FIND_LIMIT = 1000, BLOCK_STEP = 30;
   var sx = {
-    items: [], total: 0, q: "", listSeq: 0, listKey: "", timer: null, repos: null, extra: [],
+    items: [], total: 0, more: false, repo: "", q: "", listSeq: 0, listKey: "", timer: null, extra: [],
     chat: null, seq: 0, m: null, n: 0, data: {}, wait: {}, open: {},
     view: "talk", mode: "msg", kept: "msg", filt: { a: true, think: true, call: true, sys: true, only: "" },
     lo: 0, hi: 0, talkSeq: 0, growing: false, hold: 0,
@@ -666,12 +886,12 @@
     return el("div", null, body, more);
   }
 
-  // ---- Repo colors: the same order as the Project tab, then repos that only have chats ----
+  // ---- Repo colors: one per project, then folders that no project has ----
   function sxNorm(p) { return String(p || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase(); }
   function sxColor(cwd) {
-    var p = sxNorm(cwd);
+    var p = sxNorm(repoKey(cwd) || cwd);
     if (!p) return -1;
-    var repos = sx.repos || [], best = -1, len = 0;
+    var repos = page.colors, best = -1, len = 0;
     for (var i = 0; i < repos.length; i++) {
       var r = sxNorm(repos[i]);
       if ((p === r || p.indexOf(r + "/") === 0) && r.length > len) { best = i; len = r.length; }
@@ -703,9 +923,10 @@
   }
   function renderSessList() {
     var box = $("s-list");
-    var key = JSON.stringify([sx.q, sxDayKey(new Date().toISOString()), sx.repos, sx.items.map(function (r) { return [r.id, r.title, r.messages, r.last_ts, r.images, r.cwd]; })]);
+    var key = JSON.stringify([sx.q, sxDayKey(new Date().toISOString()), page.colors, sx.items.map(function (r) { return [r.id, r.title, r.messages, r.last_ts, r.images, r.cwd]; })]);
     var shown = sx.items.length;
-    var count = !sx.total ? (sx.q ? "No chat matches this search." : sx.off ? "" : "No saved chats yet. A copy is saved when a chat ends.")
+    var count = sx.more ? (shown ? "Showing the latest " + fmtNum(shown) + ". Narrow the search to see others." : "The latest chats have no saved copy. Search to see others.")
+      : !sx.total ? (sx.q ? "No chat matches this search." : sx.off ? "" : "No saved chats yet. A copy is saved when a chat ends.")
       : shown < sx.total ? "Showing " + fmtNum(shown) + " of " + fmtNum(sx.total) + ". Narrow the search to see others."
       : plural(sx.total, "chat");
     if (sx.off) count = (count ? count.replace(/\.?$/, ". ") : "") + "Backups are off: new chats are not saved. To turn them on, ask in the chat: \"turn on the chat backups\". By hand: remove `AGENTS_CREW_BACKUP=off` from your environment, or set `backup.enabled` to true in the crew config.";
@@ -769,21 +990,27 @@
 
   function loadSessions() {
     var seq = ++sx.listSeq;
-    var p = new URLSearchParams(); p.set("limit", String(PAGE)); if (sx.q) p.set("q", sx.q);
-    var repos = sx.repos ? Promise.resolve(sx.repos) : fetchJson("/api/project").then(function (j) { return j.repos || []; }).catch(function () { return null; }); // null: ask again next time
-    return Promise.all([fetchJson("/api/backups?" + p.toString()), repos]).then(function (r) {
+    if (sx.repo !== page.repo) {
+      sx.repo = page.repo; sx.items = []; sx.total = 0; sx.listKey = "";
+      clear($("s-list")); sxNear();
+    }
+    // Chats with crew work and no saved copy are in the answer too; only the saved ones can be read here.
+    var p = new URLSearchParams(); p.set("limit", "1000"); if (sx.q) p.set("q", sx.q); if (page.repo) p.set("project", page.repo);
+    return fetchJson("/api/chats?" + p.toString()).then(function (d) {
       if (seq !== sx.listSeq) return;
-      showError("");
-      sx.items = r[0].items; sx.total = r[0].total; sx.repos = r[1]; sx.off = r[0].disabled === true;
+      var saved = d.items.filter(function (r) { return r.saved; });
+      sx.items = saved.slice(0, PAGE); sx.total = saved.length; sx.more = d.total > d.items.length; sx.off = d.disabled === true;
       renderSessList();
       sxNear();
-      $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+      stamp();
       var now = sx.chat && sx.items.filter(function (x) { return x.id === sx.chat.id; })[0];
       if (now && ["bytes_raw", "bytes_br", "last_ts", "messages"].some(function (k) { return now[k] !== sx.chat[k]; })) return sxReload(now);
+      secError("chats", "");
     }).catch(function (e) {
-      if (seq === sx.listSeq) showError(e && e.message ? e.message : "Unknown error");
+      if (seq === sx.listSeq) secError("chats", e && e.message ? e.message : "Unknown error");
     });
   }
+  section({ name: "chats", place: "chats", always: true, load: loadSessions });
 
   // ---- Model: built once per chat, from the outline of the whole chat ----
   function sxModel(items) {
@@ -966,7 +1193,7 @@
     if (sxHas([r])) { clear(box); sxBody(r, box); return Promise.resolve(); }
     clear(box);
     box.appendChild(el("p", { class: "sx-muted", text: "Loading…" }));
-    function mine() { return sx.chat.id === id && box.sxTicket === ticket; }
+    function mine() { return !!sx.chat && sx.chat.id === id && box.sxTicket === ticket; }
     return sxNeed([r]).then(function () {
       if (!mine()) return;
       if (!sxHas([r])) return sxDetail(r, box); // the chat was read again meanwhile
@@ -1350,7 +1577,7 @@
   }
   // While reading, the position follows the first block on screen.
   function sxSpy() {
-    if (sx.hold || sx.growing || state.tab !== "sessions" || sx.view !== "talk" || sx.mode === "mine" || !sx.m || !$("sx-blocks")) return;
+    if (sx.hold || sx.growing || state.tab !== "chats" || sx.view !== "talk" || sx.mode === "mine" || !sx.m || !$("sx-blocks")) return;
     var bar = sxBarHeight(), cur = sxCurNode();
     if (cur) { var c = cur.getBoundingClientRect(); if (c.bottom > bar + 4 && c.top < window.innerHeight) return; }
     var nodes = $("sx-blocks").children, a = 0, b = nodes.length - 1;
@@ -1701,7 +1928,7 @@
       }
       var id = sx.chat.id;
       done.then(function () {
-        var at = sx.chat.id === id && sx.mode !== "mine" && sxCurNode(), step = at && at.querySelector("details.sx-step");
+        var at = sx.chat && sx.chat.id === id && sx.mode !== "mine" && sxCurNode(), step = at && at.querySelector("details.sx-step");
         return at && Promise.resolve(step && step.sxDone).then(function () { sxShowMark(at); });
       });
     }
@@ -1716,7 +1943,7 @@
 
   // ---- Chat: header, views, loading ----
   function sxPressed() {
-    var list = $("view-sessions").querySelectorAll("button[data-v],button[data-mode]");
+    var list = $("view-chats").querySelectorAll("button[data-v],button[data-mode]");
     for (var i = 0; i < list.length; i++) {
       var b = list[i];
       b.setAttribute("aria-pressed", (b.getAttribute("data-v") || b.getAttribute("data-mode")) === (b.hasAttribute("data-v") ? sx.view : sx.mode) ? "true" : "false");
@@ -1821,9 +2048,8 @@
     sxSyncFilters();
     sxFacts();
   }
-  // keepFocus: opened with Newer or Older chat, the focus stays on the button.
-  function sxOpen(r, keepFocus) {
-    var seq = ++sx.seq;
+  // Takes the open chat off the screen. r: the next one, or null.
+  function sxBlank(r) {
     sx.chat = r; sx.m = null; sx.n = 0; sx.data = {}; sx.wait = {}; sx.open = {}; sx.inline = false;
     sx.detailKey = ""; sx.logSel = null; sx.away = null; sx.pending = null; sx.seek = false; sx.mode = sx.kept;
     clear($("sx-map")); clear($("sx-jump"));
@@ -1833,6 +2059,24 @@
     clear($("sx-found"));
     sxSearching();
     sxParkDetail(); clear($("sx-log")); clear($("sx-talk")); sx.rowEl = []; sx.shown = []; sx.selRow = -1;
+    $("sx-body").hidden = true;
+  }
+  // Back to no chat: the header has another repo than the open one.
+  function sxClose() {
+    sx.seq++;
+    sxBlank(null);
+    ["sx-facts", "sx-injline", "sx-state"].forEach(function (id) { clear($(id)); });
+    $("sx-injline").removeAttribute("data-sig");
+    $("s-title").textContent = "Pick a chat to read it"; $("s-title").title = "";
+    $("sx").classList.add("sx-none");
+    sxSetList(false);
+    sxMarkList();
+    sxNear();
+  }
+  // keepFocus: opened with Newer or Older chat, the focus stays on the button.
+  function sxOpen(r, keepFocus) {
+    var seq = ++sx.seq;
+    sxBlank(r);
     $("sx").classList.remove("sx-none");
     sxSetList(false);
     sxMarkList();
@@ -1841,7 +2085,6 @@
     title.textContent = r.title || "(no title)";
     title.title = r.title || "";
     sxFacts();
-    $("sx-body").hidden = true;
     sxState(el("div", { class: "state" }, el("p", { text: "Loading this chat…" }), el("div", { class: "p-sk" }), el("div", { class: "p-sk" }), el("div", { class: "p-sk" })));
     if (!keepFocus) title.focus({ preventScroll: true });
     window.scrollTo(0, 0);
@@ -1916,13 +2159,13 @@
     return done;
   }
   function sxReload(r) {
-    var seq = ++sx.seq;
+    var seq = ++sx.seq, before = sx.chat;
     sx.chat = r;
     return sxOutline(r.id, seq).then(function (items) {
       if (seq !== sx.seq) return;
       var was = sx.m, m = sxModel(items);
       $("s-title").textContent = r.title || "(no title)";
-      if (!sxReadable(m)) { sx.m = m; sxFacts(); return; }
+      if (!sxReadable(m)) { sx.m = m; sxFacts(); secError("chats", ""); return; }
       // Full pages do not change when a chat grows; the last, partial one does.
       if (!was || m.total < was.total) { sx.data = {}; sx.wait = {}; }
       else Object.keys(sx.wait).forEach(function (p) { if (Number(p) >= Math.floor(was.total / PAGE)) { delete sx.data[p]; delete sx.wait[p]; } });
@@ -1939,10 +2182,13 @@
         sxInjApply(); // the items move to the new blocks and rows
         sxInjLoad();
         if (sx.find.q && $("sx-q").value === sx.find.q) sxFindRun(true);
+        secError("chats", "");
         return done;
       });
     }).catch(function (e) {
-      if (seq === sx.seq) showError(e && e.message ? e.message : "Unknown error");
+      if (seq !== sx.seq) return;
+      sx.chat = before; // still the old text on screen: the next load of the list sees the change again
+      secError("chats", e && e.message ? e.message : "Unknown error");
     });
   }
 
@@ -1963,10 +2209,10 @@
   });
   $("sx-newer").addEventListener("click", function () { var r = sxSibling(-1); if (r) sxOpen(r, true); });
   $("sx-older").addEventListener("click", function () { var r = sxSibling(1); if (r) sxOpen(r, true); });
-  Array.prototype.forEach.call($("view-sessions").querySelectorAll("button[data-v]"), function (b) {
+  Array.prototype.forEach.call($("view-chats").querySelectorAll("button[data-v]"), function (b) {
     b.addEventListener("click", function () { sxView(b.getAttribute("data-v")); });
   });
-  Array.prototype.forEach.call($("view-sessions").querySelectorAll("button[data-mode]"), function (b) {
+  Array.prototype.forEach.call($("view-chats").querySelectorAll("button[data-mode]"), function (b) {
     b.addEventListener("click", function () {
       var mode = b.getAttribute("data-mode");
       if (sx.m && mode !== sx.mode) sxMode(mode, { reveal: true }, true);
@@ -2011,7 +2257,7 @@
     cancelAnimationFrame(sx.spy);
     sx.spy = requestAnimationFrame(function () {
       sxSpy();
-      if (sx.hold || state.tab !== "sessions" || !sx.m) return;
+      if (sx.hold || state.tab !== "chats" || !sx.m) return;
       var node = sxPosNode();
       // Where the reader is, when that is not where the position is: a new width returns here.
       sx.away = node && !sxOnScreen(node) ? sxAnchor() : null;
@@ -2022,7 +2268,7 @@
   window.addEventListener("resize", function () {
     if (window.innerWidth === sxWidth) return;
     sxWidth = window.innerWidth;
-    if (state.tab !== "sessions" || !sx.m || !sx.m.rows.length) return;
+    if (state.tab !== "chats" || !sx.m || !sx.m.rows.length) return;
     sxHold();
     cancelAnimationFrame(sx.resize);
     sx.resize = requestAnimationFrame(function () {
@@ -2040,39 +2286,23 @@
     sxBarWatch.observe($("sx-find"));
   }
 
-  // ---- Context tab: what a new chat of a repo would be given, from /api/context. Reads only. ----
-  var cx = { gone: {}, repo: "", picked: false, moment: "session", role: "", repos: [], stores: [], seq: 0, query: "", sigs: {}, open: {}, text: "", timer: null };
+  // ---- What a new chat of a repo would be given, from /api/context. Reads only. ----
+  var cx = { repo: "", failed: "", moment: "session", role: "", seq: 0, query: "", sigs: {}, open: {}, text: "", timer: null };
   var CX_GONE = "the folder of this repo no longer exists";
   // Absolute and local: the server refuses network paths.
   function cxAbsolute(p) { return /^([A-Za-z]:[\\/]|\/(?!\/))/.test(String(p || "")); }
   function cxTokens(chars) { return "about " + fmtTokens(Math.ceil(chars / 4)) + " tokens"; }
-  function cxState(node) { var box = $("cx-state"); clear(box); if (node) box.appendChild(node); }
+  function cxState(node) {
+    var box = $("cx-state"), had = box.contains(document.activeElement);
+    clear(box);
+    if (node) box.appendChild(node);
+    if (had) (box.querySelector("button") || $("ln-context")).focus({ preventScroll: true });
+  }
   function cxProblem(title, text, again) {
-    cxState(el("div", { class: "panel state", role: "alert" }, el("p", null, el("strong", { text: title + " " }), el("span", { text: text })), again ? sxButton("Try again", "primary", again) : null));
+    cxState(el("div", { class: "panel state", role: "alert" }, el("p", null, el("strong", { text: title + " " }), el("span", { text: text })), again ? sxButton("Try again", "primary", function () { again(); }) : null));
   }
   function cxLoading() {
     cxState(el("div", { class: "panel state" }, el("p", { text: "Loading…" }), el("div", { class: "p-sk" }), el("div", { class: "p-sk" }), el("div", { class: "p-sk" })));
-  }
-  function cxMatch(list, repo) {
-    var key = sxNorm(repo);
-    for (var i = 0; i < list.length; i++) if (sxNorm(list[i]) === key) return list[i];
-    return null;
-  }
-  function cxRepos() {
-    function get(path, pick) { return fetchJson(path).then(pick).catch(function () { return null; }); }
-    return Promise.all([
-      get("/api/backups?limit=200", function (j) { return j.items.map(function (r) { return r.cwd; }); }),
-      get("/api/project", function (j) { return j.repos || []; }),
-      get("/api/repos", function (j) { return j.map(function (r) { return r.repo; }); }),
-    ]).then(function (r) {
-      if (!r[0] && !r[1] && !r[2]) throw new Error("The dashboard did not answer.");
-      var list = [];
-      (r[0] || []).concat(r[1] || [], r[2] || [], cx.repo ? [cx.repo] : []).forEach(function (p) { if (cxAbsolute(p) && !cxMatch(list, p)) list.push(p); });
-      cx.stores = r[1] || [];
-      if (r[1]) sx.repos = r[1]; // the colors of the Project tab
-      cx.recent = (r[0] || []).filter(cxAbsolute)[0] || "";
-      cx.repos = list;
-    });
   }
   function cxRoles() {
     return fetchJson("/api/agents").then(function (rows) {
@@ -2087,52 +2317,41 @@
       sel.value = cx.role;
     }).catch(function (e) { cx.rolesDone = true; cx.rolesError = e.message || "The dashboard did not answer."; }); // the role select stays as it is
   }
-  function cxRepoSelect() {
-    var sel = $("cx-repo"), names = baseCounts(cx.repos);
-    var list = cx.repos.slice().sort(function (a, b) { return repoName(a, names).localeCompare(repoName(b, names)); });
-    var labels = list.map(function (r) { return repoName(r, names) + (cx.gone[sxNorm(r)] ? " (folder missing)" : ""); });
-    var sig = JSON.stringify([list, labels]);
-    if (sel.getAttribute("data-sig") !== sig) {
-      sel.setAttribute("data-sig", sig);
-      clear(sel);
-      list.forEach(function (r, i) { sel.appendChild(el("option", { value: r, text: labels[i] })); });
-    }
-    sel.value = cx.repo;
-    sel.title = cx.repo;
-    var i = sxColor(cx.repo);
-    $("cx-dot").className = "p-dot" + (i < 0 ? "" : " p-c" + i);
-  }
-  // Every visit reads the list again; the repo and what was typed stay.
-  function cxLoad() {
-    if (!cx.query) cxLoading();
+  function cxLoad(auto) {
     var had = cx.role;
-    cxRoles().then(function () { if (!had && cx.repo && cx.moment === "subagent" && state.tab === "context") cxFetch(); });
-    return cxRepos().then(function () {
-      if (!cx.picked || !cxMatch(cx.repos, cx.repo)) {
-        cx.repo = (pj.repo && cxMatch(cx.repos, pj.repo)) || cxMatch(cx.repos, cx.recent) || cx.repos[0] || "";
-      }
-      cxRepoSelect();
-      return cxFetch();
-    }).catch(function (e) {
-      if (cx.query) { showError(e.message); return; }
-      $("cx-body").hidden = true;
-      cxProblem("Could not load the repos.", e.message, cxLoad);
-    });
+    cx.repo = page.repo;
+    cxRoles().then(function () { if (!had && cx.repo && cx.moment === "subagent" && secs.context.open) cxFetch(); });
+    return cxFetch(auto);
+  }
+  function cxCount(data) {
+    secCount("context", data.off === CX_GONE ? "folder not found" : data.off || !data.blocks.length ? "nothing" : "about " + fmtTokens(data.tokens_estimate) + " tokens at chat start");
+  }
+  // Only for the count of the closed line.
+  function cxPeek() {
+    var repo = page.repo, seq = ++cx.seq;
+    if (!repo) { secCount("context", "choose a repo"); return Promise.resolve(); }
+    return fetchJson("/api/context?repo=" + encodeURIComponent(repo) + "&moment=session").then(function (data) { if (seq === cx.seq && repo === page.repo) cxCount(data); },
+      function () { if (seq === cx.seq && repo === page.repo) secBad("context"); });
   }
   function cxControls() {
-    var list = $("view-context").querySelectorAll("button[data-moment]");
+    var list = $("lb-context").querySelectorAll("button[data-moment]");
     for (var i = 0; i < list.length; i++) list[i].setAttribute("aria-pressed", list[i].getAttribute("data-moment") === cx.moment ? "true" : "false");
     $("cx-promptbar").hidden = cx.moment !== "prompt";
     $("cx-rolebar").hidden = cx.moment !== "subagent";
   }
-  function cxFetch() {
+  // auto: by the timer. An error on screen stays until there is another answer.
+  function cxFetch(auto) {
     cxControls();
+    $("cx-ask").hidden = !cx.repo;
     if (!cx.repo) {
-      cx.seq++; cx.query = "";
+      cx.seq++; cx.query = ""; cx.base = "";
       $("cx-body").hidden = true;
-      cxState(el("div", { class: "panel state" }, el("p", { text: "No repo yet. A repo is listed after its first chat, todo or memory." })));
+      secCount("context", "choose a repo");
+      if (!$("cx-state").firstChild || !cx.choice) { cx.choice = el("div"); cxState(cx.choice); }
+      repoChoice(cx.choice, "What a chat gets depends on its repo. Choose one:", function () { $("ln-context").focus(); });
       return Promise.resolve();
     }
+    cx.choice = null;
     if (cx.moment === "subagent" && !cx.role) {
       // No answer can be asked for, so the preview of another moment must not stay.
       cx.seq++; cx.base = ""; cx.query = "";
@@ -2154,7 +2373,8 @@
       // Another repo or moment: the old answer must not stay on screen as if it were the new one.
       cx.base = base; cx.query = ""; cx.sigs = {};
       $("cx-body").hidden = true;
-      cxLoading();
+      errorBox($("le-context"), "", "");
+      if (auto !== true) cxLoading();
     } else if (query !== cx.query) $("cx-busy").textContent = "Updating…";
     return fetchJson("/api/context?" + query).then(function (data) {
       if (seq !== cx.seq) return;
@@ -2162,16 +2382,21 @@
         if (seq !== cx.seq) return;
         cx.query = query;
         $("cx-busy").textContent = "";
-        showError("");
+        secError("context", ""); cx.failed = "";
         cxRender(data, texts);
-        $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+        if (cx.moment === "session") cxCount(data); else secOk("context");
+        stamp();
       });
     }).catch(function (e) {
       if (seq !== cx.seq) return;
       $("cx-busy").textContent = "";
-      if (cx.query === query) { showError(e.message); return; }
+      if (cx.query === query) { secError("context", e.message); return; }
       cx.query = ""; cx.base = "";
       $("cx-body").hidden = true;
+      secBad("context");
+      // Said already: the timer does not say it again.
+      if (auto === true && cx.failed === e.message && $("cx-state").firstChild) return;
+      cx.failed = e.message;
       cxProblem("Could not build the preview.", e.message, cxFetch);
     });
   }
@@ -2212,14 +2437,13 @@
     return b;
   }
   function cxToProject(key) {
-    var repo = cxMatch(cx.stores, cx.repo) || cx.repo;
-    pj.repo = repo; pj.data = null; pj.sig = ""; pj.error = null;
+    pj.sig = ""; // drawn again also when the lists did not change
     pj.q = $("p-q").value = ""; pj.unused = false;
     rlLeave();
     if (key.charAt(0) === "R") pj.reveal = Number(key.slice(1)); // rules are above both lists, maybe folded
     else pj.side = key.charAt(0) === "T" ? "todos" : "rules";
     pj.open = key; pj.goto = key;
-    selectTab("project");
+    secGo("project");
   }
   // The line under an injected item: who a rule is for, or what made the item load.
   function cxMatched(x) {
@@ -2262,7 +2486,7 @@
     var plain = typeof c.value !== "object" && /^[\w.-]+$/.test(c.key) && /^[\w.-]+$/.test(String(c.value));
     how.appendChild(cxCommand(plain ? "crew config set " + c.key + " " + c.value + " --repo" : "crew config edit --repo", i));
     if (c.key.indexOf("routes.") === 0) {
-      var go = sxButton("See the roles in the Agents tab", "sx-plain", function () { selectTab("agents"); $("tab-agents").focus(); });
+      var go = sxButton("See the agents", "sx-plain", function () { secGo("agents"); $("ln-agents").focus(); });
       go.setAttribute("data-k", "a-" + c.key);
       how.appendChild(go);
     }
@@ -2339,7 +2563,7 @@
   function cxTexts(data) {
     var has = {}, map = {}, jobs = [];
     data.excluded.forEach(function (x) { has[x.kind] = true; });
-    if (has.memory || has.todo) jobs.push(fetchJson("/api/project?repo=" + encodeURIComponent(cxMatch(cx.stores, cx.repo) || cx.repo)).then(function (j) {
+    if (has.memory || has.todo) jobs.push(fetchJson("/api/project?project=" + encodeURIComponent(cx.repo)).then(function (j) {
       j.todos.forEach(function (t) { map["todo" + t.id] = t.text; });
       j.memories.concat(j.pending).forEach(function (m) { map["memory" + m.id] = m.rule; });
     }));
@@ -2350,12 +2574,7 @@
     return Promise.all(jobs.map(function (p) { return p.catch(function () {}); })).then(function () { return map; });
   }
   function cxRender(data, texts) {
-    var gone = data.off === CX_GONE, key = sxNorm(cx.repo);
-    if (!!cx.gone[key] !== gone) {
-      if (gone) cx.gone[key] = true; else delete cx.gone[key];
-      cxRepoSelect();
-    }
-    if (gone) {
+    if (data.off === CX_GONE) {
       $("cx-body").hidden = true;
       cxProblem("The folder of this repo is gone.", (data.repo || cx.repo) + " no longer exists, so a chat cannot start there.");
       return;
@@ -2427,16 +2646,16 @@
     return words.join(", ");
   }
 
-  // Opens the tab for one repo (the link of a saved chat).
+  // Opens the section for one repo (the link of a saved chat).
   function cxOpen(repo) {
-    cx.repo = cxMatch(cx.repos, repo) || repo;
-    cx.picked = true;
-    selectTab("context");
-    window.scrollTo(0, 0);
-    $("tab-context").focus({ preventScroll: true });
+    var key = (sx.chat && sx.chat.project) || repoKey(repo);
+    secSet(secs.context, true);
+    showPlace("crew");
+    if (key && key !== page.repo) setRepo(key); else reload();
+    $("ln-context").focus();
   }
-  $("cx-repo").addEventListener("change", function (e) { cx.repo = e.target.value; cx.picked = true; cxRepoSelect(); cxFetch(); });
-  Array.prototype.forEach.call($("view-context").querySelectorAll("button[data-moment]"), function (b) {
+  section({ name: "context", place: "crew", late: true, load: cxLoad, peek: cxPeek });
+  Array.prototype.forEach.call($("lb-context").querySelectorAll("button[data-moment]"), function (b) {
     b.addEventListener("click", function () { cx.moment = b.getAttribute("data-moment"); cxFetch(); });
   });
   $("cx-role").addEventListener("change", function (e) { cx.role = e.target.value; cxFetch(); });
@@ -2614,7 +2833,7 @@
     // Opens the group of that place and puts the focus on this item, still folded.
     function land(box, list) {
       var det = box && box.querySelector("details.sx-inj");
-      if (!det || sx.chat.id !== id) return false;
+      if (!det || !sx.chat || sx.chat.id !== id) return false;
       det.open = true;
       det.sxFill();
       var item = det.querySelectorAll(".sx-injlist>li>details>summary")[list ? list.indexOf(x) : 0];
@@ -2687,7 +2906,7 @@
     if (sx.filt.only === "context" && n) only.value = "context";
   }
 
-  // ---- Agents tab. Agent ids, descriptions and bodies are user-controlled: textContent only.
+  // ---- Agents. Agent ids, descriptions and bodies are user-controlled: textContent only.
   var ag = { items: [], sig: "", failed: false, loaded: false, loading: false, busy: false, editing: null, opener: null, confirmEl: null, confirmOpener: null, baseline: "" };
   var AG_ID = /^crew-[a-z0-9]+(?:-[a-z0-9]+)*$/;
   var AG_SRC = { plugin: "Plugin", user: "Custom", override: "Edited" };
@@ -2760,15 +2979,18 @@
     });
     agPending = run;
   }
-  // The tabs show what the key allows: drop what was drawn without it, and load again.
+  // The sections show what the key allows: drop what was drawn without it, and load again.
   function agKeyChanged() {
     $("updated").textContent = agWas;
     find.rejected = false; find.error = null; find.sig = ""; idea.sig = ""; pj.sig = "";
     assets.rejected = false; assets.error = null;
+    // The stored repo can be one that only findings name: looked up again, now with the key.
+    if (page.stored && !page.chosen && page.repo !== page.stored) page.picked = false;
     clear($("a-status"));
     var open = linkTarget;
     linkTarget = null;
-    if (open) asOpenLink(open); else selectTab(state.tab, false);
+    roNote();
+    if (open) asOpenLink(open); else refresh();
   }
   agUseCode(agTakeCode());
   function agToken() { return agTokenValue; }
@@ -2855,18 +3077,21 @@
     agRowState();
     return agApi("GET", "/api/agents").then(function (rows) {
       // A form or a question opened while the timer's answer was on its way.
-      if (auto && (ag.editing !== null || ag.confirmEl || ag.busy)) return;
+      if (auto && agAsks()) return;
       var sig = JSON.stringify(rows);
+      var list = Array.isArray(rows) ? rows : [], off = list.filter(function (a) { return a.disabled; }).length;
+      secCount("agents", fmtNum(list.length) + (off ? ", " + off + " disabled" : ""));
+      stamp();
       if (quiet && !ag.failed && sig === ag.sig) return;
       var act = document.activeElement, was = quiet && act && act.getAttribute && $("a-body").contains(act) ? [act.getAttribute("data-agent"), act.getAttribute("data-act")] : null;
-      ag.items = Array.isArray(rows) ? rows : []; ag.loaded = true; ag.sig = sig;
+      ag.items = list; ag.loaded = true; ag.sig = sig;
       if (!quiet || ag.failed) agError("");
       ag.failed = false;
       agRender();
       if (was) Array.prototype.forEach.call(agRowButtons(), function (b) { if (b.getAttribute("data-agent") === was[0] && b.getAttribute("data-act") === was[1]) b.focus(); });
-      if (!agToken()) { var nb = $("a-status"); clear(nb); nb.appendChild(pjRich(el("div"), agReadOnly("edit agents"))); }
     }).catch(function (e) {
       if (!ag.loaded) $("a-state").hidden = true;
+      secBad("agents");
       // A message already on screen is not announced again by each tick of the timer.
       if (auto && ag.failed) return;
       ag.failed = true;
@@ -3131,7 +3356,10 @@
   $("a-cancel").addEventListener("click", function () { agRequestClose($("a-cancel")); });
   // Esc closes an open confirm first; otherwise it asks before closing a dirty editor (also inside the body textarea).
   document.addEventListener("keydown", function (e) {
-    if (e.key !== "Escape" || state.tab !== "agents") return;
+    if (e.key !== "Escape" || state.tab !== "crew" || !secs.agents.open) return;
+    // Another section can be in use while the form is open.
+    var act = document.activeElement;
+    if (act && act !== document.body && !$("lb-agents").contains(act)) return;
     if (ag.confirmEl) { e.preventDefault(); agCloseConfirm(true); return; }
     if (ag.editing !== null && !$("a-form").hidden) { e.preventDefault(); agRequestClose(document.activeElement); }
   });
@@ -3143,7 +3371,10 @@
     $("a-plugin-body").hidden = !open;
   });
 
-  // ---- Project tab: rules, todos and memories. All of it is user text: textContent only.
+  function agAsks() { return ag.editing !== null || !!ag.confirmEl || ag.busy; }
+  section({ name: "agents", place: "crew", everyRepo: true, load: function (auto) { return agLoad(true, auto); }, peek: function () { return agLoad(true, true); }, busy: agAsks });
+
+  // ---- Project: rules, todos and memories. All of it is user text: textContent only.
   var PJ_STATUS = { open: "Open", doing: "In progress", blocked: "Blocked", done: "Done" };
   var PJ_KIND = { preference: "Preference", complaint: "Complaint", convention: "Convention", gotcha: "Gotcha" };
   var PJ_RANK = { doing: 0, open: 1, blocked: 2, done: 3 };
@@ -3204,7 +3435,7 @@
   }
   function pjAudience(a) { return a === "lead" ? "Orchestrator" : a === "all" ? "Orchestrator + agents" : "Agent: " + a; }
   function pjKeywords(v) { return (Array.isArray(v) ? v : String(v || "").split(",")).filter(Boolean).join(", "); }
-  function pjWhere(x) { return x.scope === "global" ? "global" : repoName(x.repo, baseCounts(pj.data.repos)); }
+  function pjWhere(x) { return x.scope === "global" ? "global" : repoLabel(x.repo); }
   function pjById(list, id) { for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i]; return null; }
 
   // Text with `commands`: the parts between backticks become <code>.
@@ -3262,7 +3493,7 @@
     var still = /^(o-R|rg-|det-r)/.test(key) ? { preventScroll: true } : undefined;
     if (n && n.getClientRects().length && !n.closest("details:not([open]) > ul")) { n.focus(still); return; }
     var head = $(/^(u[a-z]+-|o-R|f-R|h-userrules|rg-|det-r)/.test(key) ? "p-h-userrules" : /^(rm-|ap-|rj-|o-M|f-M|h-rules)/.test(key) ? "p-h-rules" : "p-h-todos");
-    if (head.getClientRects().length) head.focus(); else $("p-q").focus();
+    if (head.getClientRects().length) head.focus(); else $(secs.project.open ? "p-q" : "ln-project").focus();
   }
   // The control to focus when the item holding `key` leaves its list: the next one, else the previous.
   function pjNeighbor(key) {
@@ -3292,15 +3523,15 @@
   }
   // Colored dot and repo name; a click shows only that repo. The color never stands alone.
   function pjRepoTag(x, key) {
-    var all = x.scope === "global", name = all ? "All repos" : pjWhere(x), i = all ? -1 : pj.data.repos.indexOf(x.repo);
-    var link = !pj.repo && !all && x.repo;
+    var all = x.scope === "global", name = all ? "All repos" : pjWhere(x), i = all ? -1 : sxColor(x.repo);
+    var link = !pj.repo && !all && repoKey(x.repo);
     var tag = el(link ? "button" : "span", { class: "p-repo", title: all ? "Applies to every repo" : x.repo || "" },
-      el("span", { class: "p-dot" + (i < 0 ? "" : " p-c" + i % 6), "aria-hidden": "true" }), el("span", { class: "p-repo-name", text: name }));
+      el("span", { class: "p-dot" + (i < 0 ? "" : " p-c" + i), "aria-hidden": "true" }), el("span", { class: "p-repo-name", text: name }));
     if (link) {
       tag.setAttribute("type", "button");
       tag.setAttribute("data-k", "f-" + key);
       tag.setAttribute("aria-label", "Show only " + name);
-      tag.addEventListener("click", function () { pjSetRepo(x.repo); $("p-repo").focus(); });
+      tag.addEventListener("click", function () { setRepo(link); $("repo").focus(); });
     }
     return tag;
   }
@@ -3545,8 +3776,8 @@
   }
   // Why the rule loads for nobody, and how to fix it. "" when its audience exists.
   function rlWarning(r) {
-    if (r.audience_state === "disabled") return "this rule loads for nobody now. Agent " + r.audience + " is disabled. Enable it in the Agents tab, or change the audience.";
-    if (r.audience_state === "missing") return "this rule loads for nobody now. Agent " + r.audience + " no longer exists. Change the audience, or add that agent in the Agents tab.";
+    if (r.audience_state === "disabled") return "this rule loads for nobody now. Agent " + r.audience + " is disabled. Enable it in Crew, under Agents, or change the audience.";
+    if (r.audience_state === "missing") return "this rule loads for nobody now. Agent " + r.audience + " no longer exists. Change the audience, or add that agent in Crew, under Agents.";
     return "";
   }
   function rlBadge(r) {
@@ -3581,7 +3812,7 @@
 
   // "This repo" is offered only when one repo is on screen.
   function rlSyncScope() {
-    var sel = $("r-scope"), name = pj.repo && pj.data ? repoName(pj.repo, baseCounts(pj.data.repos)) : "";
+    var sel = $("r-scope"), name = pj.repo ? repoLabel(pj.repo) : "";
     var sig = JSON.stringify([pj.repo, name]);
     if (sel.getAttribute("data-sig") !== sig) {
       var keep = sel.getAttribute("data-repo") === pj.repo ? sel.value : "";
@@ -3592,7 +3823,7 @@
       sel.appendChild(el("option", { value: "global", text: "Global: every repo" }));
       sel.value = keep || (pj.repo ? "repo" : "global");
     }
-    $("r-scope-hint").textContent = pj.repo ? "" : "To add a rule for one repo, choose it in the Repo list above.";
+    $("r-scope-hint").textContent = pj.repo ? "" : "To add a rule for one repo, choose it in Repo at the top.";
   }
   function rlCount() {
     var on = pj.data.rules.filter(function (r) { return r.status === "active" && (pj.repo || r.scope === "global"); }).length;
@@ -3612,7 +3843,7 @@
       el("div", { class: "r-top" }, el("span", { class: "mono", text: key }), el("span", { class: "badge " + status[1], text: status[0] }),
         el("span", { class: "p-trig", text: pjAudience(r.audience) }),
         r.scope === "global" ? el("span", { class: "sub", text: "Global: every repo" })
-          : pj.repo === r.repo ? el("span", { class: "sub", text: "This repo", title: r.repo }) : pjRepoTag(r, key)),
+          : pj.repo ? el("span", { class: "sub", text: "This repo", title: r.repo }) : pjRepoTag(r, key)),
       el("p", { class: "r-text", tabindex: "-1", "data-k": "o-" + key, text: r.text }),
       r.why ? el("p", { class: "p-why" }, el("span", { class: "muted", text: "Why: " }), el("span", { text: r.why })) : null);
     if (warning) li.appendChild(el("p", { class: "r-warn" }, el("strong", { text: "Warning: " }), el("span", { text: warning })));
@@ -3869,8 +4100,7 @@
     rlAddError("");
     rlDropToast();
     var sent = { text: $("r-text").value, why: $("r-why").value, audience: $("r-aud").value, scope: $("r-scope").value };
-    var repo = pj.repo;
-    if (sent.scope === "repo") sent.repo = repo;
+    if (sent.scope === "repo") sent.repo = pj.repo;
     rlBusy(true);
     pj.epoch++;
     agApi("POST", "/api/rules", sent).then(function (row) {
@@ -3880,9 +4110,7 @@
       if ($("r-text").value === sent.text) $("r-text").value = "";
       if ($("r-why").value === sent.why) $("r-why").value = "";
       rlCounts();
-      // A repo rule is stored at the git root, which can be another entry of the Repo list.
-      var moved = row.scope === "repo" && row.repo !== repo ? " It is stored at the git root, " + row.repo + ": choose that repo or All repos to see it." : "";
-      pj.toast = { text: "R" + row.id + " added and active." + moved };
+      pj.toast = { text: "R" + row.id + " added and active." };
       pjSay(pj.toast.text);
       pjRender();
       pjLoad();
@@ -3894,18 +4122,6 @@
     });
   }
 
-  function pjRenderRepos() {
-    var sel = $("p-repo"), repos = pj.data ? pj.data.repos.slice() : [];
-    if (pj.repo && repos.indexOf(pj.repo) === -1) repos.push(pj.repo);
-    var sig = JSON.stringify(repos);
-    if (!pj.data || sel.getAttribute("data-sig") === sig) return;
-    sel.setAttribute("data-sig", sig);
-    clear(sel);
-    sel.appendChild(el("option", { value: "", text: "All repos" }));
-    var names = baseCounts(repos);
-    repos.forEach(function (r) { sel.appendChild(el("option", { value: r, text: repoName(r, names), title: r })); });
-    sel.value = pj.repo;
-  }
   function pjRenderError() {
     var e = pj.error, box = $("p-banner");
     if (!e) {
@@ -3915,13 +4131,7 @@
       if (had) pjFocus("h-todos");
       return;
     }
-    var title = pj.data ? "Could not refresh the project." : "Could not load the project.";
-    var text = e.message;
-    if (e.status === 503) {
-      title = "The crew database is not available.";
-      text = "The server has not opened it yet. Retry in a few seconds; if it keeps failing, use Open in the crew panel (SYSTEM section), or run `crew server restart`.";
-    } else if (e.status === 404) text = "This dashboard server is older than this page. Use Open in the crew panel (SYSTEM section), or run `crew server restart`.";
-    else if (!e.status) text = "The dashboard server did not answer. Use Open in the crew panel (SYSTEM section), or check it with `crew server status`.";
+    var said = serverText(e, pj.data ? "Could not refresh the project." : "Could not load the project."), title = said.title, text = said.text;
     if (pj.data) text += " The lists below may be out of date.";
     box.hidden = false;
     // Only touch the text when it changes, so a failing auto-refresh does not repeat itself.
@@ -3942,35 +4152,48 @@
   function pjRender(focusKey) {
     var act = document.activeElement;
     var key = focusKey || (act && $("p-content").contains(act) ? act.getAttribute("data-k") : null);
-    $("p-notoken").hidden = !!agToken();
     agLock($("r-submit"));
     // On a rule, the page stays where it is: scroll anchoring would move it when the lists are rebuilt.
     var y = key && /^(o-R|rg-|det-r)/.test(key) ? window.scrollY : null;
-    pjRenderRepos();
     pjRenderError();
     $("p-loading").hidden = !(!pj.data && !pj.error);
     $("p-content").hidden = !pj.data;
     var counts = pj.data ? pjRenderLists() : null;
+    if (pj.data && pj.repo === page.repo) pjCount();
     pjRenderToast();
     if (key && pj.data) pjFocus(key);
     if (y !== null) window.scrollTo(window.scrollX, y);
     return counts;
   }
 
+  // The line of the section. Parts that are 0 are left out.
+  function pjCount() {
+    var wait = pj.data.rules.filter(function (r) { return r.status === "pending"; }).length + pjWaitingRows().length;
+    var todos = pjTodoRows().filter(function (t) { return t.status !== "done"; }).length, rules = pj.data.rules.filter(function (r) { return r.status !== "pending"; }).length, mems = pjMemoryRows().length;
+    var parts = [[wait, "to approve"], [todos, todos === 1 ? "todo" : "todos"], [rules, rules === 1 ? "rule" : "rules"], [mems, mems === 1 ? "memory" : "memories"]];
+    secCount("project", parts.filter(function (p) { return p[0]; }).map(function (p) { return fmtNum(p[0]) + " " + p[1]; }).join(", ") || "0");
+  }
+
   // ---- Project: loading and writing ----
   function pjLoad() {
+    if (pj.repo !== page.repo) pjSetRepo(page.repo);
     var seq = ++pj.seq, epoch = pj.epoch, repo = pj.repo;
     if (!pj.data) pjRender();
-    rlLoadAgents();
-    return agApi("GET", "/api/project" + (repo ? "?repo=" + encodeURIComponent(repo) : "")).then(function (d) {
+    if (secs.project.open) rlLoadAgents();
+    // counts: the ideas, whose own section can be closed.
+    return agApi("GET", "/api/project?counts=1" + (repo ? "&project=" + encodeURIComponent(repo) : "")).then(function (d) {
       if (seq !== pj.seq) return;
       // A write started or ended while this request ran: the answer may be older than it.
       if (epoch !== pj.epoch) return pjLoad();
       var next = { repos: (d && d.repos) || [], todos: (d && d.todos) || [], memories: (d && d.memories) || [], pending: (d && d.pending) || [], rules: (d && d.rules) || [] };
       var sig = JSON.stringify(next), same = sig === pj.sig && !pj.error;
       pj.data = next; pj.sig = sig; pj.error = null;
-      $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+      stamp();
       if (!same) pjRender();
+      if (repo === page.repo) {
+        pjCount();
+        if (d && d.counts && !secs.ideas.open) idCount(d.counts.ideas || {});
+      }
       if (pj.goto) {
         var key = "o-" + pj.goto; pj.goto = null;
         pjFocus(key);
@@ -3980,7 +4203,10 @@
     }).catch(function (e) {
       if (seq !== pj.seq) return;
       pj.error = e || new Error("Unknown error");
+      pj.goto = null; // not later, when the user is somewhere else
       pjRender();
+      secBad("project");
+      if (!secs.ideas.open) secBad("ideas");
     });
   }
   function pjWriteError(e) {
@@ -4038,7 +4264,7 @@
     });
   }
   // Whether a memory belongs to the repo on screen.
-  function pjHere(m) { return !pj.repo || m.scope === "global" || m.repo === pj.repo; }
+  function pjHere(m) { return !pj.repo || m.scope === "global" || repoKey(m.repo) === pj.repo; }
   // Takes a memory out of one list of the data: "memories" (approved) or "pending".
   function pjDrop(list, id) { if (pj.data) pj.data[list] = pj.data[list].filter(function (x) { return x.id !== id; }); }
   function pjApprove(m) {
@@ -4095,14 +4321,14 @@
     if (!rlDirty()) pj.edit = null;
     else pjSay("Your unsaved changes to R" + pj.edit.id + " are kept.");
   }
+  // The header has another repo: nothing of the old one stays, but for unsaved text.
   function pjSetRepo(repo) {
-    pj.repo = $("p-repo").value = repo;
-    pj.data = null; pj.sig = ""; pj.open = null; pj.error = null;
+    pj.repo = repo;
+    pj.data = null; pj.sig = ""; pj.error = null;
+    if (!pj.goto) pj.open = null; // a link to an item can come with its repo
     rlLeave();
     $("r-form-err").textContent = "";
-    pjLoad();
   }
-  $("p-repo").addEventListener("change", function () { pjSetRepo($("p-repo").value); });
   $("p-q").addEventListener("input", function () {
     pj.q = $("p-q").value.trim();
     var c = pjRender();
@@ -4134,7 +4360,9 @@
   $("p-undo").addEventListener("click", function () { if (pj.toast && pj.toast.undo) pj.toast.undo(); });
   $("p-close").addEventListener("click", function () { pj.toast = null; pjRenderToast(); pjFocus("h-todos"); });
 
-  // ---- Ideas tab: rounds, ideas and opinions. All of it is untrusted text: textContent only.
+  section({ name: "project", place: "project", every: true, load: pjLoad, peek: pjLoad });
+
+  // ---- Ideas: rounds, ideas and opinions. All of it is untrusted text: textContent only.
   // Cards are kept and updated in place, so that a refresh never takes an open form, a confirm, the focus
   // or an open "Reasons" away.
   var ID_LEVELS = { awake: ["Awake", 1], dream: ["Dream", 2], delirium: ["Delirium", 3] };
@@ -4418,17 +4646,10 @@
     return s;
   }
 
-  function idRenderRepos() {
-    var sel = $("idea-repo"), repos = idea.data ? idea.data.repos.slice() : [];
-    if (idea.repo && repos.indexOf(idea.repo) === -1) repos.push(idea.repo);
-    var sig = JSON.stringify(repos);
-    if (!idea.data || sel.getAttribute("data-sig") === sig) return;
-    sel.setAttribute("data-sig", sig);
-    clear(sel);
-    sel.appendChild(el("option", { value: "", text: "All repos" }));
-    var names = baseCounts(repos);
-    repos.forEach(function (r) { sel.appendChild(el("option", { value: r, text: repoName(r, names), title: r })); });
-    sel.value = idea.repo;
+  // by: how many ideas each status has. Discarded ones are left out, as in the list.
+  function idCount(by) {
+    var parts = Object.keys(ID_STATUS).filter(function (s) { return s !== "discarded" && by[s]; });
+    secCount("ideas", parts.map(function (s) { return fmtNum(by[s]) + " " + ID_STATUS[s].toLowerCase(); }).join(", ") || "0");
   }
   function idRenderError() {
     var e = idea.error, box = $("idea-banner");
@@ -4439,13 +4660,7 @@
       if (had) $("idea-status").focus();
       return;
     }
-    var title = idea.data ? "Could not refresh the ideas." : "Could not load the ideas.";
-    var text = e.message;
-    if (e.status === 503) {
-      title = "The crew database is not available.";
-      text = "The server has not opened it yet. Retry in a few seconds; if it keeps failing, use Open in the crew panel (SYSTEM section), or run `crew server restart`.";
-    } else if (e.status === 404) text = "This dashboard server is older than this page. Use Open in the crew panel (SYSTEM section), or run `crew server restart`.";
-    else if (!e.status) text = "The dashboard server did not answer. Use Open in the crew panel (SYSTEM section), or check it with `crew server status`.";
+    var said = serverText(e, idea.data ? "Could not refresh the ideas." : "Could not load the ideas."), title = said.title, text = said.text;
     if (idea.data) text += " The ideas below may be out of date.";
     box.hidden = false;
     // Only touched when it changes, so that a failing auto-refresh does not repeat itself.
@@ -4457,9 +4672,7 @@
 
   // Returns how many ideas are on screen.
   function idRender() {
-    idRenderRepos();
     idRenderError();
-    $("idea-notoken").hidden = !!agToken();
     $("idea-loading").hidden = !(!idea.data && !idea.error);
     if (!idea.data) return 0;
     var act = document.activeElement, rounds = {}, present = {};
@@ -4504,27 +4717,46 @@
     var nomatch = !!(idea.data.ideas.length && !open.length);
     if (!nomatch && $("idea-nomatch").contains(document.activeElement)) sel.focus();
     $("idea-nomatch").hidden = !nomatch;
+    if (idea.repo === page.repo) {
+      var by = {};
+      idea.data.ideas.forEach(function (it) { by[it.status] = (by[it.status] || 0) + 1; });
+      idCount(by);
+    }
     return open.length;
   }
 
+  // Another repo: cards without typed text go, and the list loads again.
+  function idReset(repo) {
+    Object.keys(idea.cards).forEach(function (k) {
+      var c = idea.cards[k];
+      c.kept = false;
+      if (!c.form) delete idea.cards[k];
+    });
+    idea.repo = repo; idea.data = null; idea.sig = ""; idea.error = null;
+    idPlace($("idea-list"), []);
+  }
+
   function idLoad() {
+    if (idea.repo !== page.repo) idReset(page.repo);
     var seq = ++idea.seq, epoch = idea.epoch, repo = idea.repo;
     if (!idea.data) idRender();
-    return agApi("GET", "/api/ideas" + (repo ? "?repo=" + encodeURIComponent(repo) : "")).then(function (d) {
+    return agApi("GET", "/api/ideas" + (repo ? "?project=" + encodeURIComponent(repo) : "")).then(function (d) {
       if (seq !== idea.seq) return;
       // A write started or ended while this request ran: the answer may be older than it.
       if (epoch !== idea.epoch) return idLoad();
       var next = { repos: (d && d.repos) || [], rounds: (d && d.rounds) || [], ideas: (d && d.ideas) || [] };
       var sig = JSON.stringify(next), same = sig === idea.sig && !idea.error;
       idea.data = next; idea.sig = sig; idea.error = null;
-      $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+      stamp();
       if (!same) idRender();
     }).catch(function (e) {
       if (seq !== idea.seq) return;
       idea.error = e || new Error("Unknown error");
       idRender();
+      secBad("ideas");
     });
   }
+  section({ name: "ideas", place: "project", load: idLoad }); // the count comes with the project
 
   // A filter the user changes lets go of the cards that were only kept after an action.
   function idFilter(say) {
@@ -4532,11 +4764,6 @@
     var n = idRender();
     if (say && idea.data) idSay(n === 1 ? "1 idea shown." : n + " ideas shown.");
   }
-  $("idea-repo").addEventListener("change", function () {
-    idea.repo = $("idea-repo").value;
-    idFilter(false);
-    idLoad().then(function () { idFilter(true); });
-  });
   $("idea-status").addEventListener("change", function () { idea.status = $("idea-status").value; idFilter(true); });
   $("idea-level").addEventListener("change", function () { idea.level = $("idea-level").value; idFilter(true); });
   $("idea-clash").addEventListener("click", function () {
@@ -4553,8 +4780,8 @@
   });
   $("idea-retry").addEventListener("click", idLoad);
 
-  // ---- Findings tab: defects the crew stored, of every kind. All of it is untrusted text: textContent only.
-  // Rows are kept and updated in place, as the idea cards are. The repo filter is the one of the Overview.
+  // ---- Findings: defects the crew stored, of every kind. All of it is untrusted text: textContent only.
+  // Rows are kept and updated in place, as the idea cards are.
   var FD_SEV = { critical: ["Critical", "critical"], high: ["High", "not_started"], medium: ["Medium", "running"], low: ["Low", "other"] };
   var FD_STATUS = { open: ["Open", "running"], fixed: ["Fixed", "stale"], verified: ["Verified", "done"], accepted: ["Accepted risk", "other"], false_positive: ["False positive", "off"] };
   var FD_KIND = { security: "Security", bug: "Bug", ui: "UI", a11y: "Accessibility", performance: "Performance", quality: "Quality", docs: "Docs", test: "Test" };
@@ -4582,32 +4809,10 @@
     return el("span", { class: "badge " + d[1] + (cls || ""), text: d[0] });
   }
 
-  // One spelling per folder: the dispatch log and the findings can write a repo differently.
-  function fdRepoId(r) {
-    var p = String(r).replace(/\\/g, "/").replace(/\/+$/, "");
-    return /^[A-Za-z]:/.test(p) ? p.toLowerCase() : p;
-  }
-  function fdRenderRepos() {
-    var sel = $("find-repo"), seen = {}, repos = [], cur = $("repo").value;
-    Array.prototype.map.call($("repo").getElementsByTagName("option"), function (o) { return o.getAttribute("value"); }).concat(cur, find.repos).forEach(function (r) {
-      if (!r || seen[fdRepoId(r)]) return;
-      seen[fdRepoId(r)] = true;
-      repos.push(r);
-    });
-    var sig = JSON.stringify(repos);
-    if (sel.getAttribute("data-sig") !== sig) {
-      sel.setAttribute("data-sig", sig);
-      clear(sel);
-      sel.appendChild(el("option", { value: "", text: "All repos" }));
-      var names = baseCounts(repos);
-      repos.forEach(function (r) { sel.appendChild(el("option", { value: r, text: repoName(r, names), title: r })); });
-    }
-    if (sel.value !== cur) sel.value = cur;
-  }
-
   function fdRenderError() {
     var e = find.error, box = $("find-banner");
-    if (!e) {
+    // A rejected key is said once, under the header (roNote). There is nothing to retry.
+    if (!e || e.status === 403) {
       var had = box.contains(document.activeElement);
       box.hidden = true;
       $("find-err-title").textContent = ""; $("find-err-text").textContent = "";
@@ -4615,23 +4820,10 @@
       if (had) $("find-status").focus();
       return;
     }
-    var title = find.data ? "Could not refresh the findings." : "Could not load the findings.";
-    var text = e.message;
-    if (e.status === 403) {
-      title = "The editing key was rejected.";
-      text = "Copy any text you typed, then use Open in the crew panel (SYSTEM section), or run `crew server open`.";
-    } else if (e.status === 503) {
-      title = "The crew database is not available.";
-      text = "The server has not opened it yet. Retry in a few seconds; if it keeps failing, use Open in the crew panel (SYSTEM section), or run `crew server restart`.";
-    } else if (e.status === 404) text = "This dashboard server is older than this page. Use Open in the crew panel (SYSTEM section), or run `crew server restart`.";
-    else if (!e.status) text = "The dashboard server did not answer. Use Open in the crew panel (SYSTEM section), or check it with `crew server status`.";
+    var said = serverText(e, find.data ? "Could not refresh the findings." : "Could not load the findings."), title = said.title, text = said.text;
     if (find.data) text += " The findings below may be out of date.";
     if (find.retried) text += " Tried again at " + find.retried + ".";
     box.hidden = false;
-    // A rejected key stays rejected: there is nothing to retry.
-    var retry = $("find-retry");
-    if (e.status === 403 && document.activeElement === retry) $("find-status").focus();
-    retry.hidden = e.status === 403;
     // Only touched when it changes, so that a failing auto-refresh does not repeat itself.
     if ($("find-err-title").textContent !== title || $("find-err-text").getAttribute("data-raw") !== text) {
       $("find-err-title").textContent = title;
@@ -4671,7 +4863,7 @@
       var text = e.status === 409 ? "This finding changed since you read it. It has been reloaded: read it again, then try again." : pjWriteError(e);
       if (e.status === 403) {
         text = "The editing key was rejected. Copy your text first, then use Open in the crew panel (SYSTEM section), or run crew server open.";
-        find.rejected = true; find.error = e; fdRender();
+        find.rejected = true; find.error = e; roNote(); fdRender();
       }
       failed(text);
       fdSay(fdName(c.data) + ": " + text, true);
@@ -4902,13 +5094,22 @@
     fact("Last seen", fmtTime(f.last_seen));
   }
 
+  function fdCount() {
+    if (!agToken() || (find.rejected && !find.data)) { secCount("findings", "hidden"); return; }
+    if (!find.data) return;
+    var all = find.data.findings, parts = Object.keys(FD_STATUS).map(function (s) {
+      return [all.filter(function (f) { return f.status === s; }).length, FD_STATUS[s][0].toLowerCase()];
+    }).filter(function (p) { return p[0]; });
+    secCount("findings", parts.map(function (p) { return fmtNum(p[0]) + " " + p[1]; }).join(", ") || "0");
+  }
   // Returns how many findings are on screen.
   function fdRender() {
-    var key = !!agToken();
+    // After a rejected key the rows that were read stay, locked, with the text typed in them.
+    var key = !!agToken() && !(find.rejected && !find.data);
     $("find-locked").hidden = key;
     $("find-main").hidden = !key;
+    if (find.repo === page.repo) fdCount();
     if (!key) return 0;
-    fdRenderRepos();
     fdRenderError();
     $("find-loading").hidden = !(!find.data && !find.error);
     var act = document.activeElement, list = $("find-list"), present = {}, shown = [];
@@ -4986,13 +5187,13 @@
 
   function fdLoad() {
     if (agPending) return Promise.resolve();
+    var repo = page.repo;
+    if (repo !== find.repo) fdReset(repo);
     // Both would be refused every time: the key is read once, and a rejected one stays rejected.
     if (!agToken() || find.rejected) { fdRender(); return Promise.resolve(); }
-    var repo = $("repo").value;
-    if (repo !== find.repo) fdReset(repo);
     var seq = ++find.seq, epoch = find.epoch;
     if (!find.data) fdRender();
-    return agApi("GET", "/api/findings" + (repo ? "?repo=" + encodeURIComponent(repo) : "")).then(function (d) {
+    return agApi("GET", "/api/findings" + (repo ? "?project=" + encodeURIComponent(repo) : "")).then(function (d) {
       if (seq !== find.seq) return;
       // A write started or ended while this request ran: the answer may be older than it.
       if (epoch !== find.epoch) return fdLoad();
@@ -5000,15 +5201,18 @@
       var sig = JSON.stringify(next), same = sig === find.sig && !find.error;
       find.data = next; find.sig = sig; find.error = null;
       find.repos = next.repos; // repos with findings, which the other lists may not name
-      $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
-      if (same) fdRenderRepos(); else fdRender();
+      repoIndex(); repoOptions();
+      stamp();
+      if (!same) fdRender(); else if (repo === page.repo) fdCount();
     }).catch(function (e) {
       if (seq !== find.seq) return;
       find.error = e || new Error("Unknown error");
-      if (find.error.status === 403) find.rejected = true;
+      if (find.error.status === 403) { find.rejected = true; roNote(); }
       fdRender();
+      if (find.error.status !== 403) secBad("findings");
     });
   }
+  section({ name: "findings", place: "project", load: fdLoad, peek: fdLoad });
 
   // A filter the user changes lets go of the rows that were only kept after an action or while open.
   function fdFilter(say) {
@@ -5021,13 +5225,6 @@
     var n = fdRender();
     if (say && find.data) fdSay(n === 1 ? "1 finding shown." : n + " findings shown.");
   }
-  $("find-repo").addEventListener("change", function () {
-    var repo = $("find-repo").value, sel = $("repo");
-    if (!Array.prototype.some.call(sel.getElementsByTagName("option"), function (o) { return o.getAttribute("value") === repo; })) sel.appendChild(el("option", { value: repo, text: repoName(repo) }));
-    sel.value = repo;
-    state.session = null; state.limit = STEP;
-    fdLoad().then(function () { if (find.data) fdFilter(true); });
-  });
   $("find-kind").addEventListener("change", function () { find.kind = $("find-kind").value; fdFilter(true); });
   $("find-severity").addEventListener("change", function () { find.severity = $("find-severity").value; fdFilter(true); });
   $("find-status").addEventListener("change", function () { find.status = $("find-status").value; fdFilter(true); });
@@ -5049,10 +5246,10 @@
     });
   });
 
-  // ---- Assets tab: the images, video, audio and texts of one repo ----
+  // ---- Files: the images, video, audio and texts of one repo ----
   // Paths, names and texts come from the repo and are untrusted: textContent and property setters only.
   var AS_PAGE = 60, AS_FILE = "/api/assets/file/";
-  var assets = { repo: "", type: "", folder: "", q: "", sort: "date", data: null, error: null, rejected: false, pages: 1, seq: 0, cards: {}, view: null, opener: null, timer: null, renew: null, reposError: null, ready: false };
+  var assets = { key: "", repo: "", type: "", folder: "", q: "", sort: "date", data: null, error: null, rejected: false, pages: 1, seq: 0, cards: {}, view: null, opener: null, timer: null, renew: null, peek: 0 };
   function asSrc(s) { return typeof s === "string" && s.indexOf(AS_FILE) === 0 ? s : ""; }
   function asName(path) { return String(path).split("/").pop(); }
   function asFolder(path) { var i = String(path).lastIndexOf("/"); return i < 0 ? "(root)" : String(path).slice(0, i); }
@@ -5068,7 +5265,7 @@
   function asOpenFolder(repo, path) {
     asSay("Opening the folder\u2026");
     agApi("POST", "/api/assets/folder", { repo: repo, path: path }).then(function () { asSay("Opened the folder of " + asName(path) + "."); }, function (e) {
-      if (e.status === 403) { assets.rejected = true; asRender(); }
+      if (e.status === 403) { assets.rejected = true; roNote(); asRender(); }
       asSay("Could not open the folder: " + e.message);
     });
   }
@@ -5096,7 +5293,7 @@
     return asPages().then(function (d) {
       if (seq !== assets.seq) return;
       assets.data = d; assets.error = null;
-      $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+      stamp();
       var failed = Object.keys(assets.cards).map(function (k) { return assets.cards[k]; }).filter(function (c) { return c.failed; });
       asRender();
       // A card that just got rebuilt loads by itself.
@@ -5104,36 +5301,35 @@
     }, function (e) {
       if (seq !== assets.seq) return;
       assets.error = e || new Error("Unknown error");
-      if (assets.error.status === 403) assets.rejected = true;
+      if (assets.error.status === 403) { assets.rejected = true; roNote(); }
       asRender();
     });
   }
   function asLoad() {
-    if (!agToken() || assets.rejected) { asRender(); return Promise.resolve(); }
-    asRender();
-    return cxRepos().then(function () {
-      assets.reposError = null; assets.ready = true;
-      if (!assets.repo) assets.repo = cxMatch(cx.repos, $("repo").value) || cxMatch(cx.repos, pj.repo) || cxMatch(cx.repos, cx.recent) || cx.repos[0] || "";
-      asRepoSelect();
-      return asFetch();
-    }, function (e) {
-      assets.reposError = e;
-      if (assets.repo) return asFetch();
-      asRender();
-    });
-  }
-  function asRepoSelect() {
-    var sel = $("as-repo"), repos = cx.repos.slice();
-    if (assets.repo && !cxMatch(repos, assets.repo)) repos.push(assets.repo);
-    if (assets.repo) assets.repo = cxMatch(repos, assets.repo);
-    var names = baseCounts(repos), sig = JSON.stringify(repos);
-    if (sel.getAttribute("data-sig") !== sig) {
-      sel.setAttribute("data-sig", sig);
-      clear(sel);
-      repos.forEach(function (r) { sel.appendChild(el("option", { value: r, text: repoName(r, names), title: r })); });
+    if (assets.key !== page.repo) {
+      assets.key = page.repo;
+      assets.data = null; assets.error = null; assets.pages = 1; assets.folder = ""; $("as-folder").value = ""; $("as-status").textContent = "";
     }
-    sel.value = assets.repo;
-    sel.title = assets.repo;
+    assets.repo = assets.key && repoFolder(assets.key);
+    return asFetch();
+  }
+  // Only what is known for sure: "" leaves the count as it is.
+  function asCount(total, newest) {
+    var day = total && newest ? sxDay(newest) : "";
+    secCount("files", fmtNum(total) + (day ? ", newest " + (/^(Today|Yesterday)$/.test(day) ? day.toLowerCase() : day) : ""));
+  }
+  // The count of the closed line. It reads the files of the repo, so it is asked for seldom.
+  function asPeek() {
+    var repo = page.repo, seq = ++assets.peek;
+    if (!agToken() || assets.rejected) { secCount("files", "hidden"); return Promise.resolve(); }
+    if (!repo) { secCount("files", "choose a repo"); return Promise.resolve(); }
+    function here() { return seq === assets.peek && repo === page.repo && !secs.files.open; }
+    return agApi("GET", "/api/assets?repo=" + encodeURIComponent(repoFolder(repo)) + "&sort=date&offset=0&limit=1").then(function (d) {
+      if (here()) asCount((d && d.total) || 0, d && d.items && d.items[0] ? d.items[0].mtime : 0);
+    }, function (e) {
+      if (e.status === 403) { assets.rejected = true; roNote(); secCount("files", "hidden"); return; }
+      if (here()) { if (e.code === "NO_GIT") secCount("files", "no git repository"); else secBad("files"); }
+    });
   }
   function asFolders(folders) {
     var sel = $("as-folder"), list = folders.filter(Boolean);
@@ -5288,16 +5484,26 @@
   function asRender() {
     var key = !!agToken() && !assets.rejected;
     $("as-locked").hidden = key;
-    $("as-main").hidden = !key;
-    if (!key) return;
-    var e = assets.error || (assets.repo ? null : assets.reposError), noGit = !!e && e.code === "NO_GIT";
+    $("as-choose").hidden = !key || !!assets.repo;
+    $("as-main").hidden = !key || !assets.repo;
+    if (!key) { secCount("files", "hidden"); return; }
+    if (!assets.repo) {
+      asRenderList([]);
+      secCount("files", "choose a repo");
+      repoChoice($("as-choose"), "Files belong to one repo. Choose one:", function () { $("as-type").focus(); });
+      return;
+    }
+    var e = assets.error, noGit = !!e && e.code === "NO_GIT";
     var d = noGit ? null : assets.data, failed = !!e && !noGit, filtered = !!(assets.type || assets.folder || assets.q);
     $("as-banner").hidden = !failed;
-    asText("as-err-title", failed ? (d ? "Could not refresh the assets." : "Could not load the assets.") : "");
+    if (failed) secBad("files"); else if (noGit) secCount("files", "no git repository");
+    else if (d && !filtered && assets.sort === "date") asCount(d.total, d.items[0] && d.items[0].mtime);
+    else if (d) secOk("files");
+    asText("as-err-title", failed ? (d ? "Could not refresh the files." : "Could not load the files.") : "");
     asText("as-err-text", failed ? (e.status ? e.message : "The dashboard server did not answer.") + (d ? " The list below may be out of date." : "") : "");
     asText("as-nogit", noGit ? "This folder needs a git repository: assets are listed from git." : "");
-    asText("as-loading", !d && !e && (assets.repo || !assets.ready) ? "Loading assets\u2026" : "");
-    asText("as-none", !assets.repo && assets.ready && !e ? "No repository to show yet." : d && !d.total && !filtered ? "No images, video, audio or texts in this repo." : "");
+    asText("as-loading", !d && !e ? "Loading files\u2026" : "");
+    asText("as-none", d && !d.total && !filtered ? "No images, video, audio or texts in this repo." : "");
     $("as-nomatch").hidden = !(d && !d.total && filtered);
     asText("as-truncated", d && d.truncated ? "This list is incomplete: only the first 5,000 files are listed." : "");
     asText("as-hidden", d && d.hidden ? fmtNum(d.hidden) + " hidden: possible secrets or linked files." : "");
@@ -5308,11 +5514,10 @@
     if (assets.view) asNav();
   }
 
-  // A change of repo or filter starts at the first page again.
+  // A change of filter starts at the first page again.
   function asQuery(change) {
     Object.keys(change).forEach(function (k) { assets[k] = change[k]; });
     assets.pages = 1; assets.error = null;
-    if ("repo" in change) { assets.data = null; assets.folder = ""; $("as-folder").value = ""; $("as-status").textContent = ""; }
     return asFetch();
   }
 
@@ -5378,7 +5583,6 @@
   $("as-dlg-ref").addEventListener("click", function () { asCopy(assets.view.path, true, $("as-dlg-ref")); });
   $("as-dlg-folder").addEventListener("click", function () { asOpenFolder(assets.view.repo, assets.view.path); });
 
-  $("as-repo").addEventListener("change", function () { asQuery({ repo: $("as-repo").value }); });
   $("as-type").addEventListener("change", function () { asQuery({ type: $("as-type").value }); });
   $("as-folder").addEventListener("change", function () { asQuery({ folder: $("as-folder").value }); });
   $("as-sort").addEventListener("change", function () { asQuery({ sort: $("as-sort").value }); });
@@ -5395,30 +5599,41 @@
   $("as-more").addEventListener("click", function () { assets.pages++; asFetch(); });
   $("as-retry").addEventListener("click", function () { assets.error = null; asLoad(); });
 
-  // What a one-time link asked to see.
+  // A player left behind on a hidden section has no control to stop it.
+  function asPause() { Object.keys(assets.cards).forEach(function (k) { var m = assets.cards[k].media; if (m && m.pause) m.pause(); }); }
+  section({ name: "files", place: "project", late: true, load: asLoad, peek: asPeek, shut: asPause });
+
+  // What a one-time link asked to see: the image at once, then the files of its repo behind it.
   function asOpenLink(open) {
     // No repo: one the page does not list, so only the image itself can be shown.
     var repo = typeof open.repo === "string" ? open.repo : "";
-    if (repo) { assets.repo = repo; assets.folder = ""; assets.data = null; assets.pages = 1; }
-    selectTab("assets", false);
-    asShow(open, $("tab-assets"), repo);
+    secSet(secs.files, true);
+    showPlace("project");
+    asShow(open, $("ln-files"), repo);
+    return loadProjects().then(function (ok) {
+      var key = repoKey(repo);
+      // A repo that is not in the list leaves the one in the header alone.
+      if (key && key !== page.repo) return setRepo(key);
+      if (ok) return loadPlace(false, false);
+    });
   }
 
   // WAI-ARIA tabs: roving tabindex, arrow keys, Home/End. Activation follows focus.
-  var TABS = ["overview", "project", "ideas", "findings", "context", "assets", "data", "sessions", "agents"];
-  function selectTab(name, focus) {
+  var TABS = ["project", "chats", "crew"];
+  function showPlace(name) {
+    if (name !== state.tab) Object.keys(secs).forEach(function (k) { if (secs[k].place === state.tab && secs[k].shut) secs[k].shut(); });
     state.tab = name;
-    // A player left behind on a hidden tab has no control to stop it.
-    if (name !== "assets") Object.keys(assets.cards).forEach(function (k) { var m = assets.cards[k].media; if (m && m.pause) m.pause(); });
     TABS.forEach(function (n) {
       var on = n === name, tab = $("tab-" + n);
       tab.setAttribute("aria-selected", on ? "true" : "false");
       tab.tabIndex = on ? 0 : -1;
       $("view-" + n).hidden = !on;
     });
+  }
+  function selectTab(name, focus) {
+    showPlace(name);
     if (focus) $("tab-" + name).focus();
-    if (agPending) return; // loaded when the editing key has arrived
-    if (name === "data") { data.tables = []; loadData(); } else if (name === "sessions") loadSessions(); else if (name === "agents") agLoad(); else if (name === "project") pjLoad(); else if (name === "context") cxLoad(); else if (name === "ideas") idLoad(); else if (name === "findings") fdLoad(); else if (name === "assets") asLoad(); else refresh();
+    return reload();
   }
   TABS.forEach(function (n, i) {
     $("tab-" + n).addEventListener("click", function () { if (state.tab !== n) selectTab(n, false); });
@@ -5435,9 +5650,9 @@
 
   $("refresh").addEventListener("click", function () { checkVersion(); refresh(); });
   $("auto").addEventListener("change", function (e) { setAuto(e.target.checked); });
-  $("repo").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
-  $("since").addEventListener("change", function () { state.session = null; state.limit = STEP; refresh(); });
-  $("more").addEventListener("click", function () { state.limit = Math.min(MAX_LIMIT, state.limit + STEP); refresh(); });
+  $("repo").addEventListener("change", function () { setRepo($("repo").value); });
+  $("since").addEventListener("change", function () { state.session = null; state.limit = STEP; runsLoad(); });
+  $("more").addEventListener("click", function () { state.limit = Math.min(MAX_LIMIT, state.limit + STEP); runsLoad(); });
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) return;
     checkVersion();
@@ -5447,5 +5662,5 @@
   // A link pasted into an open tab changes only the fragment: no new page load.
   window.addEventListener("hashchange", function () { agUseCode(agTakeCode()); });
   checkVersion();
-  if (!agPending) refresh(); // otherwise the redeem loads the tab
+  if (!agPending) refresh(); // otherwise the redeem loads the place
 })();

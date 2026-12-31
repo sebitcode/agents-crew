@@ -169,7 +169,7 @@ test("dashboard server", async (t) => {
 
   await t.test("Project tab markup: Rules come first, the old rules are Memories, form fields are labelled", async () => {
     const html = await (await fetch(base + "/")).text();
-    const view = html.slice(html.indexOf('id="view-project"'), html.indexOf('id="view-context"'));
+    const view = html.slice(html.indexOf('id="lb-project"'), html.indexOf('id="lb-files"'));
     assert.ok(view.indexOf('id="p-h-userrules"') > 0 && view.indexOf('id="p-h-userrules"') < view.indexOf('id="p-h-todos"'));
     assert.match(view, /id="p-seg-rules"[^>]*>Memories</);
     assert.match(view, /id="p-h-rules"[^>]*>Memories agents follow</);
@@ -210,13 +210,13 @@ test("dashboard server", async (t) => {
     // An active rule that loads for nobody is not plain "Active".
     assert.deepEqual(app.rlBadge({ status: "active", audience: "crew-x", audience_state: "disabled" }), ["Active, not loading", "running"]);
     assert.deepEqual(app.rlBadge({ status: "active", audience: "all", audience_state: "ok" }), ["Active", "done"]);
-    assert.match(app.rlWarning({ audience: "crew-x", audience_state: "disabled" }), /Enable it in the Agents tab, or change the audience/);
+    assert.match(app.rlWarning({ audience: "crew-x", audience_state: "disabled" }), /Enable it in Crew, under Agents, or change the audience/);
 
     // The cap is told by its code; its text names the folder of the repo and is never shown.
     assert.equal(app.pjWriteError({ status: 409, code: "LIMIT", message: "10 rules already active in c:/users/someone/repo" }), full);
     assert.equal(app.pjWriteError({ status: 409, code: "CONFLICT", message: "this rule changed; read it again" }), "this rule changed; read it again");
 
-    // Leaving the view (repo list, repo tag, Context id link) keeps an edit with changes.
+    // Leaving the view (another repo, an id link of What a new chat gets) keeps an edit with changes.
     const field = (value) => ({ value });
     const edit = (text) => ({ id: 4, text: field(text), why: field(""), aud: field("lead"), base: { text: "old", why: "", audience: "lead" } });
     const said = [], pj = { edit: edit("typed"), confirm: { id: 4 } };
@@ -785,6 +785,7 @@ function fakeDom() {
   class Node {
     constructor(tag) {
       Object.assign(this, { tagName: tag, childNodes: [], parentNode: null, attrs: {}, listeners: {}, style: {}, dataset: {}, className: "", own: "", value: "", checked: false, hidden: false, tabIndex: 0 });
+      this.style.setProperty = () => {};
     }
     get textContent() { return this.childNodes.length ? this.childNodes.map((c) => c.textContent).join("") : this.own; }
     set textContent(v) { for (const c of this.childNodes) c.parentNode = null; this.childNodes = []; this.own = String(v); }
@@ -803,6 +804,10 @@ function fakeDom() {
     removeAttribute(k) { delete this.attrs[k]; }
     addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
     fire(type, extra) { for (const fn of this.listeners[type] ?? []) fn({ target: this, preventDefault() {}, ...extra }); }
+    get cells() { return this.childNodes; }
+    get children() { return this.childNodes; }
+    get classList() { return { add() {}, remove() {}, toggle() {}, contains: () => false }; }
+    getClientRects() { return [1]; }
     contains(n) { return n === this || this.childNodes.some((c) => c.contains(n)); }
     all() { return [this, ...this.childNodes.flatMap((c) => c.all())]; }
     getElementsByTagName(tag) { return this.all().slice(1).filter((n) => n.tagName === tag); }
@@ -823,7 +828,7 @@ function fakeDom() {
   });
   doc.body = create("body");
   doc.documentElement = create("html");
-  return { doc, made, create };
+  return { doc, made, create, byId };
 }
 
 async function openIdeasTab(ideas) {
@@ -857,7 +862,8 @@ async function openIdeasTab(ideas) {
     setInterval: () => 0, clearInterval() {},
   });
   const settle = () => new Promise((r) => setTimeout(r, 20));
-  doc.getElementById("tab-ideas").fire("click");
+  await settle();
+  doc.getElementById("ln-ideas").fire("click");
   await settle();
   const list = doc.getElementById("idea-list");
   const shown = () => list.all().filter((n) => n.tagName === "article");
@@ -1093,8 +1099,10 @@ test("dashboard Findings tab: kind filter, and the open count by security and ot
   const shown = () => $("find-list").all().filter((n) => n.className === "find-title").map((n) => n.textContent);
   const pick = (value) => { $("find-kind").value = value; $("find-kind").fire("change"); };
   $("find-status").value = "todo";
-  $("tab-findings").fire("click");
   await new Promise((r) => setTimeout(r, 20));
+  $("ln-findings").fire("click");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal($("lc-findings").textContent, "3 open");
   // Security goes first at the same status and severity.
   assert.deepEqual(shown(), ["Finding 2", "Finding 3", "Finding 1"]);
   assert.equal($("find-open").textContent, "Open: 2 security, 1 other.");
@@ -1109,18 +1117,22 @@ test("dashboard Findings tab: kind filter, and the open count by security and ot
   assert.equal(shown().length, 3);
 });
 
-// The Assets tab on the fake DOM, answered by `server`.
-async function openAssetsTab(server, { key = "token", hash = "" } = {}) {
-  const { doc, made, create } = fakeDom();
+// The page on the fake DOM, answered by `server`, with the Files section open. stored: its localStorage.
+const PROJECTS = [{ key: "c:/x", members: ["c:/x"], last: "2026-01-02T10:00:00.000Z" }, { key: "c:/y", members: ["C:\\y", "c:/y/sub"], last: null }];
+async function openPage(server, { key = "token", hash = "", files = true, stored = {} } = {}) {
+  const { doc, made, create, byId } = fakeDom();
   const calls = [], copied = [];
   const reply = (status, body) => ({ ok: status < 300, status, headers: { get: () => null }, json: async () => body, text: async () => JSON.stringify(body) });
   const fetch = async (path, opts = {}) => {
     calls.push({ path, opts });
     const own = server.handle?.(path, opts);
+    if (typeof own === "number") return reply(own, { error: "refused" });
     if (own) return reply(200, own);
+    if (path === "/api/projects") return reply(200, server.projects ?? PROJECTS);
     if (path === "/api/open-code/redeem") return reply(200, { token: "token", open: server.open });
-    if (path === "/api/project") return reply(200, { repos: ["c:/x"] });
-    if (path.startsWith("/api/backups")) return reply(200, { items: [] });
+    if (path.startsWith("/api/project?")) return reply(200, { repos: ["c:/x"] });
+    if (path.startsWith("/api/chats?")) return reply(200, { items: [], total: 0 });
+    if (path.startsWith("/api/context?")) return reply(200, { off: null, blocks: [], excluded: [], differs: [], config: { changed: [], files: [] }, text: "", chars: 0, tokens_estimate: 0 });
     if (path === "/api/assets/folder") return reply(400, { error: "That folder name is not allowed." });
     if (path.startsWith("/api/assets/text")) return reply(200, { text: "<b>hi</b>", cut: true });
     if (path.startsWith("/api/assets?")) {
@@ -1136,7 +1148,9 @@ async function openAssetsTab(server, { key = "token", hash = "" } = {}) {
     document: doc, window: { isSecureContext: true, matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener() {}, scrollTo() {} },
     fetch, console, URL, URLSearchParams, Intl, structuredClone, AbortController,
     location: { hash, pathname: "/", search: "" }, history: { replaceState() {} },
-    sessionStorage: { getItem: () => key, setItem() {} }, localStorage: { getItem: () => null, setItem() {} },
+    sessionStorage: { getItem: () => key, setItem() {} },
+    localStorage: { getItem: (k) => stored[k] ?? null, setItem: (k, v) => { stored[k] = v; } },
+    getComputedStyle: () => ({}),
     navigator: { clipboard: { writeText: async (t) => { copied.push(t); } } },
     setTimeout, clearTimeout, setInterval: (fn) => { tick = fn; return 1; }, clearInterval() {},
   });
@@ -1148,19 +1162,21 @@ async function openAssetsTab(server, { key = "token", hash = "" } = {}) {
   $("auto").checked = true;
   $("auto").fire("change", { target: { checked: true } });
   await settle();
-  if (!hash) { $("tab-assets").fire("click"); await settle(); }
+  if (!hash && files) { $("ln-files").fire("click"); await settle(); }
   const cards = () => $("as-list").childNodes;
   const find = (root, tag) => root.all().filter((n) => n.tagName === tag);
   const button = (root, text) => find(root, "button").find((b) => b.textContent === text);
   const queries = () => calls.filter((c) => c.path.startsWith("/api/assets?")).map((c) => Object.fromEntries(new URL(c.path, "http://x").searchParams));
-  return { $, doc, made, create, calls, copied, cards, find, button, queries, settle, dlg, auto: async () => { tick(); await settle(); } };
+  return { $, doc, made, create, byId, stored, calls, copied, cards, find, button, queries, settle, dlg, auto: async () => { tick(); await settle(); } };
 }
 const paths = (ui, path) => ui.calls.filter((c) => c.path === path).length;
 const click = async (ui, id) => { ui.$(id).fire("click"); await ui.settle(); };
+const pickRepo = async (ui, key) => { ui.$("repo").value = key; ui.$("repo").fire("change"); await ui.settle(); };
 
-test("dashboard: Refresh and auto-refresh reload the Agents tab, and keep an open form", async () => {
-  const ui = await openAssetsTab({ handle: (p) => (p === "/api/agents" ? [] : null) });
-  await click(ui, "tab-agents");
+test("dashboard: Refresh and auto-refresh reload the Agents section, and keep an open form", async () => {
+  const ui = await openPage({ handle: (p) => (p === "/api/agents" ? [] : null) });
+  await click(ui, "tab-crew");
+  await click(ui, "ln-agents");
   let before = paths(ui, "/api/agents");
   await click(ui, "refresh");
   assert.equal(paths(ui, "/api/agents"), before + 1, "Refresh");
@@ -1175,6 +1191,14 @@ test("dashboard: Refresh and auto-refresh reload the Agents tab, and keep an ope
   assert.equal(paths(ui, "/api/agents"), before + 1);
   assert.equal(ui.$("a-form").hidden, false);
   assert.equal(ui.$("a-desc-in").value, "half typed");
+  // Closed is hidden, not cleared.
+  await click(ui, "ln-agents");
+  assert.equal(ui.$("lb-agents").hidden, true);
+  await ui.auto();
+  await click(ui, "ln-agents");
+  assert.equal(ui.$("lb-agents").hidden, false);
+  assert.equal(ui.$("a-form").hidden, false);
+  assert.equal(ui.$("a-desc-in").value, "half typed");
 });
 
 const projectData = {
@@ -1184,17 +1208,18 @@ const projectData = {
   pending: [{ id: 3, rule: "A waiting memory", kind: "convention", importance: 2, scope: "repo", repo: "c:/x", triggers: [], hits: 0 }],
   rules: [{ id: 4, rev: 1, text: "A waiting rule", status: "pending", audience: "all", scope: "global", repo: null }],
 };
-const projectServer = { handle: (p) => (p.startsWith("/api/project") ? structuredClone(projectData) : null) };
+const projectServer = { handle: (p) => (p.startsWith("/api/project?") ? structuredClone(projectData) : null) };
 
 test("dashboard: without the key, Project write buttons are disabled; with it they work", async () => {
   for (const key of ["", "token"]) {
-    const ui = await openAssetsTab(projectServer, { key });
-    await click(ui, "tab-project");
+    const ui = await openPage(projectServer, { key });
+    assert.equal(ui.$("lc-project").textContent, "2 to approve, 1 todo, 1 memory");
+    await click(ui, "ln-project");
     const writes = ui.made.filter((n) => n.tagName === "button" && /^(tick|rm|ap|rj|uap|udel|ued)-/.test(n.attrs["data-k"] ?? ""));
     assert.ok(writes.length >= 6, `${writes.length} write buttons`);
     for (const b of writes) assert.equal(!!b.disabled, !key, b.attrs["data-k"]);
     assert.equal(!!ui.$("r-submit").disabled, !key, "Add rule");
-    assert.equal(ui.$("p-notoken").hidden, !!key);
+    assert.equal(ui.$("ro-note").textContent.startsWith("Read-only."), !key);
     const drop = writes.filter((b) => /^(rj|udel)-/.test(b.attrs["data-k"]));
     assert.deepEqual(drop.map((b) => b.textContent), ["Discard", "Discard"]);
     for (const b of drop) assert.match(b.attrs["aria-label"], /^Discard /);
@@ -1205,8 +1230,8 @@ test("dashboard: without the key, Ideas write controls are disabled", async () =
   const idea = { id: 1, round_id: 1, name: "Idea 1", level: "dream", scene: "A scene.", breaks: "A rule.", status: "new", opinions: [] };
   const round = { id: 1, repo: "c:/x", topic: "Round", created: "2026-01-01T10:00:00.000Z" };
   for (const key of ["", "token"]) {
-    const ui = await openAssetsTab({ handle: (p) => (p.startsWith("/api/ideas") ? { repos: ["c:/x"], rounds: [round], ideas: [{ ...idea }] } : null) }, { key });
-    await click(ui, "tab-ideas");
+    const ui = await openPage({ handle: (p) => (p.startsWith("/api/ideas") ? { repos: ["c:/x"], rounds: [round], ideas: [{ ...idea }] } : null) }, { key });
+    await click(ui, "ln-ideas");
     const card = ui.made.find((n) => n.tagName === "article");
     const controls = card.all().filter((n) => n.tagName === "button" || n.tagName === "select");
     assert.equal(controls.length, 5);
@@ -1214,16 +1239,17 @@ test("dashboard: without the key, Ideas write controls are disabled", async () =
   }
 });
 
-test("dashboard: Refresh and auto-refresh on Data reload the table list", async () => {
+test("dashboard: Refresh and auto-refresh on Raw tables reload the table list", async () => {
   let rows = 1;
-  const ui = await openAssetsTab({
+  const ui = await openPage({
     handle: (p) => {
       if (p === "/api/tables") return [{ name: "dispatch", rows }];
       if (p.startsWith("/api/table?")) return { columns: [{ name: "id" }], rows: [[1]], total: rows, offset: 0, limit: 100 };
       return null;
     },
   });
-  await click(ui, "tab-data");
+  await click(ui, "tab-crew");
+  await click(ui, "ln-data");
   const count = () => ui.$("d-table").childNodes.map((o) => o.textContent);
   rows = 6000;
   await click(ui, "refresh");
@@ -1236,7 +1262,7 @@ test("dashboard: Refresh and auto-refresh on Data reload the table list", async 
 
 test("dashboard: a page older than its server asks for a reload", async () => {
   let version = "1.0.0";
-  const ui = await openAssetsTab({ handle: (p) => (p === "/api/health" ? { ok: true, version } : null) });
+  const ui = await openPage({ handle: (p) => (p === "/api/health" ? { ok: true, version } : null) });
   await ui.auto();
   assert.equal(ui.$("outdated").textContent, "");
   version = "1.0.1";
@@ -1248,7 +1274,7 @@ const asset = (path, type, src) => ({ path, type, size: 2048, mtime: Date.UTC(20
 
 test("assets: hostile names stay text, a foreign src is refused, @path is quoted", async () => {
   const hostile = "docs/<img src=x onerror=alert(1)> a.png";
-  const ui = await openAssetsTab({ items: [asset(hostile, "image", "/api/assets/file/t1"), asset("b.png", "image", "https://evil.example/b.png"), asset("n.md", "text")], hidden: 2, truncated: true });
+  const ui = await openPage({ items: [asset(hostile, "image", "/api/assets/file/t1"), asset("b.png", "image", "https://evil.example/b.png"), asset("n.md", "text")], hidden: 2, truncated: true });
   const [first, second, third] = ui.cards();
   const [img] = ui.find(first, "img");
   assert.equal(img.src, "/api/assets/file/t1");
@@ -1284,7 +1310,7 @@ test("assets: hostile names stay text, a foreign src is refused, @path is quoted
 
 test("assets: filters make the query, and the empty, no-match, no-git and no-key states show", async () => {
   const server = { items: [] };
-  const ui = await openAssetsTab(server);
+  const ui = await openPage(server);
   assert.deepEqual(ui.queries().at(-1), { repo: "c:/x", sort: "date", offset: "0", limit: "60" });
   assert.match(ui.$("as-none").textContent, /No images, video/);
   for (const [id, value] of [["as-type", "audio"], ["as-folder", "docs"], ["as-sort", "size"]]) { ui.$(id).value = value; ui.$(id).fire("change"); }
@@ -1300,16 +1326,17 @@ test("assets: filters make the query, and the empty, no-match, no-git and no-key
   await ui.auto();
   assert.match(ui.$("as-nogit").textContent, /needs a git repository/);
   assert.equal(ui.$("as-banner").hidden, true);
-  const locked = await openAssetsTab({ items: [] }, { key: "" });
+  const locked = await openPage({ items: [] }, { key: "" });
   assert.equal(locked.$("as-locked").hidden, false);
   assert.equal(locked.$("as-main").hidden, true);
+  assert.equal(locked.$("lc-files").textContent, "hidden");
   assert.equal(locked.queries().length, 0);
 });
 
 test("assets: refresh keeps the cards, a playing video stays put and Show more pages survive", async () => {
   const items = Array.from({ length: 70 }, (_, i) => asset(`v${i}.mp4`, "video", `/api/assets/file/t${i}`));
   const server = { items: items.slice(0, 2) };
-  const ui = await openAssetsTab(server);
+  const ui = await openPage(server);
   const [first, second] = ui.cards();
   const [video] = ui.find(second, "video");
   video.paused = false;
@@ -1342,7 +1369,7 @@ test("assets: refresh keeps the cards, a playing video stays put and Show more p
 
 test("assets: the full-size dialog steps through the images and gives focus back; a link opens it", async () => {
   const items = [asset("a.svg", "image", "/api/assets/file/a"), asset("b.png", "image", "/api/assets/file/b")];
-  const ui = await openAssetsTab({ items });
+  const ui = await openPage({ items });
   const thumb = ui.find(ui.cards()[0], "button")[0];
   thumb.fire("click");
   assert.equal(ui.dlg.open, true);
@@ -1354,15 +1381,16 @@ test("assets: the full-size dialog steps through the images and gives focus back
   ui.$("as-close").fire("click");
   assert.equal(ui.doc.activeElement, thumb);
 
-  const linked = await openAssetsTab({ items, open: { repo: "c:/x", path: "b.png", name: "b.png", src: "/api/assets/file/b" } }, { hash: "#c=code" });
-  assert.equal(linked.$("view-assets").hidden, false);
+  const linked = await openPage({ items, open: { repo: "c:/x", path: "b.png", name: "b.png", src: "/api/assets/file/b" } }, { hash: "#c=code" });
+  assert.equal(linked.$("view-project").hidden, false);
+  assert.equal(linked.$("lb-files").hidden, false);
   assert.equal(linked.$("as-dlg-title").textContent, "b.png");
   assert.equal(linked.find(linked.$("as-dlg-box"), "img")[0].src, "/api/assets/file/b");
   assert.equal(linked.$("as-prev").hidden, false);
 });
 
 test("assets: video loads its frame, and a failed image is tried once per refresh", async () => {
-  const ui = await openAssetsTab({ items: [asset("v.mp4", "video", "/api/assets/file/v"), asset("a.png", "image", "/api/assets/file/a")] });
+  const ui = await openPage({ items: [asset("v.mp4", "video", "/api/assets/file/v"), asset("a.png", "image", "/api/assets/file/a")] });
   const [first, card] = ui.cards();
   assert.equal(ui.find(first, "video")[0].getAttribute("preload"), "metadata");
   const [img] = ui.find(card, "img"), [thumb] = ui.find(card, "button");
@@ -1389,14 +1417,14 @@ test("assets: video loads its frame, and a failed image is tried once per refres
 });
 
 test("assets: a link without a repo shows the image and only the buttons that can work", async () => {
-  const ui = await openAssetsTab({ items: [asset("b.png", "image", "/api/assets/file/b")], open: { path: "b.png", name: "b.png", src: "/api/assets/file/x" } }, { hash: "#c=code" });
+  const ui = await openPage({ items: [asset("b.png", "image", "/api/assets/file/b")], open: { path: "b.png", name: "b.png", src: "/api/assets/file/x" } }, { hash: "#c=code" });
   assert.equal(ui.dlg.open, true);
   assert.equal(ui.find(ui.$("as-dlg-box"), "img")[0].src, "/api/assets/file/x");
   assert.equal(ui.$("as-dlg-folder").hidden, true);
   assert.equal(ui.$("as-dlg-ref").hidden, false);
   assert.equal(ui.doc.activeElement, ui.$("as-dlg-ref"));
   assert.equal(ui.$("as-prev").hidden, true);
-  const pasted = await openAssetsTab({ items: [], open: { name: "clip.png", src: "/api/assets/file/y" } }, { hash: "#c=code" });
+  const pasted = await openPage({ items: [], open: { name: "clip.png", src: "/api/assets/file/y" } }, { hash: "#c=code" });
   for (const id of ["as-dlg-copy", "as-dlg-ref", "as-dlg-folder"]) assert.equal(pasted.$(id).hidden, true);
   assert.equal(pasted.doc.activeElement, pasted.$("as-close"));
 });
@@ -1407,4 +1435,270 @@ test("app.js declares each top-level name once", () => {
   const names = [...js.matchAll(/^ {2}(?:async )?(?:function|var) (\w+)/gm)].map((m) => m[1]);
   assert.ok(names.length > 100, "the names are found");
   assert.deepEqual(names.filter((name, i) => names.indexOf(name) !== i), []);
+});
+
+// ---- Three places, one repo selector. ----
+
+const PAGE_JS = readFileSync(new URL(repoUrl("scripts/dashboard/app.js")), "utf8");
+const PAGE_HTML = readFileSync(new URL(repoUrl("scripts/dashboard/index.html")), "utf8");
+const tick = (ui, from) => ui.calls.slice(from).map((c) => c.path);
+const summary = (n) => ({ sessions: 1, dispatches: n, done: n, tokens: 5, cost_known_runs: 0 });
+const crewServer = (o = {}) => ({
+  handle: (p) => {
+    if (p.startsWith("/api/summary")) return o.fail ?? summary(o.runs ?? 1);
+    if (p.startsWith("/api/sessions")) return o.sessions ?? [{ id: "s1", started: "2026-01-02T10:00:00.000Z", repo: "c:/x", dispatches: 1 }];
+    if (p === "/api/tables") return [{ name: "todo", rows: 1 }];
+    if (p.startsWith("/api/table?")) return { columns: [{ name: "id" }], rows: [[1]], total: 1, offset: 0, limit: 100 };
+    return null;
+  },
+});
+
+test("page: every id that app.js looks up is in index.html", async () => {
+  const has = new Set([...PAGE_HTML.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));
+  // Those that the page makes itself.
+  const made = new Set([...PAGE_JS.matchAll(/\bid: "([\w-]+)"|\.id = "([\w-]+)"/g)].map((m) => m[1] ?? m[2]));
+  const asked = new Set([...PAGE_JS.matchAll(/\$\("([\w-]+)"\)/g)].map((m) => m[1]));
+  assert.ok(asked.size > 150, "the lookups are found");
+  // And the ids that are put together while it runs.
+  const ui = await openPage(crewServer());
+  for (const tab of ["tab-project", "tab-chats", "tab-crew"]) {
+    await click(ui, tab);
+    for (const [, name] of PAGE_JS.matchAll(/section\(\{ name: "(\w+)"/g)) if (ui.$("lb-" + name).hidden === true) await click(ui, "ln-" + name);
+  }
+  // The checks above ask for the line of Chats, which has none.
+  for (const id of ui.byId.keys()) if (!/^l[bn]-chats$/.test(id)) asked.add(id);
+  assert.deepEqual([...asked].filter((id) => !has.has(id) && !made.has(id)), []);
+});
+
+test("page: every section is closed at first, and its line says what is in it", async () => {
+  const ui = await openPage({ handle: (p) => (p.startsWith("/api/project?") ? { ...projectData, counts: { ideas: { new: 1, liked: 2, discarded: 9 } } } : null), items: [asset("a.png", "image")] }, { files: false });
+  for (const m of PAGE_HTML.matchAll(/id="ln-(\w+)" aria-expanded="(\w+)" aria-controls="lb-(\w+)"/g)) assert.deepEqual([m[2], m[1]], ["false", m[3]]);
+  assert.equal([...PAGE_HTML.matchAll(/class="ln-body[^>]*>/g)].filter((m) => !m[0].includes(" hidden")).length, 0);
+  assert.equal(ui.$("lc-project").textContent, "2 to approve, 1 todo, 1 memory");
+  assert.equal(ui.$("lc-ideas").textContent, "1 new, 2 liked");
+  assert.match(ui.$("lc-files").textContent, /^1, newest /);
+  assert.equal(ui.$("lc-findings").textContent, "0");
+  await click(ui, "tab-crew");
+  assert.deepEqual([ui.$("view-project").hidden, ui.$("view-crew").hidden, ui.$("tab-crew").attrs["aria-selected"]], [true, false, "true"]);
+});
+
+test("page: the timer reads only the open sections of the place on screen", async () => {
+  const ui = await openPage(crewServer(), { files: false });
+  const pages = (from) => [...new Set(tick(ui, from).map((p) => p.split("?")[0]))].sort();
+  let from = ui.calls.length;
+  await ui.auto();
+  // /api/project holds the counts of the place, and is cheap.
+  assert.deepEqual(pages(from), ["/api/health", "/api/project", "/api/projects"]);
+  await click(ui, "ln-files");
+  await click(ui, "tab-crew");
+  await click(ui, "ln-data");
+  from = ui.calls.length;
+  await ui.auto();
+  assert.deepEqual(pages(from), ["/api/health", "/api/projects", "/api/table", "/api/tables"]);
+});
+
+test("page: the error of a section stays while another one succeeds", async () => {
+  const o = { fail: 500 };
+  const ui = await openPage(crewServer(o), { files: false });
+  await click(ui, "tab-crew");
+  await click(ui, "ln-runs");
+  await click(ui, "ln-data");
+  for (let i = 0; i < 2; i++) {
+    assert.match(ui.$("le-runs").textContent, /Could not load data\. .*refused/);
+    assert.equal(ui.$("lc-runs").textContent, "could not load");
+    assert.equal(ui.$("le-data").textContent, "");
+    assert.equal(ui.$("lc-data").textContent, "1");
+    assert.equal(ui.$("error").textContent, "");
+    await ui.auto();
+  }
+  delete o.fail;
+  await ui.auto();
+  assert.equal(ui.$("le-runs").textContent, "");
+  assert.equal(ui.$("lc-runs").textContent, "1, last 7 days");
+});
+
+test("page: focus survives the timer in Runs, also when the numbers change", async () => {
+  const o = {};
+  const ui = await openPage(crewServer(o), { files: false });
+  await click(ui, "tab-crew");
+  await click(ui, "ln-runs");
+  const button = () => ui.find(ui.$("session-table"), "button")[0];
+  const first = button();
+  first.focus();
+  await ui.auto();
+  assert.equal(button(), first, "the same answer is not drawn again");
+  o.runs = 2;
+  await ui.auto();
+  assert.notEqual(button(), first);
+  assert.equal(ui.doc.activeElement, button());
+});
+
+test("page: the first repo is the stored one, else that of the newest chat; it goes to every section as project=", async () => {
+  const first = async (opts, server = {}) => {
+    const ui = await openPage(server, { files: false, ...opts });
+    return [ui.$("repo").value, ui.stored["crew-repo"], ui.calls.filter((c) => c.path.startsWith("/api/project?")).at(-1).path];
+  };
+  const q = (key) => "/api/project?counts=1" + (key ? "&project=" + encodeURIComponent(key) : "");
+  assert.deepEqual(await first({}), ["c:/x", undefined, q("c:/x")]);
+  assert.deepEqual(await first({ stored: { "crew-repo": "" } }), ["", "", q("")], "All repos is a choice too");
+  assert.deepEqual(await first({ stored: { "crew-repo": "c:/y" } }), ["c:/y", "c:/y", q("c:/y")]);
+  assert.deepEqual(await first({ stored: { "crew-repo": "c:/gone" } }), ["c:/x", "c:/gone", q("c:/x")]);
+  // A repo that only findings name is there with the key, and only then.
+  const onlyFindings = { handle: (p) => (p.startsWith("/api/findings") ? { repos: ["c:/f"], findings: [] } : null) };
+  assert.deepEqual(await first({ stored: { "crew-repo": "c:/f" } }, onlyFindings), ["c:/f", "c:/f", q("c:/f")]);
+  assert.deepEqual(await first({ stored: { "crew-repo": "c:/f" }, key: "" }, onlyFindings), ["c:/x", "c:/f", q("c:/x")]);
+
+  const ui = await openPage(onlyFindings, { files: false });
+  assert.deepEqual(ui.$("repo").childNodes.map((o) => [o.value, o.textContent]), [["", "All repos"], ["c:/f", "f"], ["c:/x", "x"], ["c:/y", "y"]]);
+  await click(ui, "ln-ideas");
+  await click(ui, "ln-findings");
+  const from = ui.calls.length;
+  await pickRepo(ui, "c:/y");
+  assert.equal(ui.stored["crew-repo"], "c:/y");
+  const asked = tick(ui, from);
+  for (const path of ["/api/project?counts=1&", "/api/ideas?", "/api/findings?"]) assert.ok(asked.includes(path + "project=c%3A%2Fy"), path);
+  // The files route takes a folder: the project itself is listed here.
+  assert.equal(ui.queries().at(-1).repo, "c:/y");
+  await click(ui, "tab-crew");
+  await click(ui, "ln-runs");
+  for (const path of ["summary", "daily", "roles", "models", "sessions", "chains"]) {
+    assert.equal(new URL(ui.calls.filter((c) => c.path.startsWith("/api/" + path + "?")).at(-1).path, "http://x").searchParams.get("project"), "c:/y", path);
+  }
+  await click(ui, "tab-chats");
+  assert.match(ui.calls.filter((c) => c.path.startsWith("/api/chats")).at(-1).path, /project=c%3A%2Fy/);
+});
+
+test("page: the stored repo is kept while the server is starting", async () => {
+  let starting = true;
+  const ui = await openPage({ handle: (p) => (starting && !p.startsWith("/api/health") ? 503 : null) }, { files: false, stored: { "crew-repo": "c:/y" } });
+  assert.equal(ui.$("repo").value, "c:/y");
+  assert.match(ui.$("error").textContent, /crew database is not available/);
+  starting = false;
+  await ui.auto();
+  assert.equal(ui.$("error").textContent, "");
+  assert.equal(ui.$("repo").value, "c:/y");
+  assert.equal(ui.stored["crew-repo"], "c:/y");
+  assert.ok(ui.calls.some((c) => c.path === "/api/project?counts=1&project=c%3A%2Fy"));
+});
+
+test("page: another repo keeps unsaved text", async () => {
+  const idea = { id: 1, round_id: 1, name: "Idea 1", level: "dream", scene: "A scene.", breaks: "A rule.", status: "new", opinions: [] };
+  const round = { id: 1, repo: "c:/x", topic: "Round", created: "2026-01-01T10:00:00.000Z" };
+  const other = (p) => p.includes("project=c%3A%2Fy");
+  const ui = await openPage({
+    handle: (p) => {
+      if (p.startsWith("/api/project?")) return other(p) ? { repos: [], rules: [], todos: [], memories: [], pending: [] } : structuredClone(projectData);
+      if (p.startsWith("/api/ideas")) return other(p) ? { repos: [], rounds: [], ideas: [] } : { repos: ["c:/x"], rounds: [round], ideas: [{ ...idea }] };
+      return null;
+    },
+  }, { files: false });
+  await click(ui, "ln-project");
+  await click(ui, "ln-ideas");
+  const typed = (root) => ui.find(root, "textarea").map((n) => n.value);
+  ui.$("r-text").value = "new rule";
+  ui.find(ui.$("r-list"), "button").find((b) => b.attrs["data-k"] === "ued-4").fire("click");
+  ui.find(ui.$("r-list"), "textarea")[0].value = "edited rule";
+  ui.find(ui.$("idea-list"), "button").find((b) => b.attrs["aria-label"] === "Give my opinion on Idea 1").fire("click");
+  ui.find(ui.$("idea-list"), "textarea")[0].value = "half an opinion";
+  await pickRepo(ui, "c:/y");
+  assert.equal(ui.$("r-text").value, "new rule");
+  assert.equal(typed(ui.$("r-list"))[0], "edited rule");
+  assert.match(ui.$("r-list").textContent, /R4 is not in this view/);
+  assert.deepEqual(typed(ui.$("idea-list")), ["half an opinion"]);
+  assert.match(ui.$("idea-list").textContent, /not in the list any more/);
+  // And the timer leaves it alone.
+  await ui.auto();
+  assert.equal(typed(ui.$("r-list"))[0], "edited rule");
+  assert.deepEqual(typed(ui.$("idea-list")), ["half an opinion"]);
+});
+
+test("page: an image link chooses its repo and opens Files; one of an unlisted repo leaves the repo alone", async () => {
+  const items = [asset("b.png", "image", "/api/assets/file/b")];
+  const image = { path: "b.png", name: "b.png", src: "/api/assets/file/b" };
+  // The stored spelling, which is not the key.
+  const listed = await openPage({ items, open: { ...image, repo: "C:\\y" } }, { hash: "#c=code", key: "" });
+  assert.equal(listed.$("repo").value, "c:/y");
+  assert.deepEqual([listed.$("view-project").hidden, listed.$("lb-files").hidden, listed.dlg.open], [false, false, true]);
+  assert.equal(listed.queries().at(-1).repo, "c:/y");
+  assert.equal(listed.cards().length, 1);
+  listed.$("as-close").fire("click");
+  assert.equal(listed.doc.activeElement, listed.find(listed.cards()[0], "button")[0]);
+
+  const unlisted = await openPage({ items: [], open: image }, { hash: "#c=code", key: "", stored: { "crew-repo": "c:/x" } });
+  assert.deepEqual([unlisted.$("repo").value, unlisted.$("lb-files").hidden, unlisted.dlg.open], ["c:/x", false, true]);
+  unlisted.$("as-close").fire("click");
+  assert.equal(unlisted.doc.activeElement, unlisted.$("ln-files"));
+});
+
+test("page: an older server is said once, and nothing else is asked of it", async () => {
+  const old = { handle: (p) => (p === "/api/health" ? null : 404) };
+  const ui = await openPage(old);
+  await click(ui, "ln-project");
+  await click(ui, "tab-crew");
+  await click(ui, "ln-runs");
+  await ui.auto();
+  const said = [...ui.byId.values()].filter((n) => !n.parentNode && /older than this page/.test(n.textContent));
+  assert.deepEqual(said, [ui.$("error")]);
+  assert.equal(ui.$("error").textContent.split("older than this page").length, 2);
+  assert.deepEqual([...new Set(ui.calls.map((c) => c.path))].sort(), ["/api/health", "/api/projects"]);
+  // Restarted: the page goes on by itself.
+  old.handle = () => null;
+  await ui.auto();
+  assert.equal(ui.$("error").textContent, "");
+  assert.ok(ui.calls.some((c) => c.path.startsWith("/api/summary")));
+});
+
+test("page: the read-only note is on screen once, and goes away with the key", async () => {
+  const ui = await openPage({}, { key: "" });
+  await click(ui, "ln-findings");
+  await click(ui, "ln-project");
+  await click(ui, "ln-ideas");
+  assert.match(ui.$("ro-note").textContent, /crew server open/);
+  const others = [...ui.byId].filter(([id, n]) => id !== "ro-note" && !n.parentNode && /crew server open/.test(n.textContent));
+  assert.deepEqual(others.map(([id]) => id), []);
+  assert.deepEqual([ui.$("lc-findings").textContent, ui.$("find-main").hidden, ui.$("find-locked").hidden], ["hidden", true, false]);
+  const keyed = await openPage({}, {});
+  assert.equal(keyed.$("ro-note").textContent, "");
+});
+
+test("page: Files and What a new chat gets ask for a repo when all are chosen", async () => {
+  const ui = await openPage({}, { stored: { "crew-repo": "" } });
+  assert.equal(ui.$("lc-files").textContent, "choose a repo");
+  assert.equal(ui.queries().length, 0);
+  ui.find(ui.$("as-choose"), "button")[1].fire("click");
+  await ui.settle();
+  assert.equal(ui.$("repo").value, "c:/y");
+  assert.equal(ui.$("as-main").hidden, false);
+  assert.equal(ui.doc.activeElement, ui.$("as-type"));
+  await pickRepo(ui, "");
+  await click(ui, "tab-crew");
+  await click(ui, "ln-context");
+  assert.equal(ui.$("lc-context").textContent, "choose a repo");
+  assert.equal(ui.calls.filter((c) => c.path.startsWith("/api/context")).length, 0);
+  ui.find(ui.$("cx-state"), "button")[0].fire("click");
+  await ui.settle();
+  assert.equal(ui.calls.filter((c) => c.path.startsWith("/api/context")).at(-1).path, "/api/context?repo=c%3A%2Fx&moment=session");
+});
+
+test("page: Chats lists the saved chats of the repo, and closes an open one of another repo", async () => {
+  const chat = (id, extra) => ({ id, saved: true, title: "Chat " + id, cwd: "c:/x", project: "c:/x", first_ts: "2026-01-02T10:00:00.000Z", last_ts: "2026-01-02T10:00:00.000Z", messages: 2, images: 0, bytes_raw: 5, bytes_br: 5, ...extra });
+  const items = [chat("a"), chat("b", { saved: false, title: null, messages: null })];
+  const ui = await openPage({
+    handle: (p) => {
+      if (p.startsWith("/api/chats")) return p.includes("%2Fy") ? { items: [], total: 0 } : { items, total: 2 };
+      if (p.startsWith("/api/backup/outline")) return { items: [], total: 0 };
+      if (p.startsWith("/api/backup/context")) return 500;
+      return null;
+    },
+  }, { files: false });
+  ui.$("sx-only").options = [{}, {}, {}, {}];
+  await click(ui, "tab-chats");
+  assert.equal(ui.$("s-count").textContent, "1 chat");
+  ui.find(ui.$("s-list"), "button")[0].fire("click");
+  assert.equal(ui.$("s-title").textContent, "Chat a");
+  await pickRepo(ui, "");
+  assert.equal(ui.$("s-title").textContent, "Chat a", "All repos has it too");
+  await pickRepo(ui, "c:/y");
+  assert.equal(ui.$("s-title").textContent, "Pick a chat to read it");
+  assert.equal(ui.$("sx-state").textContent, "");
 });
