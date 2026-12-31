@@ -112,6 +112,54 @@ async function home($: EngineInterface): Promise<string> {
   return ((await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? '').replaceAll('\\', '/')
 }
 
+// A path by its name alone, "." and ".." resolved. A drive path compares without case, as Windows does.
+const byName = (path: string): string => {
+  const parts: string[] = []
+  for (const p of path.replaceAll('\\', '/').split('/')) {
+    if (p === '..') parts.pop()
+    else if (p !== '' && p !== '.') parts.push(p)
+  }
+  const full = parts.join('/')
+  return /^[A-Za-z]:/.test(full) ? full.toLowerCase() : `/${full}`
+}
+const under = (root: string, path: string): boolean => path === root || path.startsWith(`${root.replace(/\/$/, '')}/`)
+const isAbsolute = (path: string): boolean => /^([A-Za-z]:[\\/]|\/(?!\/))/.test(path) // never a \\server one
+
+// The data folder, by the rule of the hooks (foreignDir in scripts/lib/safety.mjs): an AGENTS_CREW_LOG_DIR
+// that a repo can have planted gives way to the account's folder. Only names are compared: the module
+// cannot follow links.
+async function logDir($: EngineInterface): Promise<string> {
+  const h = await home($)
+  const own = `${h}/.agents-crew`
+  const wanted = await $.env.get('AGENTS_CREW_LOG_DIR')
+  if (!wanted) return own
+  const dir = byName(wanted)
+  if (!isAbsolute(wanted) || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(wanted) || under('/proc', dir)) return own
+  // The chat's folder, the git repos around it and the main repo of a worktree. A folder that holds home is not one.
+  const cwd = byName(await $.session.root())
+  const guarded = [cwd]
+  for (let d = cwd; d.includes('/') && d !== '/'; d = d.slice(0, d.lastIndexOf('/')) || '/') {
+    if (!(await exists($, `${d}/.git`))) continue
+    const link = await $.fs.read(`${d}/.git`).catch(() => '') // a folder cannot be read
+    const main = /^gitdir: (.+)[\\/]\.git[\\/]worktrees[\\/]/.exec(link)?.[1]
+    guarded.push(d, ...(main && isAbsolute(main) ? [byName(main)] : []))
+  }
+  return guarded.some(f => under(f, dir) && !under(f, byName(h))) ? own : wanted
+}
+
+// caveman-blocks in ~/.caveman/bin or on PATH. As crew looks it up: no relative or network entry, none in the repo.
+async function hasBlocksTool($: EngineInterface, h: string, cwd: string): Promise<boolean> {
+  const path = (await $.env.get('PATH')) ?? (await $.env.get('Path')) ?? ''
+  const isWindows = /^[A-Za-z]:|;/.test(path)
+  const onPath = path.split(isWindows ? ';' : ':')
+    .filter(d => isAbsolute(d) && !under(byName(cwd), byName(d)))
+    .map(d => `${d}/caveman-blocks${isWindows ? '.exe' : ''}`)
+  for (const file of [`${h}/.caveman/bin/caveman-blocks.exe`, `${h}/.caveman/bin/caveman-blocks`, ...onPath]) {
+    if (await exists($, file)) return true
+  }
+  return false
+}
+
 // Crew records what its hooks injected; /clear and compaction empty the record.
 async function loadLoaded($: EngineInterface, dir: string, session: string): Promise<void> {
   let keys: string[] = []
@@ -285,7 +333,7 @@ async function loadInfo($: EngineInterface): Promise<void> {
     note: chats === null || isOn === null ? 'could not load' : `${chats.length} chats · ${megabytes(bytes)}${newest ? ` · last ${newest.slice(0, 10)}` : ''}`,
     about: ABOUT.backups,
   }
-  const hasTool = (await exists($, `${h}/.caveman/bin/caveman-blocks.exe`)) || (await exists($, `${h}/.caveman/bin/caveman-blocks`))
+  const hasTool = await hasBlocksTool($, h, cwd)
   const found = await loadBlocks($, cwd).catch(() => null)
   const blocks = found ?? []
   const needsBlocks = hasTool && found === null
@@ -295,7 +343,7 @@ async function loadInfo($: EngineInterface): Promise<void> {
     (await $.fs.list(path).catch(() => [])).some(f => f.name === name && f.kind === kind)
   const hasIndex = (await isReal(cwd, indexDir, 'dir')) && (await isReal(`${cwd}/${indexDir}`, 'codegraph.db', 'file'))
   const index = hasIndex ? await sizeOf($, `${cwd}/${indexDir}/codegraph.db`) : null
-  const db = await sizeOf($, `${(await $.env.get('AGENTS_CREW_LOG_DIR')) ?? `${h}/.agents-crew`}/crew.db`)
+  const db = await sizeOf($, `${await logDir($)}/crew.db`)
   const isLogOff = isOff(await $.env.get('AGENTS_CREW_LOG'))
   const isGuardOff = isOff(await $.env.get('AGENTS_CREW_BG_GUARD'))
   const system: Part[] = [
@@ -340,7 +388,7 @@ async function poll($: EngineInterface): Promise<void> {
   if (isPolling) return
   isPolling = true
   try {
-    const dir = (await $.env.get('AGENTS_CREW_LOG_DIR')) ?? `${await home($)}/.agents-crew`
+    const dir = await logDir($)
     const path = `${dir}/log.jsonl`
     const session = await $.session.id()
     await loadLoaded($, dir, session)
@@ -477,7 +525,7 @@ async function connect($: EngineInterface): Promise<Server> {
     live = await status()
   }
   if (live.running !== true) throw new Error('the dashboard did not start')
-  const dir = `${(await $.env.get('AGENTS_CREW_LOG_DIR')) ?? `${await home($)}/.agents-crew`}/dashboard`
+  const dir = `${await logDir($)}/dashboard`
   let key = ''
   for (const name of ['server.json', 'server-manual.json']) {
     try {
@@ -646,7 +694,7 @@ async function closeFinding($: EngineInterface, f: Finding, status: 'accepted' |
   if (!reason) return $.ui.toast('Write a reason first')
   try {
     await send($, await connect($), 'PUT', `findings/${f.id}`, { rev: f.rev, status, reason })
-    $.ui.toast(`F${f.id} closed. Undo: Reopen, in the dashboard, under Other findings`)
+    $.ui.toast(`F${f.id} closed. Undo: Reopen, in the dashboard, under Other findings with Status: ${status === 'accepted' ? 'Accepted risk' : 'False positive'}`)
   } catch (e) {
     $.ui.toast(`F${f.id}: ${e instanceof Error ? e.message : String(e)}`)
   }

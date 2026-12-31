@@ -34,6 +34,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 ### Fixed
 - A prompt no longer misses a matching note because the notes already shown at session start filled the
   search limit.
+- A repo that has only notes shows in the dashboard. Todos, memories and notes saved in a linked worktree
+  load only in chats there, although the dashboard counts the worktree as its repo.
+- The crew panel reads the same data folder as the hooks when `AGENTS_CREW_LOG_DIR` is one they refuse.
+- The crew panel also finds `caveman-blocks` on `PATH`.
+- The crew panel says which Status shows a finding after Accept risk or False positive.
 
 ## [0.9.0] - 2026-12-30
 

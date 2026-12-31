@@ -643,6 +643,8 @@ describe("dashboard reads by project", { skip }, () => {
     const saved = await rule(canonRepo(kept));
     assert.deepEqual([saved.status, saved.json.repo], [201, canonRepo(kept)]);
 
+    // Listed for its notes, and still no repo to read or write.
+    assert.ok((await get("/api/projects")).some((p) => p.key === canonRepo(join(base, "only-note"))));
     folder("only-sub", "c");
     const strangers = [base, dirname(base), join(top, "a"), join(top, "c"), foundOnly, join(base, "only-note"), join(top, ".."), "//host/share"];
     for (const path of strangers) {

@@ -12,7 +12,7 @@ const USAGE = `Usage: crew <command> [args]
   stats      show crew statistics
   notes      read and write crew notes
   todo       pending work (add, done, list)
-  memory     rules and preferences that prevent mistakes
+  memory     lessons and preferences that prevent mistakes
   rules      mandatory instructions you set, loaded first
   ideas      the dreamer's ideas and the opinions on them
   findings   defects the crew found in this project (security, bug, ui and more)

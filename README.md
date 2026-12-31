@@ -96,6 +96,11 @@ Uninstall:
 - Your own crew agents: Claude Code keeps the copies in `~/.claude/agents/` (`$CLAUDE_CONFIG_DIR/agents`
   if set) after the uninstall. To remove them, delete the files there that have the same names as those
   in `~/.agents-crew/agents/`.
+- Your data: no uninstall removes `~/.agents-crew`. It holds `crew.db` (notes, todos, memories, rules,
+  ideas, findings), the saved chats in `backups/`, copies of the database in `db-backups/`, the log, your
+  config and your agents. To delete it for good, stop the dashboard first (`crew server stop`), then run
+  `rm -rf ~/.agents-crew`, or in PowerShell `Remove-Item -Recurse -Force "$HOME\.agents-crew"`. If you set
+  `AGENTS_CREW_LOG_DIR`, the database, the saved chats and the log are in that folder.
 
 Manual steps: [Claude Code](#claude-code), [Codex](#codex), [OpenCode](#opencode).
 
@@ -250,8 +255,8 @@ else as a local file), and `crew-ui` builds only the one you pick. Start it with
 
 Tiers map to models per platform. In Claude Code: `fast` = Haiku,
 `balanced` = Sonnet, `deep` = Opus, `frontier` = the top model (last resort).
-Edit `skills/crew-orchestrator/references/routing.md` to change routes and
-`references/platforms.md` to change the model mapping.
+To change routes or models, use the files in [Configuration](#configuration): an update replaces any edit
+made inside the plugin.
 
 ## Contents
 
@@ -332,7 +337,8 @@ missing or not a valid value, so every specialist runs on a deliberate route. Th
 skill still triggers from its description and from the commands.
 
 - Skip the crew for one prompt: start it with `/solo`, `solo:` or `no crew:`. Short questions (under 80 characters, ending in `?`), prompts under 12 characters and slash commands get no reminder either.
-- Turn the crew protocol off: set the environment variable `AGENTS_CREW_MODE=off`. It stops the
+- Turn the crew protocol off: set the environment variable `AGENTS_CREW_MODE=off`. It also hides the
+  [crew panel](#crew-panel-claude-code). It stops the
   context the hooks inject (protocol, roster, rules, memories, notes, the per-prompt reminder and the
   tool notes for subagents), the gate's `model` and `effort` check, the automatic dashboard start and
   the Caveman Blocks auto-init. It does not turn every hook off. These keep running:
@@ -503,7 +509,7 @@ Open it with `/crew-panel`, or with **Open crew** in the band above the prompt.
   dashboard Project tab: ask in the chat to open the dashboard (`crew server open`), then press the
   button yourself.
 - It needs Claude Code 2.1.287 or newer. Without the panel, the `crew` CLI and the dashboard do the same.
-- Set `AGENTS_CREW_PANEL=off` to turn it off.
+- Set `AGENTS_CREW_PANEL=off` to turn it off. `AGENTS_CREW_MODE=off` hides it too.
 
 ## Configuration
 
@@ -563,7 +569,8 @@ Commands (from a clone, `pnpm crew:config`, `pnpm crew:stats`, `pnpm crew:dashbo
 
 The hooks only append to the JSONL log. A separate SQLite database,
 `~/.agents-crew/crew.db`, indexes that log for reporting. The stats CLI or the
-dashboard builds it. Run both from a clone of this repo.
+dashboard builds it. Use them with `crew stats` and `crew server open` (see [crew CLI](#crew-cli)), or
+with the `pnpm` scripts below from a clone of this repo.
 
 Print a summary with tables by role and by model:
 
@@ -621,7 +628,8 @@ The dashboard has three places, **Project**, **Chats** and **Crew**, and one rep
 It refreshes every 15 seconds. The sections of Project and Crew start closed, each behind one line; Needs
 you is always open. Linked git worktrees and
 subfolders of a repo count as that repo. A home folder or drive that is a repo does not stand for the
-folders in it. A folder that a link takes to another machine is not read.
+folders in it. A folder that a link takes to another machine is not read. A linked worktree counts as its
+repo here, but todos, memories and notes saved in a worktree load only in chats there; the page marks them.
 
 The **Project** tab starts with **Needs you**: the rules and memories that wait for your approval, open
 critical and high findings, and unfinished todos, with their buttons. The number on the tab counts the
@@ -635,11 +643,12 @@ removed memories have Undo. A discarded or removed memory is retired, not delete
 Changes need the same token as the agents. Ask in the chat to open the dashboard: the agent runs
 `crew server open`, which only opens the page, and you press the button. You can also run it yourself.
 
-The **Chats** tab reads the transcript backups (see [Session backups](#session-backups)).
+The **Chats** tab reads the transcript backups (see [Session backups](#session-backups)). Under **Crew work**,
+a run that retries an earlier one shows "↻ retry of #id", and "▲ escalated" when it moved to a higher tier
+or effort.
 
 The **Crew** tab shows four figures for the time range you pick: cost, savings against all-opus, runs and
-tokens. Below them are Agents, Per day, By model, Retries, What a new chat gets and Raw tables. A run that retries an
-earlier one shows "↻ retry of #id", and "▲ escalated" when it moved to a higher tier or effort. When some
+tokens. Below them are Agents, Per day, By model, Retries, What a new chat gets and Raw tables. When some
 finished runs have no token breakdown, a note says "cost known for N of M runs".
 
 Under **Agents** you see the plugin agents and your custom agents, with their usage. You can edit
@@ -827,6 +836,8 @@ version is newer than the latest release it can see; Claude Code's updater decid
 `--only claude,codex,caveman,python,codegraph,crew`. `--only crew` updates just the plugin without a
 question, and refreshes every copy (Codex, OpenCode, launcher) even at the same version. The exit code is 1 if a row is `failed` or `needs action`, or a tool named in `--only` is
 missing. Restart open chats after an update.
+`AGENTS_CREW_CLAUDE_BIN` names the `claude` program that the installer and `crew update` run, instead of the
+one on `PATH`.
 
 With OpenCode only (no Claude Code or Codex), `crew update` downloads nothing new: run the
 [installer](#install) again (from a clone: `git pull`, then the `pnpm opencode:install` command you
@@ -1014,7 +1025,7 @@ The crew keeps three stores in the stats database (`crew.db`). Each one has its 
 
 - **Todos** are pending or half-finished work. They stay until you finish or remove them.
   Finished todos are deleted after 30 days. Unfinished ones are never deleted.
-- **Memories** are rules that prevent mistakes and record how you work (a preference,
+- **Memories** are lessons and preferences that prevent mistakes and record how you work (a preference,
   a complaint, a convention or a gotcha). A memory is shown only when one of its triggers
   matches (see below).
 - **Notes** are durable facts: decisions, useful commands and facts about the project.
@@ -1182,7 +1193,7 @@ transcripts already recorded, or `*.jsonl` files in a `--dir` you give.
 - Where: `~/.agents-crew/backups/<YYYY-MM>/<session_id>.jsonl.br` and `index.json`
   (title, first message, counts, sizes). `AGENTS_CREW_LOG_DIR` moves them.
 - Title: the first real request of the chat on one line, at most 200 characters; a leading link
-  moves to the end. Older backups are retitled a few at a time (`crew:backup run` does all).
+  moves to the end. Older backups are retitled a few at a time (`crew backup run` does all).
 - What is read: only `*.jsonl` files in the folder of the `transcript_path` the host sends
   in the hook input, or files recorded in the index from earlier runs. If the host sends no
   `transcript_path`, nothing is backed up. Backups hold your whole conversation, including

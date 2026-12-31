@@ -923,7 +923,7 @@ test('images: a first read that fails says so in the section, with no toast', as
 
 // A repo and a crew, answered command by command: what loadInfo and the buttons see. `fail` names the
 // commands that exit 1; `answers` replaces what one prints.
-const store = (on: On, options: { env?: Record<string, string>; answers?: Record<string, unknown>; log?: () => string; held?: Record<string, Promise<void>>; list?: unknown[]; isFetchHeld?: Promise<void> } = {}) => {
+const store = (on: On, options: { env?: Record<string, string>; answers?: Record<string, unknown>; log?: () => string; held?: Record<string, Promise<void>>; list?: unknown[]; blocksAt?: string; stats?: string[]; isFetchHeld?: Promise<void> } = {}) => {
   const fail = new Set<string>()
   const answers: Record<string, unknown> = {
     'memory list': [], 'rules list': [], 'todo list': [], 'notes list': [], 'ideas list': { ideas: [] }, 'findings list': { findings: [] },
@@ -955,7 +955,13 @@ const store = (on: On, options: { env?: Record<string, string>; answers?: Record
     sent.push((e as unknown as { text: string }).text)
     return { text: '' } as never
   })
-  on('fs.stat', () => ({ value: { size: (options.log?.() ?? '').length, mtimeMs: 0 } }) as never)
+  on('fs.stat', (_, e) => {
+    const path = (e as unknown as { path: string }).path.replaceAll('\\', '/').replace(/^[A-Za-z]:/, '')
+    options.stats?.push(path)
+    // With `blocksAt`, the only caveman-blocks there is.
+    if (options.blocksAt && /caveman-blocks(\.exe)?$/.test(path) && path !== options.blocksAt) throw new Error('ENOENT')
+    return { value: { size: (options.log?.() ?? '').length, mtimeMs: 0 } } as never
+  })
   on('fs.list', () => ({ value: options.list ?? [] }) as never)
   on('fs.read', (_, e) => {
     const path = (e as unknown as { path: string }).path.replaceAll('\\', '/')
@@ -1207,5 +1213,48 @@ test('no asterisks on loaded rows, and the block count stands in the BLOCKS head
   expect((await ui.find({ key: 'N22' }))?.text).toMatch(/^\+ N22: /)
   expect(await ui.find({ type: 'Text', text: /^\d+ in this repo$/ })).toBeUndefined()
   expect(s.toasts).toEqual([])
+  await ui.unmount()
+})
+
+test('a data folder that the hooks refuse is not read: the default one is', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  let folder = ''
+  const read: string[] = []
+  on('env.get', (_, e) => {
+    const { name } = e as unknown as { name: string }
+    return { value: name === 'AGENTS_CREW_LOG_DIR' ? folder : name === 'HOME' ? '/home/u' : undefined } as never
+  })
+  on('command.register', () => ({ value: undefined }) as never)
+  on('session.start', () => ({ cwd: '/repo/sub' }) as never)
+  on('session.root', () => ({ value: '/repo/sub' }) as never)
+  on('session.id', () => ({ value: 's1' }) as never)
+  on('ui.status', () => ({ value: undefined }) as never)
+  on('fs.stat', () => ({ value: { size: 0, mtimeMs: 0 } }) as never)
+  on('fs.list', () => ({ value: [] }) as never)
+  on('fs.read', (_, e) => {
+    read.push((e as unknown as { path: string }).path.replaceAll('\\', '/').replace(/^[A-Za-z]:/, ''))
+    return { value: '{"plugins":{}}' } as never
+  })
+  atoms(on, { info: CALM })
+  await $.session.start({ isInteractive: true, cwd: '/repo/sub' } as never)
+  const folderRead = async (wanted: string) => {
+    folder = wanted
+    read.length = 0
+    await clock.advance(2000)
+    return read.find(p => p.endsWith('/notes-state/s1.json'))?.replace('/notes-state/s1.json', '')
+  }
+  // Relative, inside the git repo (also through ".."), on a network, or of the process.
+  for (const wanted of ['store', '/repo/store', '/logs/../repo/sub', '//host/share', '\\\\host\\share', '/proc/self/cwd']) {
+    expect(`${wanted}: ${await folderRead(wanted)}`).toBe(`${wanted}: /home/u/.agents-crew`)
+  }
+  expect(await folderRead('/logs')).toBe('/logs')
+})
+
+test('caveman-blocks on PATH offers the setup, one inside the repo does not', async ($, on) => {
+  const stats: string[] = []
+  const s = store(on, { env: { PATH: '/repo/bin:relative:/opt/tools' }, blocksAt: '/opt/tools/caveman-blocks', stats })
+  const ui = await openPanel($, s)
+  expect(await ui.find({ key: 'set-up-blocks' })).toBeDefined()
+  expect(stats.filter(p => /\/repo\/bin\/|relative\//.test(p))).toEqual([])
   await ui.unmount()
 })

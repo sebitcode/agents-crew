@@ -184,9 +184,9 @@ const hasTable = (db, name) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE t
 // `rules` are all of them: pending, active and off.
 // Without repo: every repo plus global. With repo: that repo plus global. `repos` is never filtered.
 // Repos that have todos, memories, rules or ideas. Read without a token: findings are not named here.
-function storeRepos(db) {
+function storeRepos(db, tables = ["todo", "memory", "rule", "idea_round"]) {
   const repos = new Set();
-  for (const table of ["todo", "memory", "rule", "idea_round"]) {
+  for (const table of tables) {
     if (!hasTable(db, table)) continue;
     for (const r of db.prepare(`SELECT DISTINCT repo FROM ${table} WHERE repo IS NOT NULL AND repo<>''`).all()) repos.add(r.repo);
   }
@@ -467,12 +467,15 @@ function writeRule(db, res, rp, method, body) {
 // db, only the last ones.
 function listedFolders(db) {
   const stored = [...(db ? [...dispatchRepos(db), ...storeRepos(db)] : []), ...[...readIndex().values()].map((e) => e.cwd)];
-  return new Set(stored.filter((r) => typeof r === "string" && isAbsolute(rooted(r)) && !isNetworkPath(r)));
+  return new Set(stored.filter(isLocal));
 }
+const isLocal = (r) => typeof r === "string" && isAbsolute(rooted(r)) && !isNetworkPath(r);
 
 // GET /api/projects. The time of a folder is that of its last chat in GET /api/chats.
 function projectList(db) {
-  const times = new Map([...listedFolders(db)].map((r) => [r, 0]));
+  // A repo with only notes is shown too, and is not in listedFolders: its context, rules and assets stay refused.
+  const noted = [...storeRepos(db, ["note"])].filter(isLocal);
+  const times = new Map([...listedFolders(db), ...noted].map((r) => [r, 0]));
   for (const { cwd, at } of chatRows(db)) if (cwd) times.set(cwd, Math.max(times.get(cwd) ?? 0, at));
   return projectsOf(db).list(times);
 }
