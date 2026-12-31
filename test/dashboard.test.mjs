@@ -781,9 +781,10 @@ test("dashboard server", async (t) => {
 
 // ---- Ideas tab: app.js run on a minimal DOM (no dependency), with the API answered from a fixture. ----
 
-// Only what app.js touches. innerHTML does not exist, so markup can only ever be text.
+// Only what app.js touches. innerHTML can only be compared, setting it throws, so markup can only ever be text.
 function fakeDom() {
-  const byId = new Map();
+  const byId = new Map(); // the ids of index.html
+  const own = new Map(); // those that the page makes
   const made = [];
   const doc = { hidden: false, activeElement: null };
   class Node {
@@ -793,6 +794,7 @@ function fakeDom() {
     }
     get textContent() { return this.childNodes.length ? this.childNodes.map((c) => c.textContent).join("") : this.own; }
     set textContent(v) { for (const c of this.childNodes) c.parentNode = null; this.childNodes = []; this.own = String(v); }
+    get innerHTML() { return this.childNodes.map((c) => c.textContent).join("|"); }
     get firstChild() { return this.childNodes[0] ?? null; }
     get lastChild() { return this.childNodes.at(-1) ?? null; }
     appendChild(n) { return this.insertBefore(n, null); }
@@ -803,7 +805,9 @@ function fakeDom() {
       return n;
     }
     removeChild(n) { this.childNodes.splice(this.childNodes.indexOf(n), 1); n.parentNode = null; return n; }
-    setAttribute(k, v) { this.attrs[k] = String(v); if (k === "value") this.value = String(v); if (k === "hidden") this.hidden = true; }
+    get id() { return this.attrs.id ?? ""; }
+    set id(v) { this.setAttribute("id", v); }
+    setAttribute(k, v) { this.attrs[k] = String(v); if (k === "id") own.set(String(v), this); if (k === "value") this.value = String(v); if (k === "hidden") this.hidden = true; }
     getAttribute(k) { return this.attrs[k] ?? null; }
     removeAttribute(k) { delete this.attrs[k]; }
     addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
@@ -815,8 +819,35 @@ function fakeDom() {
     contains(n) { return n === this || this.childNodes.some((c) => c.contains(n)); }
     all() { return [this, ...this.childNodes.flatMap((c) => c.all())]; }
     getElementsByTagName(tag) { return this.all().slice(1).filter((n) => n.tagName === tag); }
-    querySelector(s) { return this.all().slice(1).find((n) => n.tagName === s) ?? null; }
-    querySelectorAll(s) { return s === "[data-k]" ? this.all().slice(1).filter((n) => "data-k" in n.attrs) : []; }
+    // Lists of tag.class[attr="value"]:not(...), with ancestors, ">" and ":scope". Anything else throws.
+    is(s, scope) {
+      if (s === ":scope") return this === scope;
+      const [, tag, classes, attrs, not] = /^([\w-]*)((?:\.[\w-]+)*)((?:\[[^\]]+\])*)(?::not\(([^)]+)\))?$/.exec(s) ?? assert.fail("selector " + s);
+      return (!tag || tag === this.tagName) && classes.split(".").filter(Boolean).every((c) => this.className.split(" ").includes(c)) && !(not && this.is(not))
+        && [...attrs.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)].every(([, k, v]) => k in this.attrs && (v === undefined || this.attrs[k] === v));
+    }
+    matches(s, scope) {
+      const up = (node, parts) => {
+        if (!parts.length) return true;
+        const near = parts.at(-1) === ">", rest = near ? parts.slice(0, -1) : parts;
+        for (let n = node.parentNode; n; n = near ? null : n.parentNode) if (n.is(rest.at(-1), scope) && up(n, rest.slice(0, -1))) return true;
+        return false;
+      };
+      return s.split(",").some((one) => {
+        const parts = one.trim().split(/\s*(>)\s*|\s+/).filter(Boolean);
+        return this.is(parts.at(-1), scope) && up(this, parts.slice(0, -1));
+      });
+    }
+    closest(s) { let n = this; while (n && !n.matches(s)) n = n.parentNode; return n; }
+    querySelector(s) { return this.querySelectorAll(s)[0] ?? null; }
+    querySelectorAll(s) { return this.all().slice(1).filter((n) => n.matches(s, this)); }
+    remove() { this.parentNode?.removeChild(this); }
+    get isConnected() { return true; }
+    // doc.rect: the layout of a test. Without one, and for what is hidden, everything is at 0.
+    getBoundingClientRect() {
+      for (let n = this; n; n = n.parentNode) if (n.hidden) return { top: 0, bottom: 0, height: 0 };
+      return doc.rect?.(this) ?? { top: 0, bottom: 0, height: 0 };
+    }
     click() { this.fire("click"); }
     focus() { doc.activeElement = this; }
     scrollIntoView() {}
@@ -826,7 +857,7 @@ function fakeDom() {
     createElement: create,
     createElementNS: (_, tag) => create(tag),
     createTextNode: (text) => { const n = create("#text"); n.own = String(text); return n; },
-    getElementById: (id) => byId.get(id) ?? byId.set(id, create("div")).get(id),
+    getElementById: (id) => own.get(id) ?? byId.get(id) ?? byId.set(id, create("div")).get(id),
     addEventListener() {},
     querySelector: () => null,
     querySelectorAll: () => [],
@@ -1101,7 +1132,7 @@ test("dashboard Findings tab: serious ones are in Needs you, the others in their
     navigator: {}, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
   });
   const $ = (id) => doc.getElementById(id);
-  const keys2 = (id) => $(id).all().map((n) => n.attrs["data-k"]).filter(Boolean);
+  const keys2 = (id) => $(id).all().map((n) => n.attrs["data-k"]).filter((k) => /^o-/.test(k ?? ""));
   const shown = () => $("find-list").all().filter((n) => n.className === "find-title").map((n) => n.textContent);
   const pick = (value) => { $("find-kind").value = value; $("find-kind").fire("change"); };
   $("find-status").value = "todo";
@@ -1131,7 +1162,7 @@ async function openPage(server, { key = "token", hash = "", files = true, stored
   const reply = (status, body) => ({ ok: status < 300, status, headers: { get: () => null }, json: async () => body, text: async () => JSON.stringify(body) });
   const fetch = async (path, opts = {}) => {
     calls.push({ path, opts });
-    const own = server.handle?.(path, opts);
+    const own = await server.handle?.(path, opts);
     if (typeof own === "number") return reply(own, { error: "refused" });
     if (own) return reply(200, own);
     if (path === "/api/projects") return reply(200, server.projects ?? PROJECTS);
@@ -1150,8 +1181,10 @@ async function openPage(server, { key = "token", hash = "", files = true, stored
     return reply(200, []);
   };
   let tick = () => {};
+  const window = { isSecureContext: true, matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener() {}, innerHeight: 800, scrollX: 0, scrollY: 0,
+    scrollTo(x, y) { window.scrollY = y; }, scrollBy(x, y) { window.scrollY += y; } };
   runInNewContext(readFileSync(new URL(repoUrl("scripts/dashboard/app.js")), "utf8"), {
-    document: doc, window: { isSecureContext: true, matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener() {}, scrollTo() {} },
+    document: doc, window, requestAnimationFrame: (fn) => setTimeout(fn, 0), cancelAnimationFrame: clearTimeout,
     fetch, console, URL, URLSearchParams, Intl, structuredClone, AbortController,
     location: { hash, pathname: "/", search: "" }, history: { replaceState() {} },
     sessionStorage: { getItem: () => key, setItem() {} },
@@ -1173,7 +1206,10 @@ async function openPage(server, { key = "token", hash = "", files = true, stored
   const find = (root, tag) => root.all().filter((n) => n.tagName === tag);
   const button = (root, text) => find(root, "button").find((b) => b.textContent === text);
   const queries = () => calls.filter((c) => c.path.startsWith("/api/assets?")).map((c) => Object.fromEntries(new URL(c.path, "http://x").searchParams));
-  return { $, doc, made, create, byId, stored, calls, copied, cards, find, button, queries, settle, dlg, auto: async () => { tick(); await settle(); } };
+  // Its options are in index.html.
+  $("sx-only").options = [{}, {}, {}, {}];
+  $("sx-jump").options = [];
+  return { $, doc, window, made, create, byId, stored, calls, copied, cards, find, button, queries, settle, dlg, auto: async () => { tick(); await settle(); } };
 }
 const paths = (ui, path) => ui.calls.filter((c) => c.path === path).length;
 const click = async (ui, id) => { ui.$(id).fire("click"); await ui.settle(); };
@@ -1452,7 +1488,7 @@ const summary = (n) => ({ sessions: 1, dispatches: n, done: n, tokens: 5, cost_k
 const crewServer = (o = {}) => ({
   handle: (p) => {
     if (p.startsWith("/api/summary")) return o.fail ?? summary(o.runs ?? 1);
-    if (p.startsWith("/api/sessions")) return o.sessions ?? [{ id: "s1", started: "2026-01-02T10:00:00.000Z", repo: "c:/x", dispatches: 1 }];
+    if (p.startsWith("/api/chains")) return [{ session_id: "s1", role: "crew-ui", steps: [{ id: "r1", model: "haiku", effort: "low", status: "blocked", cost_usd: 0.1 }, { id: "r2", model: "opus", effort: "high", status: "done", cost_usd: null }] }];
     if (p === "/api/tables") return [{ name: "todo", rows: 1 }];
     if (p.startsWith("/api/table?")) return { columns: [{ name: "id" }], rows: [[1]], total: 1, offset: 0, limit: 100 };
     return null;
@@ -1500,7 +1536,8 @@ test("page: the timer reads only the open sections of the place on screen", asyn
   await click(ui, "ln-data");
   from = ui.calls.length;
   await ui.auto();
-  assert.deepEqual(pages(from), ["/api/health", "/api/projects", "/api/table", "/api/tables"]);
+  // And what the number on the Project tab needs.
+  assert.deepEqual(pages(from), ["/api/findings", "/api/health", "/api/project", "/api/projects", "/api/table", "/api/tables"]);
 });
 
 test("page: the error of a section stays while another one succeeds", async () => {
@@ -1528,7 +1565,7 @@ test("page: focus survives the timer in Runs, also when the numbers change", asy
   const ui = await openPage(crewServer(o), { files: false });
   await click(ui, "tab-crew");
   await click(ui, "ln-runs");
-  const button = () => ui.find(ui.$("session-table"), "button")[0];
+  const button = () => ui.find(ui.$("chains"), "button")[0];
   const first = button();
   first.focus();
   await ui.auto();
@@ -1567,9 +1604,10 @@ test("page: the first repo is the stored one, else that of the newest chat; it g
   assert.equal(ui.queries().at(-1).repo, "c:/y");
   await click(ui, "tab-crew");
   await click(ui, "ln-runs");
-  for (const path of ["summary", "daily", "roles", "models", "sessions", "chains"]) {
+  for (const path of ["summary", "daily", "roles", "models", "chains"]) {
     assert.equal(new URL(ui.calls.filter((c) => c.path.startsWith("/api/" + path + "?")).at(-1).path, "http://x").searchParams.get("project"), "c:/y", path);
   }
+  assert.equal(ui.calls.some((c) => c.path.startsWith("/api/sessions")), false, "the sessions are in Chats");
   await click(ui, "tab-chats");
   assert.match(ui.calls.filter((c) => c.path.startsWith("/api/chats")).at(-1).path, /project=c%3A%2Fy/);
 });
@@ -1684,27 +1722,205 @@ test("page: Files and What a new chat gets ask for a repo when all are chosen", 
   assert.equal(ui.calls.filter((c) => c.path.startsWith("/api/context")).at(-1).path, "/api/context?repo=c%3A%2Fx&moment=session");
 });
 
-test("page: Chats lists the saved chats of the repo, and closes an open one of another repo", async () => {
-  const chat = (id, extra) => ({ id, saved: true, title: "Chat " + id, cwd: "c:/x", project: "c:/x", first_ts: "2026-01-02T10:00:00.000Z", last_ts: "2026-01-02T10:00:00.000Z", messages: 2, images: 0, bytes_raw: 5, bytes_br: 5, ...extra });
-  const items = [chat("a"), chat("b", { saved: false, title: null, messages: null })];
-  const ui = await openPage({
-    handle: (p) => {
-      if (p.startsWith("/api/chats")) return p.includes("%2Fy") ? { items: [], total: 0 } : { items, total: 2 };
-      if (p.startsWith("/api/backup/outline")) return { items: [], total: 0 };
-      if (p.startsWith("/api/backup/context")) return 500;
-      return null;
-    },
-  }, { files: false });
-  ui.$("sx-only").options = [{}, {}, {}, {}];
-  await click(ui, "tab-chats");
-  assert.equal(ui.$("s-count").textContent, "1 chat");
-  ui.find(ui.$("s-list"), "button")[0].fire("click");
+// ---- Chats. ----
+
+const ago = (hours) => new Date(Date.now() - hours * 3600e3).toISOString();
+const chatRow = (id, extra) => ({ id, saved: true, title: "Chat " + id, cwd: "c:/x", project: "c:/x", first_ts: ago(50), last_ts: ago(49), last: ago(49), messages: 2, images: 0, bytes_raw: 5, bytes_br: 5, runs: 0, tokens: 0, duration_ms: 0, cost_usd: null, first_task: null, ...extra });
+const crewOnly = (id, extra) => chatRow(id, { saved: false, title: null, first_task: "Task of " + id, last_ts: null, messages: null, images: null, bytes_raw: null, bytes_br: null, runs: 2, tokens: 1500, duration_ms: 61000, cost_usd: 1.5, ...extra });
+const chatRun = (id, extra) => ({ id, role: "crew-ui", model: "opus", effort: "high", status: "done", reason: null, task: "Do " + id, ts: ago(49), duration_ms: 30500, tokens: 750, cost_usd: 0.75, retry_of: null, escalated: 0, ...extra });
+// o.chats, o.runs, o.received; o.entries: the text of every saved chat.
+function chatsServer(data = {}) {
+  const o = { chats: [], runs: [], received: [], entries: [], ...data };
+  o.handle = (p) => {
+    const url = new URL(p, "http://x"), q = url.searchParams, page = (list) => ({ items: structuredClone(list.slice(+q.get("offset"), +q.get("offset") + (+q.get("limit") || 200))), total: list.length });
+    if (url.pathname === "/api/chats") return { ...page(o.chats.filter((c) => (!q.get("project") || c.project === q.get("project")) && (c.title ?? c.first_task).includes(q.get("q") ?? ""))), ...o.more };
+    if (url.pathname === "/api/dispatches") return o.runs === 500 ? 500 : structuredClone(o.runs);
+    if (url.pathname === "/api/backup/outline") return page(o.entries);
+    if (url.pathname === "/api/backup") return { entries: page(o.entries).items };
+    if (url.pathname === "/api/backup/context") return page(o.received);
+    if (url.pathname === "/api/chains") return [{ session_id: "b", role: "crew-ui", steps: [{ id: "r1", model: "haiku", effort: "low", status: "blocked" }, { id: "r2", model: "opus", effort: "high", status: "done", cost_usd: 0.5 }] }];
+    if (url.pathname === "/api/summary") return summary(2);
+    return null;
+  };
+  return o;
+}
+const openChats = async (o, opts) => { const ui = await openPage(o, { files: false, ...opts }); await click(ui, "tab-chats"); return ui; };
+const chatButtons = (ui) => ui.find(ui.$("s-list"), "button");
+const openChat = async (ui, id) => { chatButtons(ui).find((b) => b.attrs["data-id"] === id).fire("click"); await ui.settle(); };
+const parts = (b) => b.childNodes.at(-1).childNodes.map((n) => n.textContent);
+const pane = (ui) => ["read", "work", "got"].filter((k) => !ui.$("sx-" + k).hidden).join();
+const backups = (ui) => ui.calls.filter((c) => c.path.startsWith("/api/backup")).length;
+const talk = (n) => Array.from({ length: n }, (_, i) => ({ n: i, cat: i % 2 ? "assistant" : "user", ts: ago(49), text: "Entry " + i }));
+
+test("page: Chats lists the chats of the repo, and closes an open one of another repo", async () => {
+  const ui = await openChats(chatsServer({ chats: [chatRow("a"), crewOnly("b", { cost_usd: null }), chatRow("c", { project: "c:/y", cwd: "c:/y" })], entries: [{ n: 0, cat: "system", ts: ago(49), text: "x" }] }));
+  assert.equal(ui.$("s-count").textContent, "2 chats");
+  await openChat(ui, "a");
   assert.equal(ui.$("s-title").textContent, "Chat a");
+  assert.equal(pane(ui), "read");
   await pickRepo(ui, "");
   assert.equal(ui.$("s-title").textContent, "Chat a", "All repos has it too");
+  assert.deepEqual(parts(chatButtons(ui)[0])[0], "x", "and names the repo of each");
   await pickRepo(ui, "c:/y");
   assert.equal(ui.$("s-title").textContent, "Pick a chat to read it");
   assert.equal(ui.$("sx-state").textContent, "");
+  assert.deepEqual(chatButtons(ui).map((b) => b.attrs["data-id"]), ["c"]);
+});
+
+test("chats: the list says the crew work and which chat has no copy, and leaves out what is unknown", async () => {
+  const o = chatsServer({ chats: [crewOnly("new", { last: ago(1) }), chatRow("a", { runs: 1, cost_usd: 0.5, images: 3 }), crewOnly("old", { cost_usd: null }), chatRow("empty", { messages: 0 })] });
+  const ui = await openChats(o);
+  const said = () => chatButtons(ui).map((b) => [b.childNodes[0].textContent, ...parts(b).slice(1)]);
+  assert.deepEqual(said(), [["Task of new", "2 runs, $1.50", "no saved copy yet"], ["Chat a", "1 run, $0.50", "3 images"], ["Task of old", "2 runs", "no saved copy"], ["Chat empty"]]);
+  assert.match(ui.$("s-list").childNodes.at(-1).childNodes[0].textContent, /^1 empty chat$/);
+  // With the backups off none will come.
+  o.more = { disabled: true };
+  await ui.auto();
+  assert.equal(said()[0].at(-1), "no saved copy");
+});
+
+test("chats: one without a copy opens on its crew work, never asks for the copy, and gets its text when there is one", async () => {
+  const o = chatsServer({ chats: [crewOnly("b")], runs: [chatRun("r2", { retry_of: "r1", escalated: 1 }), chatRun("r1", { status: "blocked", reason: "No <b>key</b>" })], entries: talk(2) });
+  const ui = await openChats(o);
+  await openChat(ui, "b");
+  assert.deepEqual([pane(ui), ui.$("s-title").textContent, ui.$("sx-work-sum").textContent], ["work", "Task of b", "2 runs, 1.5k tokens, $1.50, 1m01s"]);
+  assert.match(ui.$("sx-work-note").textContent, /has no saved copy\. Only the crew work is kept/);
+  assert.match(ui.$("sx-work-table").textContent, /retry of #r1.*escalated.*Reason: No <b>key<\/b>/);
+  const asked = ui.calls.find((c) => c.path.startsWith("/api/dispatches")).path;
+  assert.equal(asked, "/api/dispatches?session=b&limit=200", "whatever the repo and the time range are");
+  assert.deepEqual(["talk", "log", "work", "got"].map((k) => [ui.$("sx-p-" + k).attrs["aria-disabled"], ui.$("sx-p-" + k).title]), [["true", "No saved copy"], ["true", "No saved copy"], ["false", ""], ["true", "No saved copy"]]);
+  for (const k of ["talk", "log", "got"]) await click(ui, "sx-p-" + k);
+  await ui.auto();
+  assert.deepEqual([pane(ui), backups(ui)], ["work", 0]);
+  // The chat ended: the timer brings its copy, and the crew work stays on screen.
+  Object.assign(o.chats[0], chatRow("b", { runs: 2 }));
+  await ui.auto();
+  assert.deepEqual([pane(ui), ui.$("s-title").textContent, ui.$("sx-work-note").hidden, ui.$("sx-p-talk").attrs["aria-disabled"], backups(ui)], ["work", "Chat b", true, "false", 0]);
+  await click(ui, "sx-p-talk");
+  assert.equal(pane(ui), "read");
+  assert.match(ui.$("sx-talk").textContent, /Entry 0.*Entry 1/);
+});
+
+test("chats: crew work says when there is none, why it did not load, and when not all runs are shown", async () => {
+  const o = chatsServer({ chats: [chatRow("a", { runs: 230, tokens: 9000, cost_usd: 3 })], runs: 500, entries: talk(2) });
+  const ui = await openChats(o);
+  await openChat(ui, "a");
+  await click(ui, "sx-p-work");
+  assert.equal(ui.$("sx-work-err").textContent, "Could not load the crew work. refusedTry again");
+  o.runs = [];
+  ui.button(ui.$("sx-work-err"), "Try again").fire("click");
+  await ui.settle();
+  assert.deepEqual([ui.$("sx-work-err").textContent, ui.$("sx-work-sum").textContent, ui.$("sx-work-scroll").hidden], ["", "The crew did not work in this chat.", true]);
+  o.runs = Array.from({ length: 200 }, (_, i) => chatRun("r" + i));
+  await ui.auto();
+  assert.equal(ui.$("sx-work-sum").textContent, "230 runs, 9k tokens, $3.00. Showing 200 of 230 runs.");
+});
+
+test("chats: Show more adds a page, also past the 1,000 of one answer; a search starts again", async () => {
+  const o = chatsServer({ chats: Array.from({ length: 1250 }, (_, i) => chatRow("c" + i)) });
+  const ui = await openChats(o);
+  const last = () => { const all = ui.calls.filter((c) => c.path.startsWith("/api/chats")); return all.at(-1).path.split("&project")[0]; };
+  assert.deepEqual([chatButtons(ui).length, ui.$("s-count").textContent, ui.$("s-more").textContent, last()], [200, "Showing the latest 200 of 1,250.", "Show 200 more", "/api/chats?limit=200"]);
+  ui.$("s-more").focus();
+  await click(ui, "s-more");
+  assert.deepEqual([chatButtons(ui).length, last(), ui.doc.activeElement.attrs["data-id"]], [400, "/api/chats?limit=400", "c200"]);
+  for (let i = 0; i < 5; i++) await click(ui, "s-more");
+  assert.deepEqual([new Set(chatButtons(ui).map((b) => b.attrs["data-id"])).size, ui.$("s-count").textContent, ui.$("s-more").hidden, last()], [1250, "1,250 chats", true, "/api/chats?limit=400&offset=1000"]);
+  ui.$("s-q").value = "Chat c1";
+  ui.$("s-q").fire("input");
+  await new Promise((r) => setTimeout(r, 330));
+  assert.match(last(), /limit=200&q=Chat\+c1$/);
+});
+
+test("chats: a retry opens its chat at that run, also when the list does not show the chat", async () => {
+  const o = chatsServer({ chats: [...Array.from({ length: 210 }, (_, i) => chatRow("c" + i)), crewOnly("b")], runs: [chatRun("r2"), chatRun("r1")] });
+  const ui = await openPage(o, { files: false });
+  await click(ui, "tab-crew");
+  await click(ui, "ln-runs");
+  const step = (text) => ui.find(ui.$("chains"), "button").find((b) => b.textContent.startsWith(text));
+  step("opus/high").fire("click");
+  await ui.settle();
+  await ui.settle();
+  assert.deepEqual([ui.$("view-chats").hidden, ui.$("s-title").textContent, pane(ui), ui.doc.activeElement.attrs["data-run"]], [false, "Task of b", "work", "r2"]);
+  assert.equal(backups(ui), 0);
+  // The same chat, another run.
+  await click(ui, "tab-crew");
+  step("haiku/low").fire("click");
+  await ui.settle();
+  assert.equal(ui.doc.activeElement.attrs["data-run"], "r1");
+  // The timer does not take the focus away.
+  o.runs.push(chatRun("r0"));
+  await ui.auto();
+  assert.deepEqual([ui.doc.activeElement.attrs["data-run"], ui.find(ui.$("sx-work-table"), "tr").length], ["r1", 4]);
+  assert.ok(ui.$("sx-work-table").contains(ui.doc.activeElement));
+});
+
+test("chats: Conversation, Crew work, Conversation is the same place, also when the chat grew meanwhile", async () => {
+  const o = chatsServer({ chats: [chatRow("a", { messages: 40 })], runs: [chatRun("r1")], entries: talk(40) });
+  const ui = await openChats(o);
+  // The blocks are 100 px high, from 300 px on.
+  ui.doc.rect = (n) => ("data-b" in n.attrs ? { top: 300 + n.attrs["data-b"] * 100 - ui.window.scrollY, bottom: 400 + n.attrs["data-b"] * 100 - ui.window.scrollY, height: 100 } : null);
+  await openChat(ui, "a");
+  const blocks = ui.$("sx-blocks") && ui.$("sx-talk").querySelector('[data-b="20"]');
+  assert.ok(blocks);
+  ui.window.scrollY = 1510;
+  await click(ui, "sx-p-work");
+  assert.deepEqual([pane(ui), ui.$("sx-find").hidden, ui.$("sx-talkbar").hidden], ["work", true, true]);
+  ui.window.scrollY = 0; // the crew work is shorter
+  o.entries = talk(42);
+  Object.assign(o.chats[0], { messages: 42, bytes_raw: 9 });
+  const before = backups(ui);
+  await ui.auto();
+  await ui.auto();
+  assert.equal(backups(ui), before, "the reader measures the page: nothing is drawn in it while it is hidden");
+  await click(ui, "sx-p-talk");
+  assert.deepEqual([pane(ui), ui.window.scrollY], ["read", 1510]);
+  assert.ok(backups(ui) > before);
+  assert.match(ui.$("sx-facts").textContent, /42 messages/);
+  assert.equal(ui.$("sx-talk").querySelector('[data-b="20"]'), blocks, "and not drawn again");
+});
+
+test("chats: Received lists what was injected, reads the text only for Go to place, and links to the preview", async () => {
+  const o = chatsServer({ chats: [chatRow("a"), crewOnly("b")], runs: [], entries: talk(4), received: [{ n: 2, source: "rules", event: "SessionStart", text: "x".repeat(400) }, { n: 3, source: "unknown", event: null, text: "y" }] });
+  const ui = await openChats(o);
+  await openChat(ui, "a");
+  assert.equal(ui.$("sx-facts").textContent.includes("inject"), false);
+  await click(ui, "sx-p-got");
+  assert.deepEqual([pane(ui), ui.$("sx-p-got").attrs["aria-pressed"], ui.$("sx-p-talk").attrs["aria-pressed"]], ["got", "true", "false"]);
+  assert.match(ui.$("sx-injline").textContent, /^2 items, about 101 tokens, recorded in this chat\. See what this repo gets today$/);
+  assert.equal(ui.$("sx-injall").querySelectorAll("details").filter((d) => d.open).length, 0);
+  ui.button(ui.$("sx-injall"), "Go to place").fire("click");
+  await ui.settle();
+  assert.equal(pane(ui), "read");
+  assert.equal(ui.doc.activeElement.tagName, "summary");
+  assert.match(ui.doc.activeElement.textContent, /^rules/);
+  // Another chat opens in the text again.
+  await click(ui, "sx-p-got");
+  await openChat(ui, "b");
+  assert.equal(ui.$("sx-injall").textContent, "");
+  await openChat(ui, "a");
+  assert.equal(pane(ui), "read");
+  await click(ui, "sx-p-got");
+  ui.button(ui.$("sx-injline"), "See what this repo gets today").fire("click");
+  await ui.settle();
+  assert.deepEqual([ui.$("view-crew").hidden, focused(ui)], [false, "ln-context"]);
+});
+
+test("chats: Go to place reads the text first when a link opened the chat at its crew work", async () => {
+  const ui = await openPage(chatsServer({ chats: [chatRow("b")], runs: [chatRun("r2")], entries: talk(4), received: [{ n: 2, source: "rules", event: "SessionStart", text: "x" }] }), { files: false });
+  await click(ui, "tab-crew");
+  await click(ui, "ln-runs");
+  ui.find(ui.$("chains"), "button")[1].fire("click");
+  await ui.settle();
+  assert.deepEqual([pane(ui), backups(ui)], ["work", 0]);
+  await click(ui, "sx-p-got");
+  const asked = () => ui.calls.filter((c) => c.path.startsWith("/api/backup")).map((c) => c.path.split("?")[0]);
+  assert.deepEqual(asked(), ["/api/backup/context"]);
+  ui.button(ui.$("sx-injall"), "Go to place").fire("click");
+  await ui.settle();
+  assert.equal(pane(ui), "read");
+  assert.deepEqual([ui.doc.activeElement.tagName, /^rules/.test(ui.doc.activeElement.textContent)], ["summary", true]);
+  assert.deepEqual(asked(), ["/api/backup/context", "/api/backup/outline", "/api/backup"], "nothing twice");
 });
 
 // ---- Project: Needs you, its lines and the search. ----
@@ -1923,7 +2139,7 @@ test("search: Needs you and the lines keep what matches, lines open, and clearin
   await search("no such thing");
   await click(ui, "q-chats");
   assert.deepEqual([ui.$("view-chats").hidden, ui.$("s-q").value], [false, "no such thing"]);
-  assert.match(ui.calls.at(-1).path, /^\/api\/chats\?.*q=no\+such\+thing/);
+  assert.match(ui.calls.filter((c) => c.path.startsWith("/api/chats")).at(-1).path, /q=no\+such\+thing/);
 });
 
 test("project: a link to an item opens the place it is in; one that is gone says so", async () => {
@@ -1960,4 +2176,220 @@ test("project: Notes are read-only, and Add a rule opens its line and keeps what
   await click(ui, "r-close");
   await click(ui, "r-open");
   assert.equal(ui.$("r-text").value, "half a rule");
+});
+
+test("needs you: a rule and a memory to approve look the same", async () => {
+  const ui = await openNeeds(needsServer({ rules: [pRule(1)], pending: [pMemory(2, { triggers: [{ type: "always" }, { type: "topic", value: "icons" }] })] }));
+  const row = (box) => ui.$(box).childNodes[0].childNodes[1];
+  const shape = (item) => ({ item: item.className, text: item.childNodes[0].childNodes.slice(0, 3).map((n) => n.className), acts: item.childNodes[1].className });
+  assert.deepEqual(shape(row("n-rules")), { item: "p-item p-wait", text: ["r-text", "sub", "p-why"], acts: "p-acts" });
+  assert.deepEqual(shape(row("n-memories")), shape(row("n-rules")));
+  const buttons = (box) => row(box).childNodes[1].childNodes.map((b) => [b.textContent, b.className]);
+  assert.deepEqual(buttons("n-rules"), [["Approve", "primary p-sm"], ["Edit", "p-sm"], ["Discard", "p-sm"]]);
+  assert.deepEqual(buttons("n-memories"), [["Approve", "primary p-sm"], ["Discard", "p-sm"]]);
+  assert.match(row("n-rules").childNodes[0].childNodes[1].textContent, /^R1 · Orchestrator \+ agents/);
+});
+
+test("needs you: Details opens a finding like its title does", async () => {
+  const ui = await openNeeds(needsServer({ findings: [pFinding(7)] }));
+  const more = control(ui, "d-F7"), row = control(ui, "o-F7"), body = () => ui.$("n-findings").childNodes[0].childNodes.at(-1).hidden;
+  assert.deepEqual([more.textContent, more.attrs["aria-label"], more.attrs["aria-controls"], body()], ["Details", "Details of F7: Finding 7", row.attrs["aria-controls"], true]);
+  more.fire("click");
+  assert.deepEqual([body(), more.attrs["aria-expanded"], row.attrs["aria-expanded"]], [false, "true", "true"]);
+  row.fire("click");
+  assert.deepEqual([body(), more.attrs["aria-expanded"]], [true, "false"]);
+});
+
+test("project: a line does not say again what its heading or its group says", async () => {
+  const o = needsServer({ rules: [pRule(1, { status: "active" }), pRule(2, { status: "active" })], memories: [pMemory(3), pMemory(4, { triggers: [{ type: "always" }, { type: "path", value: "*.css" }] })] });
+  const ui = await openNeeds(o);
+  assert.doesNotMatch(ui.$("r-list").textContent, /Active \(/);
+  const chips = (key) => ui.$("p-rules").all().find((n) => n.attrs["data-item"] === key).all().filter((n) => n.className === "p-trig").map((n) => n.textContent);
+  assert.deepEqual([chips("M3"), chips("M4")], [[], ["On file: *.css"]]);
+  o.rules[1].status = "off";
+  await ui.auto();
+  assert.match(ui.$("r-list").textContent, /Active \(1\).*Off \(1\)/);
+});
+
+// ---- A change of repo, and what the timer may do to a decision. ----
+
+// Answers that name the repo they are for. o.fail: a path and project that get an error instead.
+function perRepo(data) {
+  const o = needsServer(data), base = o.handle;
+  o.handle = (p, opts) => {
+    const url = new URL(p, "http://x"), repo = url.searchParams.get("project") ?? "";
+    if (o.fail?.(url.pathname, repo)) return o.status ?? 500;
+    if (url.pathname === "/api/ideas") return { repos: [], rounds: [{ id: 1, repo, topic: "Round", created: day(1) }], ideas: [{ id: repo === "c:/x" ? 1 : 2, round_id: 1, name: "zebra idea of " + repo, level: "dream", scene: "s", breaks: "b", status: "new", opinions: [] }] };
+    if (url.pathname === "/api/notes") return { notes: [{ id: 1, scope: "repo", repo, kind: "fact", text: "zebra note of " + repo, hits: 0, created: day(1), keywords: [] }] };
+    return base(p, opts);
+  };
+  return o;
+}
+
+test("repo change: a new rule goes to the repo that the form names, and to none before the project is loaded", async () => {
+  const o = perRepo({});
+  o.fail = (path, repo) => path === "/api/project" && repo === "c:/y";
+  const ui = await openNeeds(o);
+  await click(ui, "r-open");
+  ui.$("r-text").value = "Never push to main";
+  const names = () => ui.$("r-scope").childNodes[0].textContent;
+  assert.equal(names(), "This repo: x");
+  await pickRepo(ui, "c:/y");
+  assert.equal(names(), "This repo: y");
+  ui.$("r-form").fire("submit");
+  await ui.settle();
+  assert.deepEqual(o.writes, []);
+  assert.match(ui.$("r-form-err").textContent, /nothing was added/);
+  assert.equal(ui.$("r-text").value, "Never push to main");
+  o.fail = null;
+  await click(ui, "refresh");
+  ui.$("r-form").fire("submit");
+  await ui.settle();
+  assert.equal(o.writes[0][2].repo, "c:/y");
+});
+
+test("repo change: a closed line drops what it read, so that a search finds only the new repo", async () => {
+  const ui = await openNeeds(perRepo({}));
+  for (const name of ["ideas", "notes"]) { await click(ui, "ln-" + name); await click(ui, "ln-" + name); }
+  assert.match(ui.$("idea-list").textContent + ui.$("note-list").textContent, /idea of c:\/x.*note of c:\/x/);
+  await pickRepo(ui, "c:/y");
+  assert.equal(ui.$("idea-list").textContent + ui.$("note-list").textContent, "");
+  ui.$("p-q").value = "zebra";
+  ui.$("p-q").fire("input");
+  await ui.settle();
+  assert.match(ui.$("idea-list").textContent + ui.$("note-list").textContent, /idea of c:\/y.*note of c:\/y/);
+  assert.deepEqual([ui.$("lc-ideas").textContent, ui.$("lc-notes").textContent], ["1 found", "1 found"]);
+});
+
+test("repo change: every section that is not the same for all repos drops what it read", () => {
+  const sections = [...PAGE_JS.matchAll(/section\(\{ name: "(\w+)".*/g)];
+  assert.ok(sections.length > 10);
+  // These have no data of their own: it comes with Needs you.
+  const without = sections.filter((m) => !/everyRepo: true|drop: /.test(m[0])).map((m) => m[1]).sort();
+  assert.deepEqual(without, ["done", "findings", "memories", "rules"]);
+  assert.equal([...PAGE_JS.matchAll(/page\.repo = /g)].length, 1, "one place changes it");
+});
+
+test("repo change: the old rows go at once, also when the server does not answer", async () => {
+  const o = perRepo({ rules: [pRule(1), ...Array.from({ length: 15 }, (_, i) => pRule(50 + i, { status: "active" }))], pending: [pMemory(2)], findings: [pFinding(3)], todos: [1, 2, 3, 4, 5, 6, 7, 8].map((id) => pTodo(id)) });
+  const ui = await openNeeds(o);
+  assert.deepEqual([ui.$("n-more-todos").hidden, ui.$("needs-full").hidden], [false, false]);
+  const left = () => ["n-rules", "n-memories", "n-findings", "n-todos", "r-list", "p-rules"].flatMap((box) => keys(ui, box));
+  const none = [[], true, true, true, ""];
+  const seen = () => [left(), ui.$("n-more-todos").hidden, ui.$("needs-full").hidden, ui.$("n-tab").hidden, ui.$("needs-n").textContent];
+  o.fail = (path, repo) => path === "/api/project" && repo === "c:/y";
+  o.findings = [];
+  ui.$("repo").value = "c:/y";
+  ui.$("repo").fire("change");
+  assert.deepEqual(seen(), none, "before any answer");
+  await ui.settle();
+  assert.deepEqual(seen(), none);
+  await pickRepo(ui, "c:/x");
+  assert.ok(left().includes("R1"));
+  // The whole server is out: nothing else is asked then.
+  o.fail = (path) => path === "/api/projects";
+  o.status = 503;
+  await click(ui, "refresh");
+  await pickRepo(ui, "c:/y");
+  assert.deepEqual(seen(), none);
+});
+
+test("repo change: an answer for the old repo that comes late is not shown", async () => {
+  const o = perRepo({ rules: [pRule(1)] });
+  const ui = await openNeeds(o);
+  assert.deepEqual(keys(ui, "n-rules"), ["R1"]);
+  // The timer asks for x. Before that is answered the server stops, and the user goes to y.
+  const base = o.handle;
+  let release;
+  o.handle = (p, opts) => (p.startsWith("/api/project?") ? new Promise((ok) => { release = () => ok(base(p, opts)); }) : base(p, opts));
+  await ui.auto();
+  o.fail = (path) => path === "/api/projects";
+  o.status = 503;
+  await click(ui, "refresh");
+  await pickRepo(ui, "c:/y");
+  release();
+  await ui.settle();
+  assert.deepEqual(keys(ui, "n-rules"), []);
+});
+
+test("page: the number on the Project tab is right in every place", async () => {
+  const o = needsServer({ rules: [pRule(1)], findings: [pFinding(2)] });
+  const ui = await openNeeds(o);
+  const number = () => (ui.$("n-tab").hidden ? "" : ui.$("n-tab-n").textContent);
+  await click(ui, "tab-chats");
+  assert.equal(number(), "2");
+  o.pending.push(pMemory(3));
+  await ui.auto();
+  assert.equal(number(), "3");
+  await pickRepo(ui, "c:/y");
+  assert.equal(number(), "3");
+  await click(ui, "tab-crew");
+  o.rules = [];
+  await ui.auto();
+  assert.equal(number(), "2");
+});
+
+test("search: the timer does not list the files again while the search hides them", async () => {
+  const ui = await openPage({ ...needsServer({}), items: [] }, { files: false });
+  const asked = () => ui.queries().length;
+  ui.$("p-q").value = "nothinglikethis";
+  ui.$("p-q").fire("input");
+  await new Promise((r) => setTimeout(r, 330));
+  assert.equal(ui.$("lw-files").hidden, true);
+  const before = asked();
+  assert.ok(before > 0);
+  await ui.auto();
+  assert.equal(asked(), before);
+  await click(ui, "refresh");
+  assert.ok(asked() > before, "Refresh does");
+});
+
+test("needs you: after the timer changed the rows to approve, a press does not decide one that was not read", async () => {
+  const o = needsServer({ rules: [pRule(1), pRule(2)], pending: [pMemory(3)] });
+  const ui = await openNeeds(o);
+  // Another text under the focus.
+  control(ui, "uap-1").focus();
+  Object.assign(o.rules[0], { text: "Something else", rev: "r1b" });
+  await ui.auto();
+  assert.equal(focused(ui), "o-R1", "not on Approve");
+  await press(ui, "uap-1");
+  assert.deepEqual(o.writes, [], "a click at once does nothing either");
+  await pause();
+  // A row that comes or goes above moves this one.
+  for (const change of [() => o.pending.push(pMemory(4, { importance: 5 })), () => { o.rules = o.rules.filter((r) => r.id !== 2); }]) {
+    control(ui, "ap-3").focus();
+    change();
+    await ui.auto();
+    assert.equal(focused(ui), "ap-3", "the same text keeps the focus");
+    await press(ui, "ap-3");
+    assert.deepEqual(o.writes, []);
+    await pause();
+  }
+  // Gone: the focus goes to the list.
+  control(ui, "ap-4").focus();
+  o.pending = o.pending.filter((m) => m.id !== 4);
+  await ui.auto();
+  assert.equal(focused(ui), "needs-h");
+  await pause();
+  // Nothing about these rows changed: it works at once.
+  control(ui, "ap-3").focus();
+  o.todos.push(pTodo(9));
+  await ui.auto();
+  assert.equal(focused(ui), "ap-3");
+  await press(ui, "ap-3");
+  assert.deepEqual(o.writes, [["POST", "/api/memories/3/approve", { rev: "m3" }]]);
+});
+
+test("needs you: a message that comes or goes above the rows holds a press too", async () => {
+  const o = perRepo({ rules: [pRule(1)] });
+  const ui = await openNeeds(o);
+  for (const fail of [(path) => path === "/api/project", null]) {
+    o.fail = fail;
+    await ui.auto();
+    await press(ui, "uap-1");
+    assert.deepEqual(o.writes, []);
+    await pause();
+  }
+  await press(ui, "uap-1");
+  assert.equal(o.writes.length, 1);
 });

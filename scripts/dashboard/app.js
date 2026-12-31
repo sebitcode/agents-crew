@@ -1,8 +1,7 @@
 "use strict";
 (function () {
   var $ = function (id) { return document.getElementById(id); };
-  var state = { tab: "project", session: null, timer: null, running: false, pending: false, seq: 0, ingestError: false, limit: 50, repo: "", sig: "", detail: "" };
-  var STEP = 50, MAX_LIMIT = 1000;
+  var state = { tab: "project", timer: null, running: false, pending: false, seq: 0, ingestError: false, sig: "" };
   var RANGE = { "24h": "last 24h", "7d": "last 7 days", "30d": "last 30 days", all: "all time (max 1 year)" };
 
   // All data is untrusted: build nodes with createElement/textContent only.
@@ -76,7 +75,6 @@
     });
     return counts;
   }
-  function trunc(t, n) { t = String(t); return t.length > n ? t.slice(0, n - 1) + "…" : t; }
   function rangeLabel() { return RANGE[$("since").value] || RANGE["7d"]; }
   // Daily chart: "all" is capped at 366 days (server-side cap); other ranges send their own since.
   function dailySince(sn) {
@@ -160,7 +158,7 @@
     function pick() {
       if (page.picked) return;
       page.picked = true;
-      page.repo = want === "" ? "" : repoKey(want) || (newest && newest.last ? newest.key : "");
+      repoTo(want === "" ? "" : repoKey(want) || (newest && newest.last ? newest.key : ""));
     }
     if (!want || repoKey(want) || !agToken() || find.rejected) return Promise.resolve(pick());
     // Maybe only findings name it, and they need the key.
@@ -183,22 +181,32 @@
     }, function (e) {
       page.ready = page.down = true;
       // Not known yet: the stored choice stays, and is looked up when the server answers.
-      if (!page.picked) page.repo = page.stored || "";
+      if (!page.picked) repoTo(page.stored || "");
       repoOptions();
       pageError(e);
       // Said once, on top. Saved chats are files: they can be read before the database is open.
       return e.status === 503 ? state.tab === "chats" : !!e.status && e.status !== 404;
     });
   }
+  // The only place where the repo changes. What the sections have of the old one goes now, before anything is asked:
+  // the new one may take long to answer, or not answer.
+  function repoTo(key) {
+    if (key === page.repo) return;
+    page.repo = key;
+    Object.keys(secs).forEach(function (k) {
+      var s = secs[k];
+      if (s.everyRepo) return;
+      s.counted = s.hits = null;
+      secCount(k, "");
+      if (s.drop) s.drop();
+    });
+  }
   function setRepo(key) {
     if (page.picked && key === page.repo) return Promise.resolve();
-    page.repo = key; page.picked = page.chosen = true;
+    page.picked = page.chosen = true;
     try { localStorage.setItem("crew-repo", key); } catch (err) { /* private mode */ }
-    Object.keys(secs).forEach(function (k) { secs[k].counted = secs[k].hits = null; if (!secs[k].everyRepo) secCount(k, ""); });
-    needsHead();
+    repoTo(key);
     repoOptions();
-    // An open chat of another repo closes; its place in the text is not worth a chat that the list does not show.
-    if (sx.chat && key && sx.chat.project !== key) sxClose();
     return reload();
   }
   // For what needs one repo. after: moves the focus, as the buttons go away.
@@ -233,6 +241,7 @@
     box.setAttribute("data-raw", raw);
     clear(box);
     if (raw) box.appendChild(el("div", { class: "banner" }, el("strong", { text: title + " " }), pjRich(el("span"), text)));
+    pj.acted = Date.now(); // it moves the rows below it: see pjOnce
   }
   // The error that concerns the whole page. One of a section goes to that section.
   function pageError(e) {
@@ -250,6 +259,7 @@
     box.setAttribute("data-raw", said[1]);
     clear(box);
     if (said[1]) box.appendChild(el("div", { class: "banner note" }, el("strong", { text: said[0] + " " }), pjRich(el("span"), said[1])));
+    pj.acted = Date.now();
   }
 
   // ---- Places (tabs) and their sections ----
@@ -260,11 +270,14 @@
   //                 auto: by the timer. It handles its own errors (secError, or secBad and a box of its own).
   //   peek()        reads the count of a closed one: with its place, after a repo change and on Refresh
   //   every: true   peek also on the timer (cheap only)
-  //   late: true    peek is slow: after the others, once per repo and on Refresh
+  //   late: true    reading it is slow: peek after the others, once per repo and on Refresh; not by the timer while a search hides it
   //   busy()        true: the timer leaves it alone
   //   shut()        called when it leaves the screen
   //   always: true  it has no line and is always open
-  //   everyRepo: true  the same for every repo: its count stays when the repo changes
+  //   everyRepo: true  the same for every repo: it stays when the repo changes
+  //   drop()        without everyRepo: forgets what it read of the old repo, also a request on its way, and shows none of it.
+  //                 What the user typed stays. page.repo is the new one already.
+  //   everywhere: true  loaded with every place, for a number that is always on screen
   //   find: true    "Search this project" looks in it: its renderer says how many match with secHits(name, n).
   //                 While there is a search, a line with matches is open and one without is hidden; s.open waits.
   // The count is set with secCount(name, text) by load and peek.
@@ -320,6 +333,7 @@
   function secLoad(s, auto, all) {
     if (agPending || !page.ready) return Promise.resolve();
     // A search needs what is in a closed one too.
+    if (auto && s.late && secFinding(s) && s.hits !== null && !secShown(s)) return Promise.resolve();
     if (s.open || secFinding(s)) return !s.load ? Promise.resolve() : auto && s.busy && s.busy() ? Promise.resolve() : s.load(auto);
     if (!s.peek || (auto && !s.every) || (s.late && !all && s.counted === page.repo)) return Promise.resolve();
     s.counted = page.repo;
@@ -327,7 +341,9 @@
   }
   function loadPlace(auto, all) {
     var here = state.tab, repo = page.repo, first = [], late = [];
-    Object.keys(secs).forEach(function (k) { if (secs[k].place === here) (secs[k].late && !secs[k].open ? late : first).push(secs[k]); });
+    Object.keys(secs).forEach(function (k) {
+      if (secs[k].place === here || (secs[k].everywhere && !page.down)) (secs[k].late && !secs[k].open ? late : first).push(secs[k]);
+    });
     // One that cannot draw its answer does not stop the others.
     function run(list) { return Promise.all(list.map(function (s) { return secLoad(s, auto, all).catch(function (e) { console.error(e); if (!s.always) secBad(s.name); }); })); }
     page.batch++;
@@ -479,101 +495,33 @@
     t.appendChild(tb);
   }
 
-  function renderSessions(rows) {
-    var t = $("session-table"), act = document.activeElement, had = act && t.contains(act) ? act.getAttribute("data-id") : null, back = null;
-    clear(t);
-    updateMore(rows.length);
-    if (!rows.length) { t.appendChild(el("caption", { text: "No sessions in this range." })); return; }
-    head(t, [["Session"], ["Repo"], ["Dispatches", "num"], ["Tokens", "num"], ["Cost", "num"]]);
-    var names = baseCounts(rows.map(function (r) { return r.repo; }));
-    var tb = el("tbody");
-    rows.forEach(function (r) {
-      var btn = el("button", { type: "button", class: "link", "aria-controls": "detail", "data-id": r.id,
-        "aria-pressed": r.id === state.session ? "true" : "false", title: "Session " + r.id,
-        "aria-label": "Show dispatches of session started " + fmtTime(r.started) + (r.first_task ? ": " + trunc(r.first_task, 60) : "") + " (" + r.id + ")",
-        text: fmtTime(r.started) });
-      if (r.id === state.session) state.sessionTotal = r.dispatches;
-      if (had && r.id === had) back = btn;
-      btn.addEventListener("click", function () {
-        state.session = r.id; state.sessionTotal = r.dispatches; renderSessionsSelection();
-        loadDetail(snap()).catch(function (e) { secError("runs", e && e.message ? e.message : "Unknown error"); });
-      });
-      var first = el("td", null, btn);
-      if (r.first_task) first.appendChild(el("span", { class: "sub", title: r.first_task, text: trunc(r.first_task, 80) }));
-      var tr = el("tr", r.id === state.session ? { class: "sel", "data-id": r.id } : { "data-id": r.id }, first,
-        cell(repoName(r.repo, names)), cell(fmtNum(r.dispatches), "num"), cell(fmtTokens(r.tokens), "num"), cell(fmtUsd(r.cost_usd), "num"));
-      tr.cells[1].title = r.repo || "";
-      tb.appendChild(tr);
-    });
-    t.appendChild(tb);
-    if (back) back.focus({ preventScroll: true });
-  }
-  // "Show more" raises the sessions limit by STEP, up to MAX_LIMIT.
-  function updateMore(count) {
-    var b = $("more"), more = count >= state.limit && state.limit < MAX_LIMIT;
-    if (!more && !b.hidden && document.activeElement === b) $("session-scroll").focus();
-    b.hidden = !more;
-  }
-  function renderSessionsSelection() {
-    var rows = $("session-table").querySelectorAll("tbody tr");
-    for (var i = 0; i < rows.length; i++) {
-      var on = rows[i].getAttribute("data-id") === state.session;
-      rows[i].className = on ? "sel" : "";
-      rows[i].querySelector("button").setAttribute("aria-pressed", on ? "true" : "false");
-    }
-  }
-
-  function loadDetail(sn) {
-    var box = $("detail"), body = $("detail-body");
-    if (!state.session) { box.hidden = true; state.detail = ""; return Promise.resolve(); }
-    box.hidden = false;
-    var sid = state.session;
-    return get("/api/dispatches", { session: sid, limit: 200 }, sn).then(function (rows) {
-      if (state.session !== sid) return;
-      var sig = JSON.stringify([sid, state.sessionTotal, rows]);
-      if (sig === state.detail) return;
-      state.detail = sig;
-      clear(body);
-      body.appendChild(el("p", { class: "muted mono", text: "Session " + sid }));
-      if (rows.length >= 200 && state.sessionTotal > rows.length) body.appendChild(el("p", { class: "muted", text: "Showing " + rows.length + " of " + fmtNum(state.sessionTotal) + " dispatches." }));
-      if (!rows.length) { body.appendChild(el("p", { class: "state", text: "No dispatches recorded for this session." })); return; }
-      var t = el("table");
-      head(t, [["Time"], ["Role"], ["Model"], ["Effort"], ["Status"], ["Duration", "num"], ["Tokens", "num"], ["Cost", "num"], ["Task"]]);
-      var tb = el("tbody");
-      rows.forEach(function (r) {
-        var task = el("td", { class: "task", text: r.task || "–" });
-        if (r.status === "blocked" && r.reason) task.appendChild(el("span", { class: "reason", text: "Reason: " + r.reason }));
-        var time = cell(fmtTime(r.ts));
-        if (r.id) time.appendChild(el("span", { class: "sub mono", title: r.id, text: "#" + shortId(r.id) }));
-        var st = el("td", null, badge(r.status));
-        if (r.retry_of) st.appendChild(el("span", { class: "sub", title: r.retry_of, text: "↻ retry of #" + shortId(r.retry_of) }));
-        if (r.escalated) st.appendChild(el("span", { class: "sub", text: "▲ escalated" }));
-        tb.appendChild(el("tr", null, time, cell(r.role || "–"), cell(r.resolved_model || r.model || "inherit"),
-          cell(r.effort || "–"), st, cell(fmtDur(r.duration_ms), "num"), cell(fmtTokens(r.tokens), "num"), cell(fmtUsd(r.cost_usd), "num"), task));
-      });
-      t.appendChild(tb);
-      body.appendChild(el("div", { class: "scroll", tabindex: "0", role: "region", "aria-label": "Session dispatches table" }, t));
-    });
-  }
-
-  function stepLabel(st) {
-    var n = el("span", { class: "step" }, el("span", { text: (st.model || "inherit") + "/" + (st.effort || "–") }), badge(st.status));
+  // One step of a chain: a button that opens the chat of that run.
+  function stepLabel(st, session) {
+    var text = (st.model || "inherit") + "/" + (st.effort || "–"), n = el(session ? "button" : "span", { class: "step" }, el("span", { class: "step-n", text: text }), badge(st.status));
     if (st.cost_usd !== null && st.cost_usd !== undefined) n.appendChild(el("span", { class: "muted", text: fmtUsd(st.cost_usd) }));
+    if (session) {
+      n.setAttribute("type", "button");
+      n.setAttribute("data-k", "run-" + st.id);
+      n.setAttribute("title", "Open this run in its chat");
+      n.addEventListener("click", function () { sxGoRun(session, st.id); });
+    }
     return n;
   }
   function renderChains(rows) {
-    var box = $("chains"); clear(box);
+    var box = $("chains"), act = document.activeElement, had = act && box.contains(act) ? act.getAttribute("data-k") : null;
+    clear(box);
     if (!rows.length) { box.appendChild(el("p", { class: "state", text: "No retry chains in this range." })); return; }
     var ol = el("ol", { class: "chains", "aria-label": "Latest retry chains" });
     rows.forEach(function (c) {
       var li = el("li", null, el("strong", { text: (c.role || "(none)") + ": " }));
       c.steps.forEach(function (st, i) {
         if (i) li.appendChild(el("span", { class: "arrow", text: " → ", "aria-label": "then" }));
-        li.appendChild(stepLabel(st));
+        li.appendChild(stepLabel(st, c.session_id));
       });
       ol.appendChild(li);
     });
     box.appendChild(ol);
+    if (had) Array.prototype.forEach.call(box.querySelectorAll("[data-k]"), function (b) { if (b.getAttribute("data-k") === had) b.focus({ preventScroll: true }); });
   }
 
   function showStale() {
@@ -596,30 +544,24 @@
   }
   function refreshOnce() {
     var seq = ++state.seq, sn = snap(), range = $("since").value;
-    if (state.repo !== sn.project) {
-      state.repo = sn.project; state.session = null; state.limit = STEP; state.sig = "";
-      $("content").hidden = $("empty").hidden = true;
-      errorBox($("le-runs"), "", "");
-    }
     $("runs-loading").hidden = !!state.sig;
     state.ingestError = false;
     return Promise.all([get("/api/summary", null, sn), get("/api/daily", { since: dailySince(sn) }, sn), get("/api/roles", null, sn),
-      get("/api/models", null, sn), get("/api/sessions", { limit: state.limit }, sn), get("/api/chains", { limit: 10 }, sn)]).then(function (r) {
+      get("/api/models", null, sn), get("/api/chains", { limit: 10 }, sn)]).then(function (r) {
       if (seq !== state.seq || sn.project !== page.repo) return; // of another repo: the next turn of runsLoad has it
       secError("runs", "");
       runsCount(r[0], sn);
       // The same answer is not drawn again: a redraw would take the focus and the place in a table.
-      var sig = JSON.stringify([r, range, state.limit]), empty = !r[0].dispatches && !r[4].length;
+      var sig = JSON.stringify([r, range]), empty = !r[0].dispatches;
       if (sig !== state.sig) {
         state.sig = sig;
         $("runs-loading").hidden = true;
         $("empty").hidden = !empty;
         $("content").hidden = empty;
-        renderKpis(r[0]); renderDaily(r[1]); renderRoles(r[2]); renderModels(r[3]); renderSessions(r[4]); renderChains(r[5]);
+        renderKpis(r[0]); renderDaily(r[1]); renderRoles(r[2]); renderModels(r[3]); renderChains(r[4]);
       }
       showStale();
       stamp();
-      return loadDetail(sn);
     }).catch(function (e) {
       if (seq !== state.seq || sn.project !== page.repo) return;
       $("runs-loading").hidden = true;
@@ -638,6 +580,7 @@
       var b = el("button", { type: "button", text: "Reload" });
       b.addEventListener("click", function () { location.reload(); });
       box.appendChild(el("div", { class: "banner note" }, el("span", { text: "The dashboard was updated. Reload the page. " }), b));
+      pj.acted = Date.now(); // it moves the rows below it: see pjOnce
     }).catch(function () { /* a server that does not answer is reported by the tab */ });
   }
 
@@ -651,7 +594,12 @@
     }
     return loop().then(function () { state.running = false; });
   }
-  section({ name: "runs", place: "crew", load: runsLoad, peek: runsPeek });
+  function runsDrop() {
+    state.seq++; state.sig = "";
+    $("content").hidden = $("empty").hidden = true;
+    errorBox($("le-runs"), "", "");
+  }
+  section({ name: "runs", place: "crew", load: runsLoad, peek: runsPeek, drop: runsDrop });
 
   // Reads what is on screen: the open sections of the place, and the counts of the others.
   // auto: called by the timer or on return to the page, not by the user.
@@ -789,10 +737,13 @@
 
   // ---- Chats: brotli transcript backups, read-only. Text only (textContent), never HTML. ----
   // One chat list and two views of the open chat: Conversation and Log. Both share one position, the entry number sx.n.
+  // pane: "read" (those two), "work" (its crew runs) or "got" (its injected context). The reader measures the page:
+  // while it is hidden nothing is drawn in it. place: where it was; grown: the chat as the list has it, when it changed since.
+  // chat: the row whose text is on screen; row: the latest one. want: how many chats the list asks for.
   var PAGE = 200, OUTLINE_PAGE = 10000, FIND_LIMIT = 1000, BLOCK_STEP = 30;
   var sx = {
-    items: [], total: 0, more: false, repo: "", q: "", listSeq: 0, listKey: "", timer: null, extra: [],
-    chat: null, seq: 0, m: null, n: 0, data: {}, wait: {}, open: {},
+    items: [], total: 0, want: PAGE, asked: "", off: false, starting: false, q: "", listSeq: 0, listKey: "", timer: null, extra: [],
+    chat: null, row: null, pane: "read", place: null, grown: null, loading: null, work: null, seq: 0, m: null, n: 0, data: {}, wait: {}, open: {},
     view: "talk", mode: "msg", kept: "msg", filt: { a: true, think: true, call: true, sys: true, only: "" },
     lo: 0, hi: 0, talkSeq: 0, growing: false, hold: 0,
     rowEl: [], shown: [], selRow: -1, inline: false, detailKey: "", logSel: null, away: null, back: 0, pending: null, seek: false,
@@ -933,26 +884,39 @@
   }
 
   // ---- Chat list ----
+  // The latest of its saved copy and its crew work.
+  function sxLast(r) { return r.last || r.last_ts; }
+  function sxTitle(r) { return r.title || r.first_task || "(no title)"; }
+  // A chat closed before anything was written in it.
+  function sxEmpty(r) { return r.saved && !r.messages && !r.runs; }
+  // A copy is made when a chat ends: one that worked in the last day may still be open.
+  function sxLater(r) { var d = sxDate(sxLast(r)); return !sx.off && !!d && Date.now() - d < 86400000; }
+  function sxParts(r) {
+    return [sxClock(sxLast(r)), r.runs ? plural(r.runs, "run") + (typeof r.cost_usd === "number" ? ", " + fmtUsd(r.cost_usd) : "") : "",
+      r.images ? plural(r.images, "image") : "", r.saved ? "" : sxLater(r) ? "no saved copy yet" : "no saved copy"].filter(Boolean);
+  }
   function sxItem(r) {
+    var facts = el("span", { class: "sx-facts" }, page.repo ? null : sxRepo(r.cwd));
+    sxParts(r).forEach(function (text) { facts.appendChild(el("span", { text: text })); });
     var b = el("button", { type: "button", class: "sx-item", "data-id": r.id, "aria-current": sx.chat && r.id === sx.chat.id ? "true" : "false" },
-      el("span", { class: "sx-item-t", text: r.title || "(no title)" }),
-      el("span", { class: "sx-facts" }, sxRepo(r.cwd), el("span", { text: sxClock(r.last_ts) }),
-        r.messages ? el("span", { text: plural(r.messages, "message") }) : null,
-        r.images ? el("span", { text: plural(r.images, "image") }) : null));
+      el("span", { class: "sx-item-t", text: sxTitle(r) }), facts);
     b.addEventListener("click", function () {
-      if (sx.chat && r.id === sx.chat.id && sx.m) sxCloseList();
+      if (sx.chat && r.id === sx.chat.id && (sx.m || sx.pane !== "read")) sxCloseList();
       else sxOpen(r);
     });
     return el("li", null, b);
   }
   function renderSessList() {
     var box = $("s-list");
-    var key = JSON.stringify([sx.q, sxDayKey(new Date().toISOString()), page.colors, sx.items.map(function (r) { return [r.id, r.title, r.messages, r.last_ts, r.images, r.cwd]; })]);
+    var key = JSON.stringify([sx.q, sxDayKey(new Date().toISOString()), page.colors, page.repo, sx.items.map(function (r) { return [r.id, sxTitle(r), sxEmpty(r), sxDayKey(sxLast(r)), sxParts(r), r.cwd]; })]);
     var shown = sx.items.length;
-    var count = sx.more ? (shown ? "Showing the latest " + fmtNum(shown) + ". Narrow the search to see others." : "The latest chats have no saved copy. Search to see others.")
-      : !sx.total ? (sx.q ? "No chat matches this search." : sx.off ? "" : "No saved chats yet. A copy is saved when a chat ends.")
-      : shown < sx.total ? "Showing " + fmtNum(shown) + " of " + fmtNum(sx.total) + ". Narrow the search to see others."
+    var count = !sx.total ? (sx.q ? "No chat matches this search." : sx.starting ? "The crew data is not open yet." : sx.off ? "" : "No chats yet. A copy is saved when a chat ends.")
+      : shown < sx.total ? "Showing the latest " + fmtNum(shown) + " of " + fmtNum(sx.total) + "."
       : plural(sx.total, "chat");
+    var more = $("s-more"), left = Math.min(PAGE, sx.total - shown);
+    if (left <= 0 && document.activeElement === more) $("s-q").focus();
+    more.hidden = left <= 0;
+    more.textContent = "Show " + fmtNum(left) + " more";
     if (sx.off) count = (count ? count.replace(/\.?$/, ". ") : "") + "Backups are off: new chats are not saved. To turn them on, ask in the chat: \"turn on the chat backups\". By hand: remove `AGENTS_CREW_BACKUP=off` from your environment, or set `backup.enabled` to true in the crew config.";
     // Rewritten only when it changes: it is a live region.
     if ($("s-count").getAttribute("data-raw") !== count) pjRich($("s-count"), count).setAttribute("data-raw", count);
@@ -962,8 +926,8 @@
     clear(box);
     var day = null, ul = null, empty = [];
     sx.items.forEach(function (r) {
-      if (!r.messages) { empty.push(r); return; }
-      var d = sxDay(r.last_ts);
+      if (sxEmpty(r)) { empty.push(r); return; }
+      var d = sxDay(sxLast(r));
       if (d !== day) { day = d; ul = el("ul"); box.appendChild(el("h3", { class: "sx-day", text: d })); box.appendChild(ul); }
       ul.appendChild(sxItem(r));
     });
@@ -990,7 +954,7 @@
   }
   function sxOff(b, off) { b.setAttribute("aria-disabled", off ? "true" : "false"); }
   function sxPosNode() {
-    if (!sx.m || $("sx-body").hidden) return null;
+    if (!sx.m || sx.pane !== "read" || $("sx-body").hidden) return null;
     if (sx.view === "log") return sx.rowEl[sx.selRow] || null;
     return sx.mode === "mine" ? $("sx-talk").querySelector('[aria-current="true"]') : sxCurNode();
   }
@@ -1006,35 +970,60 @@
     node.focus({ preventScroll: true });
   }
   function sxSibling(step) {
-    var list = sx.items.filter(function (r) { return r.messages; });
+    var list = sx.items.filter(function (r) { return !sxEmpty(r); });
     for (var i = 0; i < list.length; i++) if (sx.chat && list[i].id === sx.chat.id) return list[i + step] || null;
     return null;
   }
   function sxNear() { sxOff($("sx-newer"), !sxSibling(-1)); sxOff($("sx-older"), !sxSibling(1)); }
 
+  function sxAsk(q, offset, limit) {
+    var p = new URLSearchParams(); p.set("limit", limit); if (offset) p.set("offset", offset); if (q) p.set("q", q); if (page.repo) p.set("project", page.repo);
+    return fetchJson("/api/chats?" + p.toString());
+  }
   function loadSessions() {
-    var seq = ++sx.listSeq;
-    if (sx.repo !== page.repo) {
-      sx.repo = page.repo; sx.items = []; sx.total = 0; sx.listKey = "";
-      clear($("s-list")); sxNear();
+    var seq = ++sx.listSeq, items = [], seen = {};
+    if (sx.asked !== sx.q) { sx.asked = sx.q; sx.want = PAGE; }
+    // The server gives 1,000 at most in one answer. A chat that moved up between two of them comes twice.
+    function next(offset) {
+      return sxAsk(sx.q, offset, Math.min(1000, sx.want - offset)).then(function (d) {
+        if (seq !== sx.listSeq) return null;
+        d.items.forEach(function (r) { if (!seen["/" + r.id]) { seen["/" + r.id] = true; items.push(r); } });
+        offset += d.items.length;
+        return d.items.length && offset < sx.want && offset < d.total ? next(offset) : d;
+      });
     }
-    // Chats with crew work and no saved copy are in the answer too; only the saved ones can be read here.
-    var p = new URLSearchParams(); p.set("limit", "1000"); if (sx.q) p.set("q", sx.q); if (page.repo) p.set("project", page.repo);
-    return fetchJson("/api/chats?" + p.toString()).then(function (d) {
-      if (seq !== sx.listSeq) return;
-      var saved = d.items.filter(function (r) { return r.saved; });
-      sx.items = saved.slice(0, PAGE); sx.total = saved.length; sx.more = d.total > d.items.length; sx.off = d.disabled === true;
+    return next(0).then(function (d) {
+      if (!d) return;
+      sx.items = items; sx.total = d.total; sx.off = d.disabled === true; sx.starting = d.starting === true;
       renderSessList();
       sxNear();
       stamp();
-      var now = sx.chat && sx.items.filter(function (x) { return x.id === sx.chat.id; })[0];
-      if (now && ["bytes_raw", "bytes_br", "last_ts", "messages"].some(function (k) { return now[k] !== sx.chat[k]; })) return sxReload(now);
+      var now = sx.chat && pjById(sx.items, sx.chat.id), redraw = now && sxNews(now);
+      if (redraw) return redraw;
       secError("chats", "");
+      if (sx.chat && sx.pane === "work") return sxWork();
     }).catch(function (e) {
       if (seq === sx.listSeq) secError("chats", e && e.message ? e.message : "Unknown error");
     });
   }
-  section({ name: "chats", place: "chats", always: true, load: loadSessions });
+  // The open chat as the list has it now.
+  function sxNews(now) {
+    var was = sx.grown || sx.chat, changed = ["saved", "bytes_raw", "bytes_br", "last_ts", "messages"].some(function (k) { return now[k] !== was[k]; });
+    sx.row = now;
+    if (!changed) return null;
+    if (sx.pane === "read") return sxReload(now);
+    if (sx.m) sx.grown = now; else { sx.chat = now; sxHead(); }
+    if (sx.pane === "got") sxInjLoad();
+    return null;
+  }
+  function sxDrop() {
+    sx.listSeq++; sx.items = []; sx.total = 0; sx.listKey = ""; sx.want = PAGE;
+    clear($("s-list")); $("s-count").textContent = ""; $("s-count").removeAttribute("data-raw"); $("s-more").hidden = true;
+    // An open chat of another repo closes; its place in the text is not worth a chat that the list does not show.
+    if (sx.chat && page.repo && sx.chat.project !== page.repo) sxClose();
+    sxNear();
+  }
+  section({ name: "chats", place: "chats", always: true, load: loadSessions, drop: sxDrop });
 
   // ---- Model: built once per chat, from the outline of the whole chat ----
   function sxModel(items) {
@@ -1310,7 +1299,7 @@
     return node && ((a.step && node.querySelector('[data-r="' + sx.m.nRow[a.n] + '"]')) || node);
   }
   function sxRestore(a) {
-    if (!a || !window.scrollY) return;
+    if (!a || !window.scrollY || sx.pane !== "read") return;
     function fix() {
       var node = sxAnchorNode(a);
       if (!node) return;
@@ -1338,7 +1327,7 @@
     var at = mark.getBoundingClientRect(), bar = sxBarHeight();
     if (at.top < bar || at.bottom > window.innerHeight) { sxHold(); window.scrollBy(0, at.top - bar - (window.innerHeight - bar) / 2); }
   }
-  function sxScrollTo(node) { window.scrollBy(0, node.getBoundingClientRect().top - sxBarHeight() - 12); }
+  function sxScrollTo(node) { if (sx.pane === "read") window.scrollBy(0, node.getBoundingClientRect().top - sxBarHeight() - 12); }
   // The spy must not move the position while the code scrolls.
   function sxHold() {
     sx.hold++;
@@ -1601,7 +1590,7 @@
   }
   // While reading, the position follows the first block on screen.
   function sxSpy() {
-    if (sx.hold || sx.growing || state.tab !== "chats" || sx.view !== "talk" || sx.mode === "mine" || !sx.m || !$("sx-blocks")) return;
+    if (sx.hold || sx.growing || state.tab !== "chats" || sx.pane !== "read" || sx.view !== "talk" || sx.mode === "mine" || !sx.m || !$("sx-blocks")) return;
     var bar = sxBarHeight(), cur = sxCurNode();
     if (cur) { var c = cur.getBoundingClientRect(); if (c.bottom > bar + 4 && c.top < window.innerHeight) return; }
     var nodes = $("sx-blocks").children, a = 0, b = nodes.length - 1;
@@ -1966,12 +1955,16 @@
   }
 
   // ---- Chat: header, views, loading ----
+  var SX_PANES = ["talk", "log", "work", "got"];
   function sxPressed() {
-    var list = $("view-chats").querySelectorAll("button[data-v],button[data-mode]");
-    for (var i = 0; i < list.length; i++) {
-      var b = list[i];
-      b.setAttribute("aria-pressed", (b.getAttribute("data-v") || b.getAttribute("data-mode")) === (b.hasAttribute("data-v") ? sx.view : sx.mode) ? "true" : "false");
-    }
+    var list = $("view-chats").querySelectorAll("button[data-mode]");
+    for (var i = 0; i < list.length; i++) list[i].setAttribute("aria-pressed", list[i].getAttribute("data-mode") === sx.mode ? "true" : "false");
+    SX_PANES.forEach(function (k) {
+      var b = $("sx-p-" + k), off = !!sx.chat && !sx.chat.saved && k !== "work";
+      b.setAttribute("aria-pressed", k === (sx.pane === "read" ? sx.view : sx.pane) ? "true" : "false");
+      sxOff(b, off);
+      b.title = off ? "No saved copy" : "";
+    });
   }
   function sxSyncFilters() {
     ["a", "think", "call", "sys"].forEach(function (k) {
@@ -1988,11 +1981,16 @@
     only.value = at && !only.options[at].disabled ? sx.filt.only : "";
   }
   function sxLayout() {
+    var text = sx.pane === "read" && !$("sx-body").hidden;
     $("sx").setAttribute("data-view", sx.view);
-    $("sx-talkbar").hidden = sx.view !== "talk";
+    $("sx-read").hidden = sx.pane !== "read";
+    $("sx-work").hidden = sx.pane !== "work";
+    $("sx-got").hidden = sx.pane !== "got";
+    $("sx-find").hidden = !text;
+    $("sx-talkbar").hidden = !text || sx.view !== "talk";
     $("sx-talk").hidden = sx.view !== "talk";
-    $("sx-map").hidden = sx.view !== "log";
-    $("sx-key").hidden = sx.view !== "log";
+    $("sx-map").hidden = !text || sx.view !== "log";
+    $("sx-key").hidden = !text || sx.view !== "log";
     $("sx-filters").hidden = sx.view !== "log";
     $("sx-vc").hidden = sx.view !== "log";
     sxPressed();
@@ -2033,17 +2031,54 @@
     if (ready) sxRender({ reveal: true });
     else sxLayout();
   }
+  // Leaves or comes back to the reader, which stays as it was.
+  function sxPane(to) {
+    if (!sx.chat || to === sx.pane) return Promise.resolve();
+    // late: something was still loading, so what is on screen is not yet where the reader asked to be.
+    if (sx.pane === "read") sx.place = { y: window.scrollY, a: sxAnchor(), late: !!sx.pending || !sx.m };
+    sx.pane = to;
+    sxLayout();
+    if (to !== "read") {
+      // The start of the other view, when the page was further down.
+      var above = $("sx-" + to).getBoundingClientRect().top - sxBarHeight();
+      if (above < 0) window.scrollBy(0, above);
+      if (to === "work") return sxWork();
+      if (!sx.inj.asked) sxInjLoad();
+      return Promise.resolve();
+    }
+    var place = sx.place, grown = sx.grown;
+    sx.place = sx.grown = null;
+    if (!sx.m) return sx.loading || sxLoad();
+    if ($("sx-body").hidden) return grown ? sxReload(grown) : Promise.resolve();
+    var done = Promise.resolve();
+    sxBarSet();
+    sxHold();
+    if (place && place.late) done = sxRender();
+    else if (place) { window.scrollTo(0, place.y); sxRestore(place.a); }
+    return grown ? done.then(function () { return sxReload(grown); }) : done;
+  }
+  // The title and the facts of the open chat, and what it has. Again when a chat gets its copy.
+  function sxHead() {
+    var r = sx.chat, title = $("s-title"), note = $("sx-work-note");
+    title.textContent = title.title = sxTitle(r);
+    note.hidden = !!r.saved;
+    note.textContent = r.saved ? "" : sxLater(r) ? "This chat has no saved copy yet: one is made when it ends. Its crew work is here now." : "This chat has no saved copy. Only the crew work is kept.";
+    sxFacts();
+    sxLayout();
+  }
   function sxFacts() {
-    var r = sx.chat, out = $("sx-facts"), box = el("div");
-    var to = sxDayKey(r.first_ts) === sxDayKey(r.last_ts) ? sxClock(r.last_ts) : sxDay(r.last_ts) + ", " + sxClock(r.last_ts);
+    var r = sx.chat, out = $("sx-facts"), box = el("div"), last = r.saved ? r.last_ts : sxLast(r);
+    var to = sxDayKey(r.first_ts) === sxDayKey(last) ? sxClock(last) : sxDay(last) + ", " + sxClock(last);
     box.appendChild(sxRepo(r.cwd));
     box.appendChild(el("span", { text: sxDay(r.first_ts) + ", " + sxClock(r.first_ts) + " to " + to }));
-    box.appendChild(el("span", { text: plural(r.messages, "message") }));
-    if (sx.m && sx.m.failed) box.appendChild(sxFail(plural(sx.m.failed, "failed call")));
-    var size = "(" + fmtBytes(r.bytes_raw) + ")", dl = sxDownload("");
-    dl.appendChild(sxWide("Download ")); dl.appendChild(el("span", { text: "JSONL " + size }));
-    dl.setAttribute("aria-label", "Download JSONL " + size);
-    box.appendChild(dl);
+    if (r.saved) {
+      box.appendChild(el("span", { text: plural(r.messages, "message") }));
+      if (sx.m && sx.m.failed) box.appendChild(sxFail(plural(sx.m.failed, "failed call")));
+      var size = "(" + fmtBytes(r.bytes_raw) + ")", dl = sxDownload("");
+      dl.appendChild(sxWide("Download ")); dl.appendChild(el("span", { text: "JSONL " + size }));
+      dl.setAttribute("aria-label", "Download JSONL " + size);
+      box.appendChild(dl);
+    }
     if (box.innerHTML === out.innerHTML) return;
     clear(out);
     while (box.firstChild) out.appendChild(box.firstChild);
@@ -2074,7 +2109,7 @@
   }
   // Takes the open chat off the screen. r: the next one, or null.
   function sxBlank(r) {
-    sx.chat = r; sx.m = null; sx.n = 0; sx.data = {}; sx.wait = {}; sx.open = {}; sx.inline = false;
+    sx.chat = sx.row = r; sx.pane = "read"; sx.place = sx.grown = sx.loading = null; sx.m = null; sx.n = 0; sx.data = {}; sx.wait = {}; sx.open = {}; sx.inline = false;
     sx.detailKey = ""; sx.logSel = null; sx.away = null; sx.pending = null; sx.seek = false; sx.mode = sx.kept;
     clear($("sx-map")); clear($("sx-jump"));
     sxInjReset(); sxInjDetail(null); sxInjLine(); sxInjAll();
@@ -2083,40 +2118,51 @@
     clear($("sx-found"));
     sxSearching();
     sxParkDetail(); clear($("sx-log")); clear($("sx-talk")); sx.rowEl = []; sx.shown = []; sx.selRow = -1;
+    sxWorkReset();
     $("sx-body").hidden = true;
+    sxLayout();
   }
   // Back to no chat: the header has another repo than the open one.
   function sxClose() {
     sx.seq++;
     sxBlank(null);
-    ["sx-facts", "sx-injline", "sx-state"].forEach(function (id) { clear($(id)); });
-    $("sx-injline").removeAttribute("data-sig");
+    ["sx-facts", "sx-state"].forEach(function (id) { clear($(id)); });
     $("s-title").textContent = "Pick a chat to read it"; $("s-title").title = "";
     $("sx").classList.add("sx-none");
     sxSetList(false);
     sxMarkList();
     sxNear();
   }
-  // keepFocus: opened with Newer or Older chat, the focus stays on the button.
-  function sxOpen(r, keepFocus) {
-    var seq = ++sx.seq;
+  // keepFocus: opened with Newer or Older chat, the focus stays on the button. run: a crew run to show.
+  // A chat without a copy has no text to ask for.
+  function sxOpen(r, keepFocus, run) {
+    sx.seq++;
     sxBlank(r);
+    if (run || !r.saved) sx.pane = "work";
+    sx.work.run = sx.work.go = run || "";
     $("sx").classList.remove("sx-none");
     sxSetList(false);
     sxMarkList();
     sxNear();
-    var title = $("s-title");
-    title.textContent = r.title || "(no title)";
-    title.title = r.title || "";
-    sxFacts();
-    sxState(el("div", { class: "state" }, el("p", { text: "Loading this chat…" }), el("div", { class: "p-sk" }), el("div", { class: "p-sk" }), el("div", { class: "p-sk" })));
-    if (!keepFocus) title.focus({ preventScroll: true });
+    sxState(null);
+    sxHead();
+    if (!keepFocus) $("s-title").focus({ preventScroll: true });
     window.scrollTo(0, 0);
-    return sxOutline(r.id, seq).then(function (items) {
+    return sx.pane === "work" ? sxWork() : sxLoad();
+  }
+  // Reads the text of the open chat.
+  function sxLoad() {
+    var r = sx.chat, seq = ++sx.seq;
+    sxState(el("div", { class: "state" }, el("p", { text: "Loading this chat…" }), el("div", { class: "p-sk" }), el("div", { class: "p-sk" }), el("div", { class: "p-sk" })));
+    return sx.loading = sxOutline(r.id, seq).then(function (items) {
       if (seq !== sx.seq) return;
       sx.m = sxModel(items);
-      // After the chat is drawn, so that opening it is not slower.
-      var later = function () { setTimeout(function () { if (seq === sx.seq) sxInjLoad(); }, 0); };
+      // After the chat is drawn, so that opening it is not slower. Received has asked already when it was open first.
+      var later = function () {
+        if (seq !== sx.seq) return;
+        if (sx.inj.asked) sxInjApply();
+        else setTimeout(function () { if (seq === sx.seq) sxInjLoad(); }, 0);
+      };
       if (!sxReadable(sx.m)) {
         later();
         sxState(el("p", { class: "state", text: r.messages ? "No readable entries in this transcript." : "This chat was closed before anything was written." }));
@@ -2128,8 +2174,10 @@
       return sxRender({ scroll: false }).then(later);
     }).catch(function (e) {
       if (seq !== sx.seq) return;
+      sx.loading = null;
       $("sx-body").hidden = true;
-      var again = sxButton("Try again", "primary", function () { sxOpen(r); });
+      sxLayout();
+      var again = sxButton("Try again", "primary", function () { sxOpen(sx.row); });
       sxState(el("div", { class: "state", role: "alert" }, el("p", null, el("strong", { text: "This chat could not be opened. " }), el("span", { text: e && e.message ? e.message : "" })), again));
     });
   }
@@ -2188,7 +2236,7 @@
     return sxOutline(r.id, seq).then(function (items) {
       if (seq !== sx.seq) return;
       var was = sx.m, m = sxModel(items);
-      $("s-title").textContent = r.title || "(no title)";
+      $("s-title").textContent = $("s-title").title = sxTitle(r);
       if (!sxReadable(m)) { sx.m = m; sxFacts(); secError("chats", ""); return; }
       // Full pages do not change when a chat grows; the last, partial one does.
       if (!was || m.total < was.total) { sx.data = {}; sx.wait = {}; }
@@ -2216,10 +2264,105 @@
     });
   }
 
+  // ---- Crew work of the open chat: all its runs, whatever the time range of Runs says ----
+  var SX_RUNS = 200;
+  // sig: what is on screen. run: the one a link came for; go: it still has to be brought in view.
+  function sxWorkReset() {
+    sx.work = { seq: 0, sig: "", run: "", go: "" };
+    clear($("sx-work-table")); clear($("sx-work-err"));
+    $("sx-work-scroll").hidden = true;
+    $("sx-work-sum").textContent = "";
+  }
+  function sxWork() {
+    var w = sx.work, seq = ++w.seq;
+    if (!w.sig) $("sx-work-sum").textContent = "Loading the crew work…";
+    return fetchJson("/api/dispatches?session=" + encodeURIComponent(sx.chat.id) + "&limit=" + SX_RUNS).then(function (rows) {
+      if (w !== sx.work || seq !== w.seq) return;
+      clear($("sx-work-err"));
+      sxWorkDraw(rows);
+    }).catch(function (e) {
+      if (w !== sx.work || seq !== w.seq) return;
+      if (!w.sig) $("sx-work-sum").textContent = "";
+      var box = $("sx-work-err"), text = "Could not load the crew work. " + (e && e.message ? e.message : "");
+      if (box.firstChild && box.firstChild.firstChild.textContent === text) return; // said already
+      clear(box);
+      box.appendChild(el("div", { class: "state" }, el("p", { text: text }), sxButton("Try again", "", function () { $("s-title").focus({ preventScroll: true }); clear(box); sxWork(); })));
+    });
+  }
+  function sxWorkDraw(rows) {
+    var w = sx.work, all = rows.length < SX_RUNS, runs = all ? rows.length : Math.max(rows.length, sx.row.runs || 0);
+    // The rows are all there is, else the list knows the totals.
+    var sum = function (k) {
+      var known = rows.filter(function (r) { return typeof r[k] === "number"; });
+      return all ? (known.length ? known.reduce(function (n, r) { return n + r[k]; }, 0) : null) : sx.row[k];
+    };
+    var tokens = sum("tokens"), cost = sum("cost_usd"), time = sum("duration_ms");
+    var text = !rows.length ? "The crew did not work in this chat."
+      : [plural(runs, "run"), tokens ? fmtTokens(tokens) + " tokens" : "", typeof cost === "number" ? fmtUsd(cost) : "", time ? fmtDur(time) : ""].filter(Boolean).join(", ")
+        + (runs > rows.length ? ". Showing " + rows.length + " of " + fmtNum(runs) + " runs." : "");
+    if (w.go && !pjById(rows, w.go)) { text += " The run you followed is not in this list."; w.go = ""; }
+    var sig = JSON.stringify([text, rows]);
+    if (sig === w.sig && !w.go) return;
+    w.sig = sig;
+    $("sx-work-sum").textContent = text;
+    $("sx-work-scroll").hidden = !rows.length;
+    var t = $("sx-work-table"), had = t.contains(document.activeElement), at = null, tb = el("tbody");
+    clear(t);
+    head(t, [["Time"], ["Role"], ["Model"], ["Effort"], ["Status"], ["Duration", "num"], ["Tokens", "num"], ["Cost", "num"], ["Task"]]);
+    rows.forEach(function (r) {
+      var task = el("td", { class: "task", text: r.task || "–" });
+      if (r.status === "blocked" && r.reason) task.appendChild(el("span", { class: "reason", text: "Reason: " + r.reason }));
+      var time = cell(fmtTime(r.ts));
+      if (r.id) time.appendChild(el("span", { class: "sub mono", title: r.id, text: "#" + shortId(r.id) }));
+      var st = el("td", null, badge(r.status));
+      if (r.retry_of) st.appendChild(el("span", { class: "sub", title: r.retry_of, text: "↻ retry of #" + shortId(r.retry_of) }));
+      if (r.escalated) st.appendChild(el("span", { class: "sub", text: "▲ escalated" }));
+      var tr = el("tr", w.run && r.id === w.run ? { class: "sel", tabindex: "-1", "data-run": r.id } : null, time, cell(r.role || "–"), cell(r.resolved_model || r.model || "inherit"),
+        cell(r.effort || "–"), st, cell(fmtDur(r.duration_ms), "num"), cell(fmtTokens(r.tokens), "num"), cell(fmtUsd(r.cost_usd), "num"), task);
+      if (w.run && r.id === w.run) at = tr;
+      tb.appendChild(tr);
+    });
+    t.appendChild(tb);
+    if (!at || !(w.go || had)) return;
+    at.focus({ preventScroll: true });
+    if (w.go) at.scrollIntoView({ block: "center" });
+    w.go = "";
+  }
+  // A chat by its id: in the list on screen, else in all those of this repo.
+  function sxLookUp(id, offset) {
+    var r = offset ? null : pjById(sx.items, id);
+    if (r) return Promise.resolve(r);
+    return sxAsk("", offset, 1000).then(function (d) {
+      return pjById(d.items, id) || (d.items.length && offset + d.items.length < d.total ? sxLookUp(id, offset + d.items.length) : null);
+    });
+  }
+  // From Retries: the chat of a run, at its crew work, with that run in view.
+  function sxGoRun(id, run) {
+    var open = sx.chat && sx.chat.id;
+    var done = selectTab("chats");
+    $("s-title").focus({ preventScroll: true });
+    return done.then(function () { return open === id ? sx.row : sxLookUp(id, 0); }).then(function (r) {
+      // The user went on to something else meanwhile.
+      if (state.tab !== "chats" || (sx.chat && sx.chat.id) !== open) return;
+      if (!r) throw new Error("That chat is not listed any more.");
+      if (open !== id) return sxOpen(r, true, run);
+      sx.work.run = sx.work.go = run;
+      return sx.pane === "work" ? sxWork() : sxPane("work");
+    }).catch(function (e) { secError("chats", e && e.message ? e.message : "Unknown error"); });
+  }
+
   $("s-q").addEventListener("input", function (e) {
     clearTimeout(sx.timer);
     var v = e.target.value;
     sx.timer = setTimeout(function () { sx.q = v.trim(); loadSessions(); }, 300);
+  });
+  $("s-more").addEventListener("click", function () {
+    var had = sx.items.length;
+    sx.want += PAGE;
+    loadSessions().then(function () {
+      var r = sx.items[had], b = r && $("s-list").querySelector('[data-id="' + r.id + '"]');
+      if (b && [$("s-more"), $("s-q")].indexOf(document.activeElement) >= 0) b.focus();
+    });
   });
   $("sx-choose").addEventListener("click", function () {
     if ($("sx").classList.contains("sx-open")) { sxCloseList(); return; }
@@ -2233,8 +2376,13 @@
   });
   $("sx-newer").addEventListener("click", function () { var r = sxSibling(-1); if (r) sxOpen(r, true); });
   $("sx-older").addEventListener("click", function () { var r = sxSibling(1); if (r) sxOpen(r, true); });
-  Array.prototype.forEach.call($("view-chats").querySelectorAll("button[data-v]"), function (b) {
-    b.addEventListener("click", function () { sxView(b.getAttribute("data-v")); });
+  SX_PANES.forEach(function (k) {
+    $("sx-p-" + k).addEventListener("click", function () {
+      if (!sx.chat || $("sx-p-" + k).getAttribute("aria-disabled") === "true") return;
+      if (k === "work" || k === "got") { sxPane(k); return; }
+      sxPane("read");
+      sxView(k);
+    });
   });
   Array.prototype.forEach.call($("view-chats").querySelectorAll("button[data-mode]"), function (b) {
     b.addEventListener("click", function () {
@@ -2281,7 +2429,7 @@
     cancelAnimationFrame(sx.spy);
     sx.spy = requestAnimationFrame(function () {
       sxSpy();
-      if (sx.hold || state.tab !== "chats" || !sx.m) return;
+      if (sx.hold || state.tab !== "chats" || sx.pane !== "read" || !sx.m) return;
       var node = sxPosNode();
       // Where the reader is, when that is not where the position is: a new width returns here.
       sx.away = node && !sxOnScreen(node) ? sxAnchor() : null;
@@ -2292,7 +2440,7 @@
   window.addEventListener("resize", function () {
     if (window.innerWidth === sxWidth) return;
     sxWidth = window.innerWidth;
-    if (state.tab !== "chats" || !sx.m || !sx.m.rows.length) return;
+    if (state.tab !== "chats" || sx.pane !== "read" || !sx.m || !sx.m.rows.length) return;
     sxHold();
     cancelAnimationFrame(sx.resize);
     sx.resize = requestAnimationFrame(function () {
@@ -2677,7 +2825,13 @@
     if (key && key !== page.repo) setRepo(key); else reload();
     $("ln-context").focus();
   }
-  section({ name: "context", place: "crew", late: true, load: cxLoad, peek: cxPeek });
+  function cxDrop() {
+    cx.seq++; cx.repo = page.repo; cx.base = cx.query = cx.failed = "";
+    $("cx-body").hidden = true;
+    cxState(null);
+    errorBox($("le-context"), "", "");
+  }
+  section({ name: "context", place: "crew", late: true, load: cxLoad, peek: cxPeek, drop: cxDrop });
   Array.prototype.forEach.call($("lb-context").querySelectorAll("button[data-moment]"), function (b) {
     b.addEventListener("click", function () { cx.moment = b.getAttribute("data-moment"); cxFetch(); });
   });
@@ -2688,11 +2842,12 @@
   // ---- Injected context of a saved chat, from /api/backup/context. Asked after the chat is on screen. ----
   var SX_EVENTS = { SessionStart: "session start", UserPromptSubmit: "your message", SubagentStart: "subagent start", PreToolUse: "before a tool", PostToolUse: "after a tool" };
   function sxInjReset() {
-    sx.inj = { seq: (sx.inj ? sx.inj.seq : 0) + 1, items: [], rows: new Map(), blocks: new Map(), note: "", state: "load", error: "", show: false };
+    sx.inj = { seq: (sx.inj ? sx.inj.seq : 0) + 1, items: [], rows: new Map(), blocks: new Map(), note: "", state: "load", error: "", asked: false };
   }
   sxInjReset();
   function sxInjLoad() {
     var id = sx.chat.id, seq = ++sx.inj.seq, items = [];
+    sx.inj.asked = true;
     function next() {
       return fetchJson("/api/backup/context?id=" + encodeURIComponent(id) + "&offset=" + items.length + "&limit=1000").then(function (j) {
         if (seq !== sx.inj.seq) return;
@@ -2794,25 +2949,14 @@
     var box = $("sx-injline"), inj = sx.inj, text = "";
     if (inj.state === "load") text = "Reading injected context…";
     else if (inj.state === "error") text = "Could not read the injected context. " + inj.error;
-    else text = inj.note || (inj.items.length ? "" : "No injected context recorded.");
+    else text = (inj.items.length ? plural(inj.items.length, "item") + ", " + sxInjSize(inj.items) + ", recorded in this chat. " : "") + (inj.note || (inj.items.length ? "" : "No injected context recorded."));
     var cwd = sx.chat && cxAbsolute(sx.chat.cwd) ? sx.chat.cwd : "";
-    var count = inj.state === "done" ? inj.items.length : 0;
-    var size = count ? sxInjSize(inj.items) : "";
-    var sig = [text, cwd, inj.state, count, size].join("|");
+    var sig = [text, cwd, inj.state].join("|");
     if (box.getAttribute("data-sig") === sig) return;
     box.setAttribute("data-sig", sig);
     var at = box.contains(document.activeElement) ? document.activeElement.getAttribute("data-k") : null;
     clear(box);
     if (text) box.appendChild(el("span", { text: text }));
-    if (count) {
-      var all = sxButton("", "sx-plain sx-allbtn", function () { sxInjShow(!inj.show); });
-      all.appendChild(sxIcon("chev"));
-      all.appendChild(el("span", null, el("span", { text: plural(count, "injected item") }), sxWide(" recorded"), el("span", { text: ", " + size })));
-      all.setAttribute("aria-expanded", inj.show ? "true" : "false");
-      all.setAttribute("aria-controls", "sx-injall");
-      all.setAttribute("data-k", "all");
-      box.appendChild(all);
-    }
     if (inj.state === "error") box.appendChild(sxButton("Try again", "sx-plain", function () { sx.inj.state = "load"; sxInjLine(); sxInjLoad(); }));
     if (cwd) {
       var link = sxButton("See what this repo gets today", "sx-plain", function () { cxOpen(cwd); });
@@ -2821,21 +2965,14 @@
     }
     if (at) { var again = box.querySelector('[data-k="' + at + '"]'); if (again) again.focus({ preventScroll: true }); }
   }
-  function sxInjShow(show) {
-    sx.inj.show = show;
-    var button = $("sx-injline").querySelector('[data-k="all"]');
-    if (button) button.setAttribute("aria-expanded", show ? "true" : "false");
-    sxInjAll();
-  }
   function sxInjAll() {
-    var box = $("sx-injall"), inj = sx.inj, show = !!inj.show && inj.items.length > 0;
-    box.hidden = !show;
-    var sig = show ? inj.items.length + ":" + sxInjSize(inj.items) : "";
+    var box = $("sx-injall"), inj = sx.inj;
+    var sig = inj.items.length ? inj.items.length + ":" + sxInjSize(inj.items) : "";
     if (box.getAttribute("data-sig") === sig) return;
     box.setAttribute("data-sig", sig);
     var at = box.contains(document.activeElement) ? document.activeElement.getAttribute("data-k") : null;
     clear(box);
-    if (!show) return;
+    if (!sig) return;
     var ol = el("ol", { class: "sx-injlist" });
     inj.items.forEach(function (x, i) {
       var item = sxInjItem(x, "all." + i), go = sxButton("Go to place", "sx-plain sx-go", function () { sxInjGo(x); });
@@ -2849,9 +2986,13 @@
   }
   // Moves to the place where one item was added and opens the line there.
   function sxInjGo(x) {
+    var chat = sx.chat.id;
+    // The text may not have been read yet, or have grown.
+    return sxPane("read").then(function () { if (sx.chat && sx.chat.id === chat && sx.pane === "read") sxInjAt(x); });
+  }
+  function sxInjAt(x) {
     var m = sx.m, id = sx.chat.id;
     if (!m || $("sx-body").hidden) return;
-    sxInjShow(false);
     var n = Math.max(0, Math.min(x.n, m.total - 1)), i = m.nRow[n] || 0;
     // Opens the group of that place and puts the focus on this item, still folded.
     function land(box, list) {
@@ -3538,6 +3679,23 @@
     var lists = [pj.need.rules.concat(pj.need.memories, pj.need.findings, pj.need.todos), pj.lines.rules, pj.lines.memories, pj.lines.done];
     return lists.map(function (keys) { return rlNext(keys, key); }).filter(Boolean)[0] || "gone";
   }
+  // The rows that wait for approval, by their item, as they are on screen.
+  function pjAsks() {
+    var out = {};
+    if (pj.data) [["R", pj.data.rules.filter(function (r) { return r.status === "pending"; })], ["M", pj.data.pending]].forEach(function (g) {
+      g[1].forEach(function (x) { out[g[0] + x.id] = JSON.stringify(x); });
+    });
+    return out;
+  }
+  // A refresh changed, added, removed or moved rows to approve: a press meant for what was there must not decide.
+  // was: pjAsks() before it. Returns where the focus goes when it is on Approve and that text is another one now, else null.
+  function pjMoved(was) {
+    var now = pjAsks(), act = document.activeElement, on = /^(uap|ap)-(\d+)$/.exec((act && act.getAttribute("data-k")) || "");
+    if (JSON.stringify(was) === JSON.stringify(now)) return null;
+    pj.acted = Date.now();
+    var key = on && (on[1] === "uap" ? "R" : "M") + on[2];
+    return key && was[key] !== now[key] ? "o-" + key : null;
+  }
   // Rows move up when one leaves: the second click of a double click must not decide the next one.
   function pjOnce(fn) {
     return function () {
@@ -3619,10 +3777,11 @@
     if (failed) li.appendChild(failed);
     return done ? li : pjNeedRow("Todo", li);
   }
+  // Only the triggers that say more than their group does: a file, a topic or an agent.
   function pjChips(m) {
     var chips = el("div", { class: "p-trigs" });
-    (m.triggers || []).forEach(function (t) { chips.appendChild(el("span", { class: "p-trig", text: pjTrigger(t) })); });
-    return chips;
+    (m.triggers || []).forEach(function (t) { if (t.value) chips.appendChild(el("span", { class: "p-trig", text: pjTrigger(t) })); });
+    return chips.firstChild ? chips : null;
   }
   function pjRuleItem(m) {
     var key = "M" + m.id;
@@ -3650,20 +3809,27 @@
     return when.length ? el("span", { class: "sub muted", text: "Loads " + when.join("; or ") + "." }) : null;
   }
   // The whole text and its effect are on screen before it can be approved.
+  // A row to approve: the text, one line about it, then why and what approving does. The same for rules and memories.
+  function pjWaitRow(key, text, meta, why, effect) {
+    return el("div", { class: "p-item p-wait", "data-item": key },
+      el("div", { class: "p-wait-text" }, el("p", { class: "r-text", tabindex: "-1", "data-k": "o-" + key, text: text }), meta,
+        why ? el("p", { class: "p-why" }, el("span", { class: "muted", text: "Why: " }), el("span", { text: why })) : null, effect));
+  }
   function pjWaitItem(m) {
     var key = "M" + m.id;
     var ok = el("button", { type: "button", class: "primary p-sm", "data-k": "ap-" + m.id, "aria-label": "Approve " + key + ": " + m.rule, text: "Approve" });
-    var no = el("button", { type: "button", class: "danger p-sm", "data-k": "rj-" + m.id, "aria-label": "Discard " + key + ": " + m.rule, text: "Discard" });
+    var no = el("button", { type: "button", class: "p-sm", "data-k": "rj-" + m.id, "aria-label": "Discard " + key + ": " + m.rule, text: "Discard" });
     if (pj.pending[key]) { ok.setAttribute("aria-disabled", "true"); no.setAttribute("aria-disabled", "true"); }
     agLock(ok); agLock(no);
     ok.addEventListener("click", pjOnce(function () { pjApprove(m); }));
     no.addEventListener("click", pjOnce(function () { pjRetire(m, true); }));
-    return pjNeedRow("Memory", el("div", { class: "p-item p-wait", "data-item": key },
-      el("div", { class: "p-wait-text" }, el("p", { class: "r-text", tabindex: "-1", "data-k": "o-" + key, text: m.rule }),
-        pjSub(m, key, key + " \u00B7 " + (PJ_KIND[m.kind] || m.kind) + " \u00B7 importance " + m.importance + (m.created ? " \u00B7 created " + pjDay(m.created) : "")),
-        el("p", { class: "p-why" }, el("span", { class: "muted", text: "Why: " }), el("span", { text: m.why || "No reason recorded." })),
-        pjChips(m), pjLoadsWhen(m)),
-      el("div", { class: "p-acts" }, ok, no), pjFailed(key)));
+    var item = pjWaitRow(key, m.rule,
+      pjSub(m, key, key + " \u00B7 " + (PJ_KIND[m.kind] || m.kind) + " \u00B7 importance " + m.importance + (m.created ? " \u00B7 created " + pjDay(m.created) : "")),
+      m.why || "No reason recorded.", el("div", null, pjLoadsWhen(m), pjChips(m)));
+    item.appendChild(el("div", { class: "p-acts" }, ok, no));
+    var failed = pjFailed(key);
+    if (failed) item.appendChild(failed);
+    return pjNeedRow("Memory", item);
   }
   function pjList(items, fn) {
     var ul = el("ul", { class: "p-list" });
@@ -3673,7 +3839,7 @@
   function pjGroup(box, title, hint, items, fn) {
     if (!items.length) return null;
     var group = el("div", { class: "p-group" },
-      el("div", { class: "p-group-head" }, el("h4", { text: title + " (" + items.length + ")" }), hint ? el("span", { class: "sub", text: hint }) : null),
+      title ? el("div", { class: "p-group-head" }, el("h4", { text: title + " (" + items.length + ")" }), hint ? el("span", { class: "sub", text: hint }) : null) : null,
       pjList(items, fn));
     box.appendChild(group);
     return group;
@@ -3703,8 +3869,8 @@
   }
   // The numbers of the place, and what is said when no row is on screen. Drawn after the rows.
   function needsHead() {
-    var here = !!pj.data && pj.repo === page.repo, locked = !agToken() || (find.rejected && !find.data);
-    var read = !locked && !!find.data && find.repo === page.repo;
+    var here = !!pj.data, locked = !agToken() || (find.rejected && !find.data);
+    var read = !locked && !!find.data;
     var wait = here ? pj.data.rules.filter(function (r) { return r.status === "pending"; }).length + pjWaitingRows().length : 0;
     var todos = here ? pjTodoRows().filter(function (t) { return t.status !== "done"; }).length : 0;
     var serious = read ? find.data.findings.filter(fdSerious).length : 0, all = wait + serious + todos;
@@ -3910,16 +4076,16 @@
   function rlItem(r) {
     var key = "R" + r.id, status = rlBadge(r), warning = rlWarning(r), waits = r.status === "pending";
     var drop = waits ? "Discard" : "Delete", failed = pjFailed(key);
+    var effect = warning ? el("p", { class: "r-warn" }, el("strong", { text: "Warning: " }), el("span", { text: warning })) : null;
     // The place or the group says its status. Only what they cannot say is a badge.
-    var li = el(waits ? "div" : "li", { class: "p-item r-item", "data-item": key },
-      el("div", { class: "r-top" }, el("span", { class: "mono", text: key }), warning && !waits ? el("span", { class: "badge " + status[1], text: status[0] }) : null,
+    var li = waits ? pjWaitRow(key, r.text, pjSub(r, key, key + " \u00B7 " + pjAudience(r.audience) + (r.created ? " \u00B7 created " + pjDay(r.created) : "")), r.why,
+      effect || el("span", { class: "sub muted", text: "Every agent it is for reads it at the start of its work, from the next chat on." })) : el("li", { class: "p-item r-item", "data-item": key },
+      el("div", { class: "r-top" }, el("span", { class: "mono", text: key }), warning ? el("span", { class: "badge " + status[1], text: status[0] }) : null,
         el("span", { class: "p-trig", text: pjAudience(r.audience) }),
         r.scope === "global" ? el("span", { class: "sub", text: "Global: every repo" })
           : pj.repo ? el("span", { class: "sub", text: "This repo", title: r.repo }) : pjRepoTag(r, key)),
       el("p", { class: "r-text", tabindex: "-1", "data-k": "o-" + key, text: r.text }),
-      r.why ? el("p", { class: "p-why" }, el("span", { class: "muted", text: "Why: " }), el("span", { text: r.why })) : null);
-    if (warning) li.appendChild(el("p", { class: "r-warn" }, el("strong", { text: "Warning: " }), el("span", { text: warning })));
-    else if (waits) li.appendChild(el("span", { class: "sub muted", text: "Every agent it is for reads it at the start of its work, from the next chat on." }));
+      r.why ? el("p", { class: "p-why" }, el("span", { class: "muted", text: "Why: " }), el("span", { text: r.why })) : null, effect);
     if (failed) li.appendChild(failed);
     var row = waits ? pjNeedRow("Rule", li) : li;
     if (pj.edit && pj.edit.id === r.id) { li.appendChild(pj.edit.node); return row; }
@@ -3932,7 +4098,7 @@
           rlButton("uno-" + r.id, "Cancel", "", "Cancel, keep " + key, rlCloseConfirm))));
       return row;
     }
-    var about = " " + key + ": " + r.text, acts = el("div", { class: "p-acts r-acts" });
+    var about = " " + key + ": " + r.text, acts = el("div", { class: waits ? "p-acts" : "p-acts r-acts" });
     if (waits) acts.appendChild(rlButton("uap-" + r.id, "Approve", "primary", "Approve" + about, pjOnce(function () { rlSetStatus(r, "active", "uap-"); })));
     else acts.appendChild(rlButton("uon-" + r.id, r.status === "off" ? "Turn on" : "Turn off", "", (r.status === "off" ? "Turn on" : "Turn off") + about,
       pjOnce(function () { rlSetStatus(r, r.status === "off" ? "active" : "off", "uon-"); })));
@@ -3945,7 +4111,7 @@
     }));
     if (pj.pending[key]) Array.prototype.forEach.call(acts.children, function (b) { b.setAttribute("aria-disabled", "true"); });
     Array.prototype.forEach.call(acts.childNodes, agLock);
-    li.appendChild(acts);
+    li.insertBefore(acts, waits ? failed : null);
     return row;
   }
   // Those that wait are in Needs you; the line has the active ones, then those that are off.
@@ -3957,9 +4123,10 @@
       clear(box);
       box.appendChild(el("div", { class: "r-warn" }, el("p", { text: "R" + pj.edit.id + " is not in this view. Your unsaved changes are kept: save or cancel them." }), pj.edit.node));
     }
-    if (!pj.data) return;
-    $("r-count").textContent = rlCount();
+    // The form names the repo it adds to, also while that one is still loading.
     rlSyncScope();
+    if (!pj.data) { $("r-count").textContent = ""; return; }
+    $("r-count").textContent = rlCount();
     rlSyncAudience();
     var used = function (r) { return [pj.edit, pj.confirm].some(function (o) { return o && o.id === r.id; }); };
     var match = function (r) { return searchFields(["R" + r.id, r.text, r.why, pjAudience(r.audience)]); };
@@ -3974,8 +4141,10 @@
     $("needs-full").hidden = !why;
 
     box = $("r-list"); clear(box);
+    // The line of the section says the status when all have the same one.
+    var mixed = ["active", "off"].every(function (s) { return all.some(function (r) { return r.status === s; }); });
     [["active", "Active"], ["off", "Off"]].forEach(function (g) {
-      var list = of(g[0]), group = pjGroup(box, g[1], "", list, rlItem);
+      var list = of(g[0]), group = pjGroup(box, mixed ? g[1] : "", "", list, rlItem);
       why = g[0] === "off" ? full(list, "Turn on") : "";
       if (group && why) group.insertBefore(el("p", { class: "r-full", text: why }), group.lastChild);
     });
@@ -4150,11 +4319,12 @@
   function rlAdd(ev) {
     ev.preventDefault();
     if (pj.adding) return;
+    if (!pj.data) { rlAddError("The project is not loaded yet, so nothing was added. Try again in a moment."); return; }
     if (!$("r-text").value.trim()) { rlAddError("Write the rule.", true); return; }
     rlAddError("");
     rlDropToast();
     var sent = { text: $("r-text").value, why: $("r-why").value, audience: $("r-aud").value, scope: $("r-scope").value };
-    if (sent.scope === "repo") sent.repo = pj.repo;
+    if (sent.scope === "repo") sent.repo = $("r-scope").getAttribute("data-repo"); // the one it names
     rlBusy(true);
     pj.epoch++;
     agApi("POST", "/api/rules", sent).then(function (row) {
@@ -4213,8 +4383,14 @@
     var y = key && /^o-/.test(key) ? window.scrollY : null;
     pjRenderError();
     $("p-loading").hidden = !(!pj.data && !pj.error);
-    if (pj.data) { pjRenderLists(); if (pj.repo === page.repo) pjCount(); }
-    else { rlRender(); PJ_BOXES.concat(["done-foot"]).forEach(function (id) { if (id !== "n-edit" && id !== "n-findings" && id !== "note-list") clear($(id)); }); }
+    if (pj.data) { pjRenderLists(); pjCount(); }
+    else {
+      rlRender();
+      ["rules", "memories", "todos"].forEach(function (type) { needsList(type, [], "", null); });
+      ["r-list", "p-rules", "done-list", "done-foot"].forEach(function (id) { clear($(id)); });
+      $("needs-full").hidden = $("p-unused-box").hidden = true;
+      pj.lines = { rules: [], memories: [], done: [] };
+    }
     needsHead();
     pjRenderToast();
     if (key && (pj.data || had)) pjFocus(key, home);
@@ -4237,29 +4413,30 @@
 
   // ---- Project: loading and writing ----
   function pjLoad() {
-    if (pj.repo !== page.repo) pjSetRepo(page.repo);
     var seq = ++pj.seq, epoch = pj.epoch, repo = pj.repo;
     if (!pj.data) pjRender();
-    if (secs.rules.open || pj.edit) rlLoadAgents();
+    if (state.tab === "project" && (secs.rules.open || pj.edit)) rlLoadAgents();
     // counts: the ideas and notes, whose own sections can be closed, and what waits in other repos.
     return agApi("GET", "/api/project?counts=1" + (repo ? "&project=" + encodeURIComponent(repo) : "")).then(function (d) {
       if (seq !== pj.seq) return;
       // A write started or ended while this request ran: the answer may be older than it.
       if (epoch !== pj.epoch) return pjLoad();
       var next = { repos: (d && d.repos) || [], todos: (d && d.todos) || [], memories: (d && d.memories) || [], pending: (d && d.pending) || [], rules: (d && d.rules) || [] };
-      var sig = JSON.stringify(next), same = sig === pj.sig && !pj.error;
+      var sig = JSON.stringify(next), same = sig === pj.sig && !pj.error, first = !pj.data, was = pjAsks();
+      if (pj.error) pj.acted = Date.now(); // the message above the rows goes away
       pj.data = next; pj.sig = sig; pj.error = null;
-      var counts = (d && d.counts) || null;
+      var to = first ? null : pjMoved(was), counts = (d && d.counts) || null;
       pj.elsewhere = (d && d.elsewhere) || null; pj.doneTotal = (counts && counts.done_todos) || 0;
       stamp();
-      if (!same) pjRender(); else if (repo === page.repo) { pjCount(); needsHead(); }
-      if (repo === page.repo && counts) {
+      if (!same) pjRender(to); else { pjCount(); needsHead(); }
+      if (counts) {
         if (!secs.ideas.open) idCount(counts.ideas || {});
         if (!secs.notes.open) secCount("notes", fmtNum(counts.notes || 0));
       }
       if (pj.goto) pjArrive();
     }).catch(function (e) {
       if (seq !== pj.seq) return;
+      if (!pj.error) pj.acted = Date.now();
       pj.error = e || new Error("Unknown error");
       pj.goto = null; // not later, when the user is somewhere else
       pjRender();
@@ -4313,6 +4490,7 @@
       delete pj.pending[o.key];
       pj.epoch++; pj.sig = "";
       if (o.failed) o.failed();
+      pj.acted = Date.now(); // the row comes back between the others
       var text = pj.failed[o.key] = o.failText + " " + pjWriteError(e);
       pjSay(text, true);
       // Give the focus back to the item, unless the user has moved on since.
@@ -4403,6 +4581,7 @@
   }
   // The header has another repo: nothing of the old one stays, but for unsaved text.
   function pjSetRepo(repo) {
+    pj.seq++;
     pj.repo = repo;
     pj.data = null; pj.sig = ""; pj.error = null; pj.elsewhere = null; pj.failed = {}; pj.all = {};
     if (!pj.goto) pj.open = null; // a link to an item can come with its repo
@@ -4436,7 +4615,7 @@
   $("p-undo").addEventListener("click", function () { if (pj.toast && pj.toast.undo) pj.toast.undo(); });
   $("p-close").addEventListener("click", function () { pj.toast = null; pjRenderToast(); $("needs-h").focus(); });
 
-  section({ name: "needs", place: "project", always: true, load: needsLoad, shut: fdLetGo });
+  section({ name: "needs", place: "project", always: true, everywhere: true, load: needsLoad, shut: fdLetGo, drop: function () { pjSetRepo(page.repo); pjRender(); fdReset(page.repo); fdRender(); } });
   // The data of these three comes with Needs you.
   section({ name: "rules", place: "project", find: true, load: rlLoadAgents });
   section({ name: "memories", place: "project", find: true });
@@ -4444,7 +4623,7 @@
 
   // ---- Notes: decisions, commands and facts. The server has no write for them. ----
   var NOTE_KIND = { decision: "Decision", command: "Command", fact: "Fact" };
-  var note = { data: null, sig: "", repo: "", seq: 0 };
+  var note = { data: null, sig: "", seq: 0 };
   function noteRender() {
     var all = note.data || [], rows = all.filter(function (n) { return searchFields(["N" + n.id, n.text, n.category, pjKeywords(n.keywords)]); }), list = $("note-list");
     if (!note.data) { clear(list); $("note-foot").textContent = "Loading notes\u2026"; return; }
@@ -4461,7 +4640,6 @@
   }
   function noteLoad() {
     var repo = page.repo, seq = ++note.seq;
-    if (note.repo !== repo) { note.repo = repo; note.data = null; note.sig = ""; secError("notes", ""); }
     if (!note.data) noteRender();
     return agApi("GET", "/api/notes" + (repo ? "?project=" + encodeURIComponent(repo) : "")).then(function (d) {
       if (seq !== note.seq) return;
@@ -4477,7 +4655,12 @@
       secError("notes", serverText(e, "").text);
     });
   }
-  section({ name: "notes", place: "project", find: true, load: noteLoad }); // the count comes with the project
+  function noteDrop() {
+    note.seq++; note.data = null; note.sig = "";
+    errorBox($("le-notes"), "", "");
+    noteRender();
+  }
+  section({ name: "notes", place: "project", find: true, load: noteLoad, drop: noteDrop }); // the count comes with the project
 
   // ---- Ideas: rounds, ideas and opinions. All of it is untrusted text: textContent only.
   // Cards are kept and updated in place, so that a refresh never takes an open form, a confirm, the focus
@@ -4840,11 +5023,9 @@
     $("idea-nomatch").hidden = !nomatch;
     overNote("idea", page.q && open.length ? over : 0);
     secHits("ideas", hits);
-    if (idea.repo === page.repo) {
-      var by = {};
-      idea.data.ideas.forEach(function (it) { by[it.status] = (by[it.status] || 0) + 1; });
-      idCount(by);
-    }
+    var by = {};
+    idea.data.ideas.forEach(function (it) { by[it.status] = (by[it.status] || 0) + 1; });
+    idCount(by);
     return open.length;
   }
 
@@ -4862,12 +5043,14 @@
       c.kept = false;
       if (!c.form) delete idea.cards[k];
     });
-    idea.repo = repo; idea.data = null; idea.sig = ""; idea.error = null;
+    idea.seq++; idea.repo = repo; idea.data = null; idea.sig = ""; idea.error = null;
     idPlace($("idea-list"), []);
+    $("idea-empty").hidden = $("idea-nomatch").hidden = true;
+    overNote("idea", 0);
+    idRender();
   }
 
   function idLoad() {
-    if (idea.repo !== page.repo) idReset(page.repo);
     var seq = ++idea.seq, epoch = idea.epoch, repo = idea.repo;
     if (!idea.data) idRender();
     return agApi("GET", "/api/ideas" + (repo ? "?project=" + encodeURIComponent(repo) : "")).then(function (d) {
@@ -4886,7 +5069,7 @@
       secBad("ideas");
     });
   }
-  section({ name: "ideas", place: "project", find: true, load: idLoad }); // the count comes with the project
+  section({ name: "ideas", place: "project", find: true, load: idLoad, drop: function () { idReset(page.repo); } }); // the count comes with the project
 
   $("idea-over-clear").addEventListener("click", function () { $("idea-clear").click(); });
 
@@ -5149,7 +5332,9 @@
     c.body = el("div", { class: "find-body", id: body, hidden: "" }, c.facts, c.acts, c.sub, c.err, c.copied);
     c.stay = el("p", { class: "muted find-stay", hidden: "" });
     c.head = el("h3", { class: "find-h" }, c.row);
-    c.node = el("li", { class: "find-item", "data-item": "F" + id }, el("span", { class: "n-type", text: "Finding" }), c.head, c.stay, c.body);
+    // In Needs you, in the column where the other rows have their buttons.
+    c.more = el("button", { type: "button", class: "p-sm find-more", "data-k": "d-F" + id, "aria-expanded": "false", "aria-controls": body, text: "Details" });
+    c.node = el("li", { class: "find-item", "data-item": "F" + id }, el("span", { class: "n-type", text: "Finding" }), c.head, c.more, c.stay, c.body);
     var add = function (key, label, cls, fn) {
       var b = c.btn[key] = el("button", { type: "button", class: cls, text: label, "aria-label": label + " F" + id });
       b.addEventListener("click", fn);
@@ -5167,10 +5352,12 @@
     add("accepted", "Accept risk", "", function () { fdReasonForm(c, "accepted"); });
     add("false_positive", "False positive", "", function () { fdReasonForm(c, "false_positive"); });
     add("remove", "Remove", "danger", function () { fdAskRemove(c); });
-    c.row.addEventListener("click", function () {
-      c.open = !c.open;
-      if (c.open) c.kept = true;
-      fdFill(c);
+    [c.row, c.more].forEach(function (b) {
+      b.addEventListener("click", function () {
+        c.open = !c.open;
+        if (c.open) c.kept = true;
+        fdFill(c);
+      });
     });
     // Esc closes a remove confirm, or a reason form with nothing typed.
     c.node.addEventListener("keydown", function (e) {
@@ -5184,6 +5371,8 @@
   function fdFill(c) {
     var f = c.data, needs = fdNeeds(c), sig = JSON.stringify(f) + find.repo + needs;
     c.row.setAttribute("aria-expanded", c.open ? "true" : "false");
+    c.more.setAttribute("aria-expanded", c.open ? "true" : "false");
+    c.more.setAttribute("aria-label", "Details of " + fdName(f) + ": " + (f.title || "(no title)"));
     c.body.hidden = !c.open;
     c.btn.copy.hidden = c.gone || f.status !== "open";
     c.btn.fixed.hidden = c.gone || f.status !== "open";
@@ -5299,7 +5488,7 @@
     if (had && act !== document.activeElement && (list.contains(act) || needs.contains(act))) act.focus({ preventScroll: true });
     // A refresh that hides the focused button would drop the focus on the page.
     if (had && act.hidden) top.concat(shown).forEach(function (c) { if (c.node.contains(act)) c.row.focus(); });
-    if (find.repo === page.repo) fdCount();
+    fdCount();
     if (find.data) secHits("findings", hits);
     needsHead();
     var there = (find.severity === "critical" || find.severity === "high") && (find.status === "todo" || find.status === "open");
@@ -5336,7 +5525,7 @@
       c.open = false; c.kept = false; c.pin = null;
       if (!c.form) delete find.cards[k];
     });
-    find.repo = repo; find.data = null; find.sig = ""; find.error = null; find.elsewhere = 0;
+    find.seq++; find.repo = repo; find.data = null; find.sig = ""; find.error = null; find.elsewhere = 0;
     idPlace($("find-list"), []); idPlace($("n-findings"), []);
   }
   // On a change of place, of repo and on Refresh: what was decided in Needs you goes to its line.
@@ -5353,7 +5542,6 @@
   function fdLoad() {
     if (agPending) return Promise.resolve();
     var repo = page.repo;
-    if (repo !== find.repo) fdReset(repo);
     // Both would be refused every time: the key is read once, and a rejected one stays rejected.
     if (!agToken() || find.rejected) { fdRender(); return Promise.resolve(); }
     var seq = ++find.seq, epoch = find.epoch;
@@ -5369,7 +5557,7 @@
       find.repos = next.repos; // repos with findings, which the other lists may not name
       repoIndex(); repoOptions();
       stamp();
-      if (!same) fdRender(); else if (repo === page.repo) { fdCount(); needsHead(); }
+      if (!same) fdRender(); else { fdCount(); needsHead(); }
     }).catch(function (e) {
       if (seq !== find.seq) return;
       find.error = e || new Error("Unknown error");
@@ -5418,7 +5606,7 @@
   // ---- Files: the images, video, audio and texts of one repo ----
   // Paths, names and texts come from the repo and are untrusted: textContent and property setters only.
   var AS_PAGE = 60, AS_FILE = "/api/assets/file/";
-  var assets = { key: "", repo: "", type: "", folder: "", q: "", sort: "date", data: null, error: null, rejected: false, pages: 1, seq: 0, cards: {}, view: null, opener: null, timer: null, renew: null, peek: 0 };
+  var assets = { repo: "", type: "", folder: "", q: "", sort: "date", data: null, error: null, rejected: false, pages: 1, seq: 0, cards: {}, view: null, opener: null, timer: null, renew: null, peek: 0 };
   function asSrc(s) { return typeof s === "string" && s.indexOf(AS_FILE) === 0 ? s : ""; }
   function asName(path) { return String(path).split("/").pop(); }
   function asFolder(path) { var i = String(path).lastIndexOf("/"); return i < 0 ? "(root)" : String(path).slice(0, i); }
@@ -5475,12 +5663,14 @@
     });
   }
   function asLoad() {
-    if (assets.key !== page.repo) {
-      assets.key = page.repo;
-      assets.data = null; assets.error = null; assets.pages = 1; assets.folder = ""; $("as-folder").value = ""; $("as-status").textContent = "";
-    }
-    assets.repo = assets.key && repoFolder(assets.key);
+    assets.repo = page.repo && repoFolder(page.repo);
     return asFetch();
+  }
+  function asDrop() {
+    assets.seq++; assets.peek++;
+    assets.repo = page.repo && repoFolder(page.repo);
+    assets.data = null; assets.error = null; assets.pages = 1; assets.folder = ""; $("as-folder").value = ""; $("as-status").textContent = "";
+    asRender();
   }
   // "Search this project" takes the place of the own name filter while it has text.
   function asSearch() {
@@ -5488,7 +5678,7 @@
     $("as-q-box").hidden = !!page.q;
     assets.seq++; assets.data = null; assets.pages = 1;
     asRender();
-    if (page.q && assets.key === page.repo && !assets.repo) return;
+    if (page.q && !page.repo) return;
     if (page.q || secs.files.open) assets.timer = setTimeout(function () { if (page.ready && !page.down) asLoad(); }, page.q ? 250 : 0);
   }
   function asCount(total, newest) {
@@ -5784,7 +5974,7 @@
 
   // A player left behind on a hidden section has no control to stop it.
   function asPause() { Object.keys(assets.cards).forEach(function (k) { var m = assets.cards[k].media; if (m && m.pause) m.pause(); }); }
-  section({ name: "files", place: "project", find: true, late: true, load: asLoad, peek: asPeek, shut: asPause });
+  section({ name: "files", place: "project", find: true, late: true, load: asLoad, peek: asPeek, shut: asPause, drop: asDrop });
 
   // What a one-time link asked to see: the image at once, then the files of its repo behind it.
   function asOpenLink(open) {
@@ -5835,8 +6025,7 @@
   $("refresh").addEventListener("click", function () { checkVersion(); refresh(); });
   $("auto").addEventListener("change", function (e) { setAuto(e.target.checked); });
   $("repo").addEventListener("change", function () { setRepo($("repo").value); });
-  $("since").addEventListener("change", function () { state.session = null; state.limit = STEP; runsLoad(); });
-  $("more").addEventListener("click", function () { state.limit = Math.min(MAX_LIMIT, state.limit + STEP); runsLoad(); });
+  $("since").addEventListener("change", function () { runsLoad(); });
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) return;
     checkVersion();
